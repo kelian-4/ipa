@@ -1,4 +1,5 @@
 mod emu;
+mod hle;
 mod ipa;
 
 use macho::{fmt_version, FixupKind, MachO};
@@ -57,6 +58,7 @@ fn main() {
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
             for l in &sys.log { eprintln!("[ipart] {l}"); }
+            eprintln!("[ipart] {} appels HLE, {} imports non implémentés distincts", sys.calls, sys.unimpl.len());
             match sys.exit { Some(c) => exit(c), None => exit(4) }
         }
         _ => { eprintln!("commande inconnue"); exit(2) }

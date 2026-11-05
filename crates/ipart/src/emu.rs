@@ -1,88 +1,202 @@
-//! Spike 1 : exécute un Mach-O arm64 (iOS) en intégralité dans un processus Linux,
-//! en interceptant `svc #0x80` (numéro de syscall Darwin dans x16).
-use macho::MachO;
+//! Loader + CPU : charge un Mach-O arm64, applique les fixups chaînés, fournit des
+//! trampolines pour tous les imports, intercepte `svc #0x80` et les appels HLE.
+use crate::hle::{self, Action};
+use macho::{Fixup, MachO};
+use std::collections::HashMap;
 use unicorn_engine::{Arch, Mode, Prot, RegisterARM64 as R, Unicorn};
 
-const PAGE: u64 = 0x4000; // pages 16 KB côté invité
+const PAGE: u64 = 0x4000;
 const STACK_TOP: u64 = 0x1_6f00_0000;
 const STACK_SIZE: u64 = 0x80_0000;
+const TLS_BASE: u64 = 0x1_7000_0000;
+const STUB_BASE: u64 = 0x2_0000_0000;
+const DATA_BASE: u64 = 0x2_1000_0000;
+const HEAP_BASE: u64 = 0x3_0000_0000;
+const HEAP_SIZE: u64 = 0x1000_0000;
+const MARK: u64 = 0x7fff;
 
-#[derive(Default)]
-pub struct Sys {
+pub struct Host {
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub log: Vec<String>,
+    pub names: Vec<String>,
+    pub handlers: Vec<Option<hle::Handler>>,
+    pub heap_next: u64,
+    pub sizes: HashMap<u64, u64>,
+    pub cont: Vec<u64>,
+    pub unimpl: HashMap<String, u32>,
+    pub trace: bool,
+    pub calls: u64,
 }
 
-fn align_up(v: u64, a: u64) -> u64 {
-    (v + a - 1) & !(a - 1)
+impl Default for Host {
+    fn default() -> Self {
+        Host { exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+               sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
+    }
 }
 
-pub fn run(m: &MachO, trace: bool) -> Result<Sys, Box<dyn std::error::Error>> {
-    let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Sys::default())?;
-    // 1. Segments : mappés en 4 KB alignés sur 16 KB, __PAGEZERO ignoré (non mappé = faute si déréférencé).
+fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
+
+fn stub_code(idx: u32) -> [u8; 16] {
+    let movz = 0xD280_0000u32 | ((idx & 0xffff) << 5) | 16;
+    let movk = 0xF2A0_0000u32 | ((MARK as u32) << 5) | 16; // movk x16, #0x7fff, lsl #16
+    let svc = 0xD400_1001u32;
+    let br17 = 0xD61F_0220u32; // br x17
+    let mut o = [0u8; 16];
+    for (i, w) in [movz, movk, svc, br17].iter().enumerate() { o[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes()); }
+    o
+}
+
+fn is_data_symbol(n: &str) -> bool {
+    n.starts_with("_OBJC_CLASS_$_") || n.starts_with("_OBJC_METACLASS_$_") || n.starts_with("_OBJC_EHTYPE_$_")
+        || n.starts_with("__NSConcrete") || n.starts_with("_NS") && n.chars().nth(3).map_or(false, |c| c.is_uppercase()) && !n.contains('(')
+        || n.starts_with("$s") && (n.ends_with("Mn") || n.ends_with('N') || n.ends_with("Mp") || n.ends_with("Wp") || n.ends_with("MC") || n.ends_with("Mf") || n.ends_with("WV") || n.ends_with("Wl") || n.ends_with("Ma") == false && n.ends_with("Tm"))
+        || n == "__dispatch_main_q" || n.starts_with("__dispatch_") || n == "___stack_chk_guard"
+        || n.starts_with("_AV") && !n.contains("Create") && n.chars().nth(3).map_or(false, |c| c.is_uppercase())
+}
+
+pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
+    let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, ..Host::default() })?;
+    let base = m.text_base();
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
         uc.mem_map(s.vmaddr, align_up(s.vmsize, PAGE), Prot::ALL)?;
         uc.mem_write(s.vmaddr, m.segment_bytes(s)?)?;
     }
-    // 2. Pile.
     uc.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
-    uc.reg_write(R::SP, STACK_TOP - 0x100)?;
-    // 3. TLS minimal (tpidrro_el0 : pointeur de TSD), zone dédiée.
-    uc.mem_map(0x1_7000_0000, PAGE, Prot::READ | Prot::WRITE)?;
-    uc.reg_write(R::TPIDRRO_EL0, 0x1_7000_0000)?;
+    uc.mem_map(TLS_BASE, PAGE, Prot::READ | Prot::WRITE)?;
+    uc.reg_write(R::TPIDRRO_EL0, TLS_BASE)?;
+    uc.mem_map(HEAP_BASE, HEAP_SIZE, Prot::READ | Prot::WRITE)?;
+    uc.mem_map(STUB_BASE, 0x10_0000, Prot::ALL)?;
+    uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
-    // 4. Interception des appels système Darwin.
-    uc.add_intr_hook(move |uc, _intno| {
-        let num = uc.reg_read(R::X16).unwrap() as i64;
-        let (x0, x1, x2) = (
-            uc.reg_read(R::X0).unwrap(),
-            uc.reg_read(R::X1).unwrap(),
-            uc.reg_read(R::X2).unwrap(),
-        );
-        if trace {
-            uc.get_data_mut().log.push(format!("svc x16={num} x0={x0:#x} x1={x1:#x} x2={x2:#x}"));
+    // Trampolines 0 (continuation) et 1 (retour de main).
+    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into()];
+    // Résolution des imports.
+    let mut data_next = DATA_BASE;
+    let mut bind_addr: Vec<u64> = vec![];
+    if let Some(cf) = m.chained_fixups()? {
+        let mut by_name: HashMap<String, u64> = HashMap::new();
+        for imp in &cf.imports {
+            let a = *by_name.entry(imp.name.clone()).or_insert_with(|| {
+                if is_data_symbol(&imp.name) {
+                    let a = data_next;
+                    data_next += 0x100; // bloc zéro (faux objet/variable)
+                    a
+                } else {
+                    let idx = names.len() as u32;
+                    names.push(imp.name.clone());
+                    STUB_BASE + idx as u64 * 16
+                }
+            });
+            bind_addr.push(a.wrapping_add(imp.addend as u64));
         }
-        let ret: i64 = match num {
-            1 => {
-                // exit(status)
+        for (loc, f) in &cf.fixups {
+            let v = match *f {
+                Fixup::Rebase { target, high8, is_offset } => {
+                    (if is_offset { base + target } else { target }) | ((high8 as u64) << 56)
+                }
+                Fixup::Bind { import, addend } => bind_addr[import as usize].wrapping_add(addend as u64),
+            };
+            uc.mem_write(*loc, &v.to_le_bytes())?;
+        }
+    }
+    for (i, _) in names.iter().enumerate() {
+        uc.mem_write(STUB_BASE + i as u64 * 16, &stub_code(i as u32))?;
+    }
+    {
+        let h = uc.get_data_mut();
+        h.handlers = names.iter().map(|n| hle::lookup(n)).collect();
+        h.names = names;
+    }
+
+    // Interception : appels HLE (x16 = 0x7fff_iiii) et syscalls BSD.
+    uc.add_intr_hook(move |uc, _| {
+        let x16 = uc.reg_read(R::X16).unwrap();
+        let (x0, x1, x2) = (uc.reg_read(R::X0).unwrap(), uc.reg_read(R::X1).unwrap(), uc.reg_read(R::X2).unwrap());
+        if (x16 >> 16) & 0xffff == MARK {
+            let idx = (x16 & 0xffff) as usize;
+            let lr = uc.reg_read(R::LR).unwrap();
+            uc.get_data_mut().calls += 1;
+            if idx == 0 {
+                let r = uc.get_data_mut().cont.pop().unwrap_or(0);
+                uc.reg_write(R::X17, r).ok();
+                return;
+            }
+            if idx == 1 {
                 uc.get_data_mut().exit = Some(x0 as i32);
                 uc.emu_stop().ok();
-                0
+                return;
             }
+            let name = uc.get_data_mut().names[idx].clone();
+            if uc.get_data_mut().trace { eprintln!("[call] {name} x0={x0:#x} x1={x1:#x} x2={x2:#x} lr={lr:#x}"); }
+            let act = match uc.get_data_mut().handlers[idx] {
+                Some(h) => h(uc),
+                None => {
+                    let h = uc.get_data_mut();
+                    let c = h.unimpl.entry(name.clone()).or_insert(0);
+                    *c += 1;
+                    if *c == 1 { h.log.push(format!("NON IMPLÉMENTÉ: {name}(x0={x0:#x}, x1={x1:#x}, x2={x2:#x}) depuis lr={lr:#x}")); }
+                    Action::Ret(0)
+                }
+            };
+            match act {
+                Action::Ret(v) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X17, lr).ok(); }
+                Action::Void => { uc.reg_write(R::X17, lr).ok(); }
+                Action::Call { target, args } => {
+                    uc.get_data_mut().cont.push(lr);
+                    for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
+                    uc.reg_write(R::LR, STUB_BASE).ok(); // stub 0 = continuation
+                    uc.reg_write(R::X17, target).ok();
+                }
+            }
+            return;
+        }
+        let ret: i64 = match x16 as i64 {
+            1 => { uc.get_data_mut().exit = Some(x0 as i32); uc.emu_stop().ok(); 0 }
             4 => {
-                // write(fd, buf, len)
                 let mut buf = vec![0u8; x2 as usize];
-                if uc.mem_read(x1, &mut buf).is_err() {
-                    14 // EFAULT
-                } else {
+                if uc.mem_read(x1, &mut buf).is_err() { 14 } else {
                     let d = uc.get_data_mut();
-                    match x0 {
-                        1 => d.stdout.extend_from_slice(&buf),
-                        2 => d.stderr.extend_from_slice(&buf),
-                        _ => {}
-                    }
+                    match x0 { 1 => d.stdout.extend_from_slice(&buf), 2 => d.stderr.extend_from_slice(&buf), _ => {} }
                     x2 as i64
                 }
             }
-            20 => std::process::id() as i64, // getpid
-            n => {
-                uc.get_data_mut().log.push(format!("syscall non implémenté: {n}"));
-                78 // ENOSYS
-            }
+            20 => std::process::id() as i64,
+            n => { uc.get_data_mut().log.push(format!("syscall BSD non implémenté: {n}")); 78 }
         };
         uc.reg_write(R::X0, ret as u64).ok();
     })?;
 
-    let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN (binaire sans point d'entrée)")?;
-    let res = uc.emu_start(entry, 0, 0, 0);
+    // argv / envp / apple sur la pile invitée.
+    let path = b"/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000/Gamepad.app/Gamepad\0";
+    let mut sp = STACK_TOP - 0x1000;
+    sp -= path.len() as u64;
+    let argv0 = sp;
+    uc.mem_write(argv0, path)?;
+    sp &= !0xf;
+    sp -= 0x40;
+    let argv = sp;
+    uc.mem_write(argv, &argv0.to_le_bytes())?;
+    uc.mem_write(argv + 8, &0u64.to_le_bytes())?; // fin argv
+    uc.mem_write(argv + 16, &0u64.to_le_bytes())?; // envp vide
+    uc.mem_write(argv + 24, &argv0.to_le_bytes())?; // apple[0]
+    uc.mem_write(argv + 32, &0u64.to_le_bytes())?;
+    uc.reg_write(R::SP, sp - 0x100)?;
+    uc.reg_write(R::X0, 1)?;
+    uc.reg_write(R::X1, argv)?;
+    uc.reg_write(R::X2, argv + 16)?;
+    uc.reg_write(R::X3, argv + 24)?;
+    uc.reg_write(R::LR, STUB_BASE + 16)?; // stub 1 : exit(x0) au retour de main
+
+    let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
+    let res = uc.emu_start(entry, 0, 0, 20_000_000);
     let pc = uc.reg_read(R::PC).unwrap_or(0);
-    let mut sys = std::mem::take(uc.get_data_mut());
+    let lr = uc.reg_read(R::LR).unwrap_or(0);
+    let mut h = std::mem::take(uc.get_data_mut());
     if let Err(e) = res {
-        if sys.exit.is_none() {
-            sys.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x}"));
-        }
+        if h.exit.is_none() { h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x}")); }
     }
-    Ok(sys)
+    Ok(h)
 }

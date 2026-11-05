@@ -82,6 +82,7 @@ pub struct MachO<'a> {
     pub cryptid: Option<u32>,
     pub fixups: FixupKind,
     pub uuid: Option<[u8; 16]>,
+    pub chained_range: Option<(u32, u32)>,
 }
 
 fn u32le(d: &[u8], o: usize) -> Result<u32, Error> {
@@ -142,6 +143,7 @@ impl<'a> MachO<'a> {
             cryptid: None,
             fixups: FixupKind::None,
             uuid: None,
+            chained_range: None,
         };
         let ncmds = u32le(data, 16)? as usize;
         let mut off = 32;
@@ -194,7 +196,10 @@ impl<'a> MachO<'a> {
                 }
                 LC_ENCRYPTION_INFO_64 => m.cryptid = Some(u32le(body, 20)?),
                 LC_DYLD_INFO | LC_DYLD_INFO_ONLY => m.fixups = FixupKind::DyldInfo,
-                LC_DYLD_CHAINED_FIXUPS => m.fixups = FixupKind::Chained,
+                LC_DYLD_CHAINED_FIXUPS => {
+                    m.fixups = FixupKind::Chained;
+                    m.chained_range = Some((u32le(body, 8)?, u32le(body, 12)?));
+                }
                 LC_UUID => m.uuid = body.get(8..24).map(|b| b.try_into().unwrap()),
                 _ => {}
             }
@@ -235,6 +240,108 @@ impl<'a> MachO<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub lib_ordinal: i32, // 1..=n : index dans `dylibs` ; <=0 : spécial (0 self, -1 main, -2 flat)
+    pub weak: bool,
+    pub name: String,
+    pub addend: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fixup {
+    /// valeur finale (hors slide) à écrire, avec high8 déjà placé ; `is_offset` : target relatif à la base
+    Rebase { target: u64, high8: u8, is_offset: bool },
+    Bind { import: u32, addend: u8 },
+}
+
+#[derive(Debug, Clone)]
+pub struct ChainedFixups {
+    pub imports: Vec<Import>,
+    /// (adresse virtuelle non-slidée de l'emplacement, fixup)
+    pub fixups: Vec<(u64, Fixup)>,
+}
+
+impl<'a> MachO<'a> {
+    /// Décode `LC_DYLD_CHAINED_FIXUPS` (formats de pointeur 64 bits userland : DYLD_CHAINED_PTR_64 et _64_OFFSET).
+    pub fn chained_fixups(&self) -> Result<Option<ChainedFixups>, Error> {
+        let (off, size) = match self.chained_range {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+        let d = self.data.get(off as usize..(off + size) as usize).ok_or(Error::Truncated)?;
+        let starts_off = u32le(d, 4)? as usize;
+        let imports_off = u32le(d, 8)? as usize;
+        let symbols_off = u32le(d, 12)? as usize;
+        let imports_count = u32le(d, 16)? as usize;
+        let imports_format = u32le(d, 20)?;
+        let mut imports = Vec::with_capacity(imports_count);
+        for i in 0..imports_count {
+            let (ordinal, weak, name_off, addend) = match imports_format {
+                1 => {
+                    let v = u32le(d, imports_off + i * 4)?;
+                    ((v & 0xff) as u8 as i8 as i32, (v >> 8) & 1 == 1, (v >> 9) as usize, 0i64)
+                }
+                2 => {
+                    let v = u32le(d, imports_off + i * 8)?;
+                    let a = u32le(d, imports_off + i * 8 + 4)? as i32 as i64;
+                    ((v & 0xff) as u8 as i8 as i32, (v >> 8) & 1 == 1, (v >> 9) as usize, a)
+                }
+                3 => {
+                    let v = u64le(d, imports_off + i * 16)?;
+                    let a = u64le(d, imports_off + i * 16 + 8)? as i64;
+                    ((v & 0xffff) as u16 as i16 as i32, (v >> 16) & 1 == 1, (v >> 32) as usize, a)
+                }
+                _ => return Err(Error::Truncated),
+            };
+            let name = cstr(d.get(symbols_off + name_off..).ok_or(Error::Truncated)?);
+            imports.push(Import { lib_ordinal: ordinal, weak, name, addend });
+        }
+        let base = self.text_base();
+        let seg_count = u32le(d, starts_off)? as usize;
+        let mut fixups = Vec::new();
+        for si in 0..seg_count {
+            let so = u32le(d, starts_off + 4 + si * 4)? as usize;
+            if so == 0 {
+                continue;
+            }
+            let b = starts_off + so;
+            let page_size = u16::from_le_bytes([d[b + 4], d[b + 5]]) as u64;
+            let ptr_format = u16::from_le_bytes([d[b + 6], d[b + 7]]);
+            let seg_offset = u64le(d, b + 8)?;
+            let page_count = u16::from_le_bytes([d[b + 20], d[b + 21]]) as usize;
+            if ptr_format != 2 && ptr_format != 6 {
+                return Err(Error::Truncated); // arm64e/32 bits : non géré
+            }
+            let seg = self.segments.get(si).ok_or(Error::Truncated)?;
+            for pi in 0..page_count {
+                let ps = u16::from_le_bytes([d[b + 22 + pi * 2], d[b + 23 + pi * 2]]);
+                if ps == 0xffff {
+                    continue;
+                }
+                let mut vm = base + seg_offset + pi as u64 * page_size + ps as u64;
+                loop {
+                    let fo = (seg.fileoff + (vm - seg.vmaddr)) as usize;
+                    let raw = u64le(self.data, fo)?;
+                    let next = ((raw >> 51) & 0xfff) * 4;
+                    if (raw >> 63) & 1 == 1 {
+                        fixups.push((vm, Fixup::Bind { import: (raw & 0xff_ffff) as u32, addend: ((raw >> 24) & 0xff) as u8 }));
+                    } else {
+                        let target = raw & 0xf_ffff_ffff;
+                        let high8 = ((raw >> 36) & 0xff) as u8;
+                        fixups.push((vm, Fixup::Rebase { target, high8, is_offset: ptr_format == 6 }));
+                    }
+                    if next == 0 {
+                        break;
+                    }
+                    vm += next;
+                }
+            }
+        }
+        Ok(Some(ChainedFixups { imports, fixups }))
+    }
+}
+
 pub fn fmt_version(v: u32) -> String {
     format!("{}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
 }
@@ -252,3 +359,4 @@ mod tests {
         assert_eq!(m.fixups, FixupKind::DyldInfo);
     }
 }
+
