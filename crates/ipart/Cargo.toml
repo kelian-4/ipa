@@ -1,0 +1,12 @@
+[package]
+name = "ipart"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+macho = { path = "../macho" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+plist = "1"
+# Backend CPU provisoire (GPL-2.0) : sert à valider le loader et les syscalls (spike 1).
+# Il sera remplacé par un moteur maison derrière le trait `Cpu`.
+unicorn-engine = "2"
