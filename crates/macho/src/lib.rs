@@ -1,8 +1,7 @@
-//! Parseur Mach-O 64 bits minimal, écrit de zéro (clean-room : formats publics Apple/LLVM).
 use std::fmt;
 
 pub const MH_MAGIC_64: u32 = 0xfeed_facf;
-pub const FAT_MAGIC: u32 = 0xcafe_babe; // big-endian dans le fichier
+pub const FAT_MAGIC: u32 = 0xcafe_babe;
 pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 
 const LC_REQ_DYLD: u32 = 0x8000_0000;
@@ -67,7 +66,7 @@ pub enum FixupKind {
 
 #[derive(Debug, Clone)]
 pub struct MachO<'a> {
-    pub data: &'a [u8], // la slice arm64 seule
+    pub data: &'a [u8],
     pub cpusubtype: u32,
     pub filetype: u32,
     pub flags: u32,
@@ -96,7 +95,6 @@ fn cstr(d: &[u8]) -> String {
     String::from_utf8_lossy(&d[..end]).into_owned()
 }
 
-/// Retourne la slice arm64 d'un fichier thin ou fat.
 pub fn arm64_slice(data: &[u8]) -> Result<&[u8], Error> {
     let magic_be = u32::from_be_bytes(data.get(0..4).ok_or(Error::Truncated)?.try_into().unwrap());
     if magic_be == FAT_MAGIC {
@@ -229,7 +227,6 @@ impl<'a> MachO<'a> {
     pub fn text_base(&self) -> u64 {
         self.segments.iter().find(|s| s.name == "__TEXT").map(|s| s.vmaddr).unwrap_or(0)
     }
-    /// Adresse d'entrée virtuelle non-slidée.
     pub fn entry_vmaddr(&self) -> Option<u64> {
         self.entryoff.map(|o| self.text_base() + o)
     }
@@ -242,7 +239,7 @@ impl<'a> MachO<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Import {
-    pub lib_ordinal: i32, // 1..=n : index dans `dylibs` ; <=0 : spécial (0 self, -1 main, -2 flat)
+    pub lib_ordinal: i32,
     pub weak: bool,
     pub name: String,
     pub addend: i64,
@@ -250,7 +247,6 @@ pub struct Import {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fixup {
-    /// valeur finale (hors slide) à écrire, avec high8 déjà placé ; `is_offset` : target relatif à la base
     Rebase { target: u64, high8: u8, is_offset: bool },
     Bind { import: u32, addend: u8 },
 }
@@ -258,12 +254,10 @@ pub enum Fixup {
 #[derive(Debug, Clone)]
 pub struct ChainedFixups {
     pub imports: Vec<Import>,
-    /// (adresse virtuelle non-slidée de l'emplacement, fixup)
     pub fixups: Vec<(u64, Fixup)>,
 }
 
 impl<'a> MachO<'a> {
-    /// Décode `LC_DYLD_CHAINED_FIXUPS` (formats de pointeur 64 bits userland : DYLD_CHAINED_PTR_64 et _64_OFFSET).
     pub fn chained_fixups(&self) -> Result<Option<ChainedFixups>, Error> {
         let (off, size) = match self.chained_range {
             Some(r) => r,
@@ -311,7 +305,7 @@ impl<'a> MachO<'a> {
             let seg_offset = u64le(d, b + 8)?;
             let page_count = u16::from_le_bytes([d[b + 20], d[b + 21]]) as usize;
             if ptr_format != 2 && ptr_format != 6 {
-                return Err(Error::Truncated); // arm64e/32 bits : non géré
+                return Err(Error::Truncated);
             }
             let seg = self.segments.get(si).ok_or(Error::Truncated)?;
             for pi in 0..page_count {

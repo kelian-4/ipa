@@ -1,8 +1,8 @@
 use std::io::{Cursor, Read};
 
 pub struct Ipa {
-    pub app_dir: String,           // "Payload/Foo.app/"
-    pub info: plist::Dictionary,   // Info.plist
+    pub app_dir: String,
+    pub info: plist::Dictionary,
     pub exe_name: String,
     pub exe: Vec<u8>,
     pub frameworks: Vec<String>,

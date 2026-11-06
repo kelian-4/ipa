@@ -1,5 +1,6 @@
 mod emu;
 mod hle;
+mod objc;
 mod ipa;
 
 use macho::{fmt_version, FixupKind, MachO};
@@ -52,7 +53,6 @@ fn main() {
     match cmd {
         "inspect" => print_macho(&m),
         "imports" => {
-            // liste : adresse du slot GOT, bibliothèque, symbole
             let cf = m.chained_fixups().ok().flatten().unwrap_or_else(|| { eprintln!("pas de fixups chaînés"); exit(1) });
             for (loc, f) in &cf.fixups {
                 if let macho::Fixup::Bind { import, .. } = f {

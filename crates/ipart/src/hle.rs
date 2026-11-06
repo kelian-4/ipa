@@ -1,5 +1,3 @@
-//! Couche « libSystem + runtimes » fournie à l'invité. Chaque import non résolu du Mach-O
-//! devient un trampoline ; ici se trouvent les implémentations côté hôte (HLE).
 use crate::emu::Host;
 use unicorn_engine::{RegisterARM64 as R, Unicorn};
 
@@ -9,8 +7,7 @@ pub enum Action {
     Ret(u64),
     Ret2(u64, u64),
     Void,
-    /// Appelle une fonction invitée (x8 = retour indirect, x20 = swiftself) ; `then` s'exécute au retour,
-    /// sinon on revient directement à l'appelant d'origine (x0 = résultat de la fonction).
+    Tail(u64),
     Call { target: u64, args: [u64; 4], x8: u64, x20: u64, then: Option<Handler> },
 }
 
@@ -51,7 +48,6 @@ pub fn alloc(uc: &mut Uc, size: u64, align: u64) -> u64 {
 
 pub fn lookup(name: &str) -> Option<Handler> {
     Some(match name {
-        // --- libSystem : mémoire ---
         "___chkstk_darwin" => |_| Action::Void,
         "_malloc" => |uc| { let n = x(uc, 0); Action::Ret(alloc(uc, n, 16)) },
         "_calloc" => |uc| { let n = x(uc, 0) * x(uc, 1); Action::Ret(alloc(uc, n, 16)) },
@@ -92,18 +88,16 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(1)
         },
         "_exit" => |uc| { let c = x(uc, 0) as i32; let h = uc.get_data_mut(); h.exit = Some(c); uc.emu_stop().ok(); Action::Void },
-        // --- Swift runtime (premières briques) ---
         "_swift_allocObject" => |uc| {
             let (meta, size, mask) = (x(uc, 0), x(uc, 1), x(uc, 2));
             let p = alloc(uc, size.max(16), mask + 1);
             wr_u64(uc, p, meta);
-            wr_u64(uc, p + 8, 1); // refcount inline fictif
+            wr_u64(uc, p + 8, 1);
             Action::Ret(p)
         },
         "_swift_retain" | "_swift_release" | "_swift_bridgeObjectRetain" | "_swift_bridgeObjectRelease"
         | "_swift_unknownObjectRetain" | "_swift_unknownObjectRelease" | "_swift_beginAccess" | "_swift_endAccess" => |uc| Action::Ret(x(uc, 0)),
         "_swift_once" => |uc| {
-            // swift_once(predicate*, fn, ctx) : appelle fn(ctx) une seule fois
             let (pred, f, ctx) = (x(uc, 0), x(uc, 1), x(uc, 2));
             if rd_u64(uc, pred) as u32 == 0xffff_ffff || rd_u64(uc, pred) & 0xffff_ffff == 1 {
                 return Action::Void;
@@ -128,7 +122,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "__vw_destroy" => |_| Action::Void,
         "__vw_enumtag" => |_| Action::Ret(0),
         "__vw_inject" => |uc| {
-            // destructiveInjectEnumTag(value*, tag, metadata) : pour les petits enums, le tag est la valeur
             let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
             let sz = size_of_meta(uc, meta).min(8) as usize;
             uc.mem_write(p, &tag.to_le_bytes()[..sz]).ok();
@@ -142,10 +135,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let l = if l > 0x100 { 0x21 } else { l };
             Action::Ret(meta_from_mangled(uc, n, l))
         },
-        "_objc_opt_self" => |uc| Action::Ret(x(uc, 0)),
-        // SwiftUI : WindowGroup(content:) retient la fermeture qui construit la vue racine.
+        "_objc_opt_self" | "_objc_retain" | "_objc_autorelease" | "_objc_retainAutoreleasedReturnValue" | "_objc_autoreleaseReturnValue"
+        | "_objc_retainAutorelease" | "_objc_retainAutoreleaseReturnValue" | "_objc_unsafeClaimAutoreleasedReturnValue" => |uc| Action::Ret(x(uc, 0)),
+        "_objc_release" => |_| Action::Void,
+        "_objc_msgSend" => crate::objc::msg_send,
+        "_objc_alloc_init" => crate::objc::alloc_init,
+        "_objc_alloc" => crate::objc::alloc_only,
         "_$s7SwiftUI11WindowGroupV2id5title11lazyContentACyxGSSSg_AA4TextVSgxyctcfC" => |uc| {
-            // (id: String?, title: Text?, lazyContent: () -> Content) ; métadonnées génériques sur la pile
             let (f, ctx) = (x(uc, 6), x(uc, 7));
             let sp = uc.reg_read(R::SP).unwrap();
             let meta = rd_u64(uc, sp);
@@ -156,7 +152,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out + 8, ctx);
             Action::Void
         },
-        // SceneBuilder.buildBlock(_:) : identité.
         "_$s7SwiftUI12SceneBuilderV10buildBlockyxxAA0C0RzlFZ" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
@@ -167,7 +162,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "__availability_version_check" => |_| Action::Ret(1),
-        // State<T>.init(wrappedValue:) : x0 = valeur initiale (indirecte), x1 = métadonnées de T ; State = [T][emplacement]
         "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
@@ -177,7 +171,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.mem_write(out, &b).ok();
             Action::Void
         },
-        // StateObject<T>.wrappedValue : construit l'objet une seule fois via la fermeture mémorisée à l'offset 0.
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
             let so = uc.reg_read(R::X20).unwrap();
             let (thunk, built) = (rd_u64(uc, so), rd_u64(uc, so + 8));
@@ -197,8 +190,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         _ => return None,
     })
 }
-
-// ---------- Runtime Swift : métadonnées, dispositions, tables de témoins ----------
 
 pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
     let vwt = rd_u64(uc, meta.wrapping_sub(8));
@@ -222,7 +213,6 @@ fn in_app(uc: &mut Uc, a: u64) -> bool {
     a >= b && a < b + l
 }
 
-/// Taille et alignement d'un type SwiftUI/stdlib d'après son nom importé : choix de notre implémentation.
 fn info_of_import(name: &str) -> (u64, u64) {
     if name.contains("StateObjectVMn") { (17, 8) }
     else if name.contains("ColorScheme") || name.contains("LayoutDirection") { (1, 1) }
@@ -254,7 +244,6 @@ fn info_of_descriptor(uc: &mut Uc, d: u64) -> (u64, u64) {
     r
 }
 
-/// (taille, alignement), décalages des champs
 fn struct_layout(uc: &mut Uc, d: u64) -> ((u64, u64), Vec<u32>) {
     let kind = rd_u32(uc, d) & 0x1f;
     if !in_app(uc, d) {
@@ -276,7 +265,7 @@ fn struct_layout(uc: &mut Uc, d: u64) -> ((u64, u64), Vec<u32>) {
             }
             ((off, al), offs)
         }
-        _ => ((8, 8), vec![]), // classes : un pointeur ; enums : TODO
+        _ => ((8, 8), vec![]),
     }
 }
 
@@ -293,15 +282,14 @@ fn fill_meta(uc: &mut Uc, block: u64, size: u64, align: u64, desc: u64) {
     let h = uc.get_data_mut();
     let (copy, destroy, tag, inject) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"], h.stub_by_name["__vw_inject"]);
     for (i, v) in [copy, destroy, copy, copy, copy, copy, tag, tag].iter().enumerate() { wr_u64(uc, block + i as u64 * 8, *v); }
-    // fonctions propres aux enums : getEnumTag (0x58), destructiveProjectEnumData (0x60), destructiveInjectEnumTag (0x68)
     wr_u64(uc, block + 0x58, tag);
     wr_u64(uc, block + 0x60, destroy);
     wr_u64(uc, block + 0x68, inject);
     wr_u64(uc, block + 0x40, size);
     wr_u64(uc, block + 0x48, align_up(size.max(1), align));
     uc.mem_write(block + 0x50, &((align - 1) as u32).to_le_bytes()).ok();
-    wr_u64(uc, m - 8, block); // pointeur vers la table de témoins de valeur
-    wr_u64(uc, m, 0x200); // kind : struct
+    wr_u64(uc, m - 8, block);
+    wr_u64(uc, m, 0x200);
     wr_u64(uc, m + 8, desc);
 }
 
@@ -324,7 +312,6 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
     let name = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_default();
     let sa: Vec<(u64, u64)> = args.iter().map(|a| meta_size_align(uc, *a)).collect();
-    // dispositions des types SwiftUI @frozen connues par leur interface publique ; sinon taille prudente
     let (size, align) = if name.contains("ModifiedContentVMn") && sa.len() == 2 {
         let off = align_up(sa[0].0, sa[1].1);
         (off + sa[1].0, sa[0].1.max(sa[1].1))
@@ -354,7 +341,6 @@ fn byte_at(uc: &Uc, a: u64) -> u8 {
     b[0]
 }
 
-/// Résout un nom mangled (références symboliques + génériques `y…G` + suffixe `Sg`) en métadonnées.
 fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64) -> u64 {
     let c = byte_at(uc, *pos);
     let mut m = match c {
@@ -392,7 +378,6 @@ pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
 
 pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
     if !in_app(uc, d) {
-        // conformance importée (SwiftUI/stdlib) : table opaque, nommée d'après le symbole
         let name = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("?{d:#x}"));
         let key = format!("wt:{name}");
         if let Some(t) = uc.get_data_mut().gmetas.get(&key) { return *t; }
@@ -422,7 +407,6 @@ pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
     tbl
 }
 
-/// Lit `__swift5_proto` : liste des conformances de protocole déclarées par le binaire.
 pub fn load_conformances(uc: &mut Uc) {
     let (addr, size) = uc.get_data_mut().proto_section;
     let mut v = vec![];
@@ -435,7 +419,7 @@ pub fn load_conformances(uc: &mut Uc) {
             uc.get_data_mut().data_names.get(&p).cloned().unwrap_or_default()
         } else { String::new() };
         let flags = rd_u32(uc, conf + 12);
-        if (flags >> 3) & 7 != 0 { continue; } // seulement les références directes à un descripteur de type
+        if (flags >> 3) & 7 != 0 { continue; }
         v.push((rel32(uc, conf + 4), conf, proto));
     }
     uc.get_data_mut().conformances = v;
@@ -444,8 +428,6 @@ pub fn load_conformances(uc: &mut Uc) {
 pub fn conformance_of(uc: &mut Uc, type_desc: u64, proto_suffix: &str) -> Option<u64> {
     uc.get_data_mut().conformances.iter().find(|(t, _, p)| *t == type_desc && p.contains(proto_suffix)).map(|(_, c, _)| *c)
 }
-
-// ---------- SwiftUI.App.main() : instancie l'App du binaire et lit son `body` ----------
 
 fn app_main(uc: &mut Uc) -> Action {
     let (meta, wt) = (x(uc, 0), x(uc, 1));
@@ -487,7 +469,6 @@ fn app_after_root(uc: &mut Uc) -> Action {
     eval_next(uc)
 }
 
-/// Nom lisible d'un type d'après ses métadonnées (récursif sur les arguments génériques).
 pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     if meta == 0 { return "?".into(); }
     let d = rd_u64(uc, meta + 8);
@@ -495,7 +476,6 @@ pub fn type_name(uc: &mut Uc, meta: u64) -> String {
         else if in_app(uc, d) { rd_cstr(uc, rel32(uc, d + 8)) }
         else {
             let raw = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("{d:#x}"));
-            // $s7SwiftUI4TextVMn -> "SwiftUI.Text"
             raw.trim_start_matches("_$s").to_string()
         };
     if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
@@ -505,7 +485,6 @@ pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     n
 }
 
-/// Évalue récursivement les `body` des vues définies par l'app jusqu'aux primitives SwiftUI.
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
         let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return Action::Void };
@@ -513,7 +492,6 @@ fn eval_next(uc: &mut Uc) -> Action {
         let desc = rd_u64(uc, meta + 8);
         let pad = "  ".repeat(depth);
         let name = type_name(uc, meta);
-        // ModifiedContent<A, M> : on évalue A, stocké au début de la valeur.
         if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
             let dn = uc.get_data_mut().data_names.get(&desc).cloned().unwrap_or_default();
             if dn.contains("ModifiedContentVMn") && args.len() == 2 {
@@ -550,7 +528,6 @@ fn app_after_view_body(uc: &mut Uc) -> Action {
     Action::Void
 }
 
-/// Accesseur de métadonnées importé (`…Ma`) : métadonnées opaques mises en cache par nom.
 pub fn accessor(uc: &mut Uc) -> Action {
     let name = uc.get_data_mut().cur_name.clone();
     let key = format!("acc:{name}");
@@ -561,8 +538,6 @@ pub fn accessor(uc: &mut Uc) -> Action {
     Action::Ret2(m, 0)
 }
 
-/// Remplit les blocs de données importés qui sont des métadonnées stdlib (`$sSbN`, `$sSiN`, …).
-/// Le symbole lie le bloc entier ; on y construit une vraie métadonnée dont l'adresse est `bloc + 0x80`.
 pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
     let list: Vec<(u64, String)> = uc.get_data_mut().data_names.iter().map(|(a, n)| (*a, n.clone())).collect();
     for (addr, name) in list {

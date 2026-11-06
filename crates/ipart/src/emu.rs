@@ -1,5 +1,3 @@
-//! Loader + CPU : charge un Mach-O arm64, applique les fixups chaînés, fournit des
-//! trampolines pour tous les imports, intercepte `svc #0x80` et les appels HLE.
 use crate::hle::{self, Action};
 use macho::{Fixup, MachO};
 use std::collections::HashMap;
@@ -30,9 +28,10 @@ pub struct Host {
     pub swiftui_calls: Vec<String>,
     pub cont_slot: u64,
     pub cur_name: String,
+    pub objc: crate::objc::Objc,
     pub view_stack: Vec<(u64, u64, usize)>,
     pub view_log: Vec<String>,
-    pub conformances: Vec<(u64, u64, String)>, // (descripteur de type, descripteur de conformance, protocole)
+    pub conformances: Vec<(u64, u64, String)>,
     pub gargs: HashMap<u64, Vec<u64>>,
     pub proto_section: (u64, u64),
     pub exit: Option<i32>,
@@ -51,7 +50,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -61,12 +60,13 @@ pub fn apply(uc: &mut Unicorn<'_, Host>, act: Action, lr: u64) {
         Action::Ret(v) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X17, lr).ok(); }
         Action::Ret2(v, w) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X1, w).ok(); uc.reg_write(R::X17, lr).ok(); }
         Action::Void => { uc.reg_write(R::X17, lr).ok(); }
+        Action::Tail(t) => { uc.reg_write(R::X17, t).ok(); }
         Action::Call { target, args, x8, x20, then } => {
             uc.get_data_mut().cont.push((lr, then));
             for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
             uc.reg_write(R::X8, x8).ok();
             uc.reg_write(R::X20, x20).ok();
-            uc.reg_write(R::LR, STUB_BASE).ok(); // stub 0 = continuation
+            uc.reg_write(R::LR, STUB_BASE).ok();
             uc.reg_write(R::X17, target).ok();
         }
     }
@@ -76,9 +76,9 @@ fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
 
 fn stub_code(idx: u32) -> [u8; 16] {
     let movz = 0xD280_0000u32 | ((idx & 0xffff) << 5) | 16;
-    let movk = 0xF2A0_0000u32 | ((MARK as u32) << 5) | 16; // movk x16, #0x7fff, lsl #16
+    let movk = 0xF2A0_0000u32 | ((MARK as u32) << 5) | 16;
     let svc = 0xD400_1001u32;
-    let br17 = 0xD61F_0220u32; // br x17
+    let br17 = 0xD61F_0220u32;
     let mut o = [0u8; 16];
     for (i, w) in [movz, movk, svc, br17].iter().enumerate() { o[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes()); }
     o
@@ -90,11 +90,9 @@ fn is_data_symbol(raw: &str) -> bool {
     if n.starts_with("_NSConcrete") || n == "_dispatch_main_q" || n.starts_with("_dispatch_") && n.contains("_s_") { return true; }
     if n == "__stack_chk_guard" || n == "_stack_chk_guard" { return true; }
     if let Some(sw) = n.strip_prefix("$s") {
-        // descripteurs et métadonnées Swift : …Mn …N …Mp …Wp …Mc …MC …Mf …WV …Wl …Tq …Tn …Tl …Tm
         return ["Mn", "Mp", "Wp", "Mc", "MC", "Mf", "WV", "Wl", "Tq", "Tn", "Tl", "Tm"].iter().any(|s| sw.ends_with(s))
             || (sw.ends_with('N') && !sw.ends_with("Ma"));
     }
-    // constantes de frameworks (NSFontAttributeName, AVMediaTypeVideo, …) : variables globales
     n.chars().next().map_or(false, |c| c.is_ascii_uppercase())
         && !n.contains('$') && n.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
         && (n.ends_with("Name") || n.ends_with("Key") || n.starts_with("AVMediaType") || n.starts_with("AVLayerVideoGravity") || n.starts_with("kCF") || n.starts_with("NSFont") || n.starts_with("NSForeground") || n.starts_with("NSRunLoop"))
@@ -114,9 +112,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.mem_map(STUB_BASE, 0x10_0000, Prot::ALL)?;
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
-    // Trampolines 0 (continuation) et 1 (retour de main).
     let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into()];
-    // Résolution des imports.
     let mut data_next = DATA_BASE;
     let mut bind_addr: Vec<u64> = vec![];
     let mut data_names: HashMap<u64, String> = HashMap::new();
@@ -126,7 +122,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
             let a = *by_name.entry(imp.name.clone()).or_insert_with(|| {
                 if is_data_symbol(&imp.name) {
                     let a = data_next;
-                    data_next += 0x100; // bloc zéro (faux objet/variable)
+                    data_next += 0x100;
                     data_names.insert(a, imp.name.clone());
                     a
                 } else {
@@ -157,11 +153,11 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         h.stub_by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), STUB_BASE + i as u64 * 16)).collect();
         h.names = names;
         h.data_names = data_names;
+        h.objc.classlist = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.proto_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_proto").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
-    // Interception : appels HLE (x16 = 0x7fff_iiii) et syscalls BSD.
     uc.add_intr_hook(move |uc, _| {
         let x16 = uc.reg_read(R::X16).unwrap();
         let (x0, x1, x2) = (uc.reg_read(R::X0).unwrap(), uc.reg_read(R::X1).unwrap(), uc.reg_read(R::X2).unwrap());
@@ -219,7 +215,6 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         uc.reg_write(R::X0, ret as u64).ok();
     })?;
 
-    // argv / envp / apple sur la pile invitée.
     let path = b"/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000/Gamepad.app/Gamepad\0";
     let mut sp = STACK_TOP - 0x1000;
     sp -= path.len() as u64;
@@ -229,19 +224,20 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     sp -= 0x40;
     let argv = sp;
     uc.mem_write(argv, &argv0.to_le_bytes())?;
-    uc.mem_write(argv + 8, &0u64.to_le_bytes())?; // fin argv
-    uc.mem_write(argv + 16, &0u64.to_le_bytes())?; // envp vide
-    uc.mem_write(argv + 24, &argv0.to_le_bytes())?; // apple[0]
+    uc.mem_write(argv + 8, &0u64.to_le_bytes())?;
+    uc.mem_write(argv + 16, &0u64.to_le_bytes())?;
+    uc.mem_write(argv + 24, &argv0.to_le_bytes())?;
     uc.mem_write(argv + 32, &0u64.to_le_bytes())?;
     uc.reg_write(R::SP, sp - 0x100)?;
     uc.reg_write(R::X0, 1)?;
     uc.reg_write(R::X1, argv)?;
     uc.reg_write(R::X2, argv + 16)?;
     uc.reg_write(R::X3, argv + 24)?;
-    uc.reg_write(R::LR, STUB_BASE + 16)?; // stub 1 : exit(x0) au retour de main
+    uc.reg_write(R::LR, STUB_BASE + 16)?;
 
     hle::load_conformances(&mut uc);
     hle::prebuild_stdlib_metadata(&mut uc);
+    crate::objc::load(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
     let res = uc.emu_start(entry, 0x7fff_dead_0000, 20_000_000, 0);
     let pc = uc.reg_read(R::PC).unwrap_or(0);
