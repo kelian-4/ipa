@@ -69,6 +69,7 @@ fn main() {
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
             for l in &sys.log { eprintln!("[ipart] {l}"); }
+            if !sys.view_log.is_empty() { eprintln!("[arbre de vues]"); for l in &sys.view_log { eprintln!("{l}"); } }
             for (i, c) in sys.swiftui_calls.iter().enumerate() { eprintln!("[swiftui #{i}] {c}"); }
             eprintln!("[ipart] {} appels HLE, {} imports non implémentés distincts", sys.calls, sys.unimpl.len());
             match sys.exit { Some(c) => exit(c), None => exit(4) }

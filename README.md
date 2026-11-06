@@ -5,9 +5,11 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 ## État (Gamepad-unsigned.ipa, SwiftUI)
 Le code de l'app s'exécute dans le moteur, dans cet ordre :
 `main` → `App.main()` (HLE) → `GamepadApp.init()` → getter `body` (WindowGroup, SceneBuilder)
-→ fermeture de contenu (StateObject, EnvironmentObject) → `ContentView.body` (début).
-Il s'arrête sur des appels SwiftUI non implémentés et sur des tables de témoins SwiftUI vides
-(`ipart run samples/Gamepad-unsigned.ipa` affiche la liste exacte).
+→ fermeture de contenu (StateObject, EnvironmentObject) → évaluation récursive des `body` des vues de l'app :
+`ContentView → Root → Group<_ConditionalContent<…, EdgeGestureDeferringHost<PadView>, …>, ConnectView>`.
+L'arbre est affiché par `ipart run` (section « arbre de vues »).
+Il s'arrête dans `Root.init` : le code appelle le runtime Objective-C (`objc_msgSend`, NSString/NSArray
+bridgés) et des initialiseurs SwiftUI (`AppStorage`, `Published`) qui ne sont pas encore implémentés.
 
 ## Composants
 - `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, fixups chaînés, imports).

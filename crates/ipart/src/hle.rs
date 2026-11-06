@@ -127,6 +127,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "__vw_destroy" => |_| Action::Void,
         "__vw_enumtag" => |_| Action::Ret(0),
+        "__vw_inject" => |uc| {
+            // destructiveInjectEnumTag(value*, tag, metadata) : pour les petits enums, le tag est la valeur
+            let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let sz = size_of_meta(uc, meta).min(8) as usize;
+            uc.mem_write(p, &tag.to_le_bytes()[..sz]).ok();
+            Action::Void
+        },
         "_swift_getSingletonMetadata" => |uc| { let d = x(uc, 1); Action::Ret2(meta_for(uc, d), 0) },
         "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
@@ -160,6 +167,16 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "__availability_version_check" => |_| Action::Ret(1),
+        // State<T>.init(wrappedValue:) : x0 = valeur initiale (indirecte), x1 = métadonnées de T ; State = [T][emplacement]
+        "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
+            let (src, meta) = (x(uc, 0), x(uc, 1));
+            let out = uc.reg_read(R::X8).unwrap();
+            let sz = size_of_meta(uc, meta).min(256);
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(src, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
         // StateObject<T>.wrappedValue : construit l'objet une seule fois via la fermeture mémorisée à l'offset 0.
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
             let so = uc.reg_read(R::X20).unwrap();
@@ -265,18 +282,27 @@ fn struct_layout(uc: &mut Uc, d: u64) -> ((u64, u64), Vec<u32>) {
 
 pub fn make_meta(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32]) -> u64 {
     let block = alloc(uc, 0x200, 16);
-    let m = block + 0x60;
+    fill_meta(uc, block, size, align, desc);
+    let m = block + 0x80;
+    for (i, o) in offs.iter().enumerate() { uc.mem_write(m + 0x10 + i as u64 * 4, &o.to_le_bytes()).ok(); }
+    m
+}
+
+fn fill_meta(uc: &mut Uc, block: u64, size: u64, align: u64, desc: u64) {
+    let m = block + 0x80;
     let h = uc.get_data_mut();
-    let (copy, destroy, tag) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"]);
+    let (copy, destroy, tag, inject) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"], h.stub_by_name["__vw_inject"]);
     for (i, v) in [copy, destroy, copy, copy, copy, copy, tag, tag].iter().enumerate() { wr_u64(uc, block + i as u64 * 8, *v); }
+    // fonctions propres aux enums : getEnumTag (0x58), destructiveProjectEnumData (0x60), destructiveInjectEnumTag (0x68)
+    wr_u64(uc, block + 0x58, tag);
+    wr_u64(uc, block + 0x60, destroy);
+    wr_u64(uc, block + 0x68, inject);
     wr_u64(uc, block + 0x40, size);
     wr_u64(uc, block + 0x48, align_up(size.max(1), align));
     uc.mem_write(block + 0x50, &((align - 1) as u32).to_le_bytes()).ok();
     wr_u64(uc, m - 8, block); // pointeur vers la table de témoins de valeur
     wr_u64(uc, m, 0x200); // kind : struct
     wr_u64(uc, m + 8, desc);
-    for (i, o) in offs.iter().enumerate() { uc.mem_write(m + 0x10 + i as u64 * 4, &o.to_le_bytes()).ok(); }
-    m
 }
 
 pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
@@ -456,20 +482,67 @@ fn app_after_body(uc: &mut Uc) -> Action {
 fn app_after_root(uc: &mut Uc) -> Action {
     let a = uc.get_data_mut().app.clone();
     uc.get_data_mut().log.push(format!("[app] la fermeture de contenu a retourné la vue racine @ {:#x}", a.root_buf));
-    // Body = ModifiedContent<ContentView, …> : le premier argument générique est la vue racine de l'app.
-    let args = uc.get_data_mut().gargs.get(&a.content_meta).cloned().unwrap_or_default();
-    let Some(&view_meta) = args.first() else { return Action::Void };
-    let vdesc = rd_u64(uc, view_meta + 8);
-    let Some(conf) = conformance_of(uc, vdesc, "ViewMp") else {
-        uc.get_data_mut().log.push(format!("[app] pas de conformance View pour le descripteur {vdesc:#x}"));
-        return Action::Void;
-    };
-    let wt = witness_table(uc, conf, view_meta);
-    let body = find_witness(uc, wt, "ViewP4body4BodyQzvgTq");
-    uc.get_data_mut().log.push(format!("[app] vue racine = type {vdesc:#x}, appel de son body @ {body:#x}"));
-    if body == 0 { return Action::Void; }
-    let out = alloc(uc, 0x1000, 16);
-    Action::Call { target: body, args: [view_meta, wt, 0, 0], x8: out, x20: a.root_buf, then: Some(app_after_view_body) }
+    let rb = a.root_buf;
+    uc.get_data_mut().view_stack.push((a.content_meta, rb, 0));
+    eval_next(uc)
+}
+
+/// Nom lisible d'un type d'après ses métadonnées (récursif sur les arguments génériques).
+pub fn type_name(uc: &mut Uc, meta: u64) -> String {
+    if meta == 0 { return "?".into(); }
+    let d = rd_u64(uc, meta + 8);
+    let mut n = if d == 0 { "<primitif>".to_string() }
+        else if in_app(uc, d) { rd_cstr(uc, rel32(uc, d + 8)) }
+        else {
+            let raw = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("{d:#x}"));
+            // $s7SwiftUI4TextVMn -> "SwiftUI.Text"
+            raw.trim_start_matches("_$s").to_string()
+        };
+    if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
+        let v: Vec<String> = args.iter().map(|a| type_name(uc, *a)).collect();
+        n = format!("{n}<{}>", v.join(", "));
+    }
+    n
+}
+
+/// Évalue récursivement les `body` des vues définies par l'app jusqu'aux primitives SwiftUI.
+fn eval_next(uc: &mut Uc) -> Action {
+    loop {
+        let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return Action::Void };
+        if depth > 40 { continue; }
+        let desc = rd_u64(uc, meta + 8);
+        let pad = "  ".repeat(depth);
+        let name = type_name(uc, meta);
+        // ModifiedContent<A, M> : on évalue A, stocké au début de la valeur.
+        if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
+            let dn = uc.get_data_mut().data_names.get(&desc).cloned().unwrap_or_default();
+            if dn.contains("ModifiedContentVMn") && args.len() == 2 {
+                let mn = type_name(uc, args[1]);
+                uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
+                uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
+                continue;
+            }
+        }
+        let Some(conf) = (if in_app(uc, desc) { conformance_of(uc, desc, "ViewMp") } else { None }) else {
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI]"));
+            continue;
+        };
+        let wt = witness_table(uc, conf, meta);
+        let body = find_witness(uc, wt, "ViewP4body4BodyQzvgTq");
+        let assoc = find_witness(uc, wt, "ViewPTl");
+        if body == 0 || assoc == 0 {
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [conformance View sans body/Body]"));
+            continue;
+        }
+        if uc.get_data_mut().trace { let mut raw = [0u8; 48]; uc.mem_read(assoc, &mut raw).ok(); eprintln!("[assoc] {assoc:#x}: {raw:02x?}"); }
+        let body_meta = meta_from_mangled(uc, assoc & !1, 0x100);
+        let bn = type_name(uc, body_meta);
+        uc.get_data_mut().view_log.push(format!("{pad}{name}  -> body: {bn}"));
+        let sz = size_of_meta(uc, body_meta).max(16);
+        let out = alloc(uc, sz + 64, 16);
+        uc.get_data_mut().view_stack.push((body_meta, out, depth + 1));
+        return Action::Call { target: body, args: [meta, wt, 0, 0], x8: out, x20: ptr, then: Some(eval_next) };
+    }
 }
 
 fn app_after_view_body(uc: &mut Uc) -> Action {
@@ -486,4 +559,18 @@ pub fn accessor(uc: &mut Uc) -> Action {
     let m = make_meta(uc, 0, s, a, &[]);
     uc.get_data_mut().gmetas.insert(key, m);
     Action::Ret2(m, 0)
+}
+
+/// Remplit les blocs de données importés qui sont des métadonnées stdlib (`$sSbN`, `$sSiN`, …).
+/// Le symbole lie le bloc entier ; on y construit une vraie métadonnée dont l'adresse est `bloc + 0x80`.
+pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
+    let list: Vec<(u64, String)> = uc.get_data_mut().data_names.iter().map(|(a, n)| (*a, n.clone())).collect();
+    for (addr, name) in list {
+        let n = name.strip_prefix('_').unwrap_or(&name);
+        let (size, align) = match n {
+            "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
+            _ => continue,
+        };
+        fill_meta(uc, addr, size, align, 0);
+    }
 }

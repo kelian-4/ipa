@@ -30,6 +30,8 @@ pub struct Host {
     pub swiftui_calls: Vec<String>,
     pub cont_slot: u64,
     pub cur_name: String,
+    pub view_stack: Vec<(u64, u64, usize)>,
+    pub view_log: Vec<String>,
     pub conformances: Vec<(u64, u64, String)>, // (descripteur de type, descripteur de conformance, protocole)
     pub gargs: HashMap<u64, Vec<u64>>,
     pub proto_section: (u64, u64),
@@ -49,7 +51,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -82,12 +84,20 @@ fn stub_code(idx: u32) -> [u8; 16] {
     o
 }
 
-fn is_data_symbol(n: &str) -> bool {
-    n.starts_with("_OBJC_CLASS_$_") || n.starts_with("_OBJC_METACLASS_$_") || n.starts_with("_OBJC_EHTYPE_$_")
-        || n.starts_with("__NSConcrete") || n.starts_with("_NS") && n.chars().nth(3).map_or(false, |c| c.is_uppercase()) && !n.contains('(')
-        || n.starts_with("$s") && (n.ends_with("Mn") || n.ends_with('N') || n.ends_with("Mp") || n.ends_with("Wp") || n.ends_with("MC") || n.ends_with("Mf") || n.ends_with("WV") || n.ends_with("Wl") || n.ends_with("Ma") == false && n.ends_with("Tm"))
-        || n == "__dispatch_main_q" || n.starts_with("__dispatch_") || n == "___stack_chk_guard"
-        || n.starts_with("_AV") && !n.contains("Create") && n.chars().nth(3).map_or(false, |c| c.is_uppercase())
+fn is_data_symbol(raw: &str) -> bool {
+    let n = raw.strip_prefix('_').unwrap_or(raw);
+    if n.starts_with("OBJC_CLASS_$_") || n.starts_with("OBJC_METACLASS_$_") || n.starts_with("OBJC_EHTYPE_$_") { return true; }
+    if n.starts_with("_NSConcrete") || n == "_dispatch_main_q" || n.starts_with("_dispatch_") && n.contains("_s_") { return true; }
+    if n == "__stack_chk_guard" || n == "_stack_chk_guard" { return true; }
+    if let Some(sw) = n.strip_prefix("$s") {
+        // descripteurs et métadonnées Swift : …Mn …N …Mp …Wp …Mc …MC …Mf …WV …Wl …Tq …Tn …Tl …Tm
+        return ["Mn", "Mp", "Wp", "Mc", "MC", "Mf", "WV", "Wl", "Tq", "Tn", "Tl", "Tm"].iter().any(|s| sw.ends_with(s))
+            || (sw.ends_with('N') && !sw.ends_with("Ma"));
+    }
+    // constantes de frameworks (NSFontAttributeName, AVMediaTypeVideo, …) : variables globales
+    n.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+        && !n.contains('$') && n.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
+        && (n.ends_with("Name") || n.ends_with("Key") || n.starts_with("AVMediaType") || n.starts_with("AVLayerVideoGravity") || n.starts_with("kCF") || n.starts_with("NSFont") || n.starts_with("NSForeground") || n.starts_with("NSRunLoop"))
 }
 
 pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
@@ -105,7 +115,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
     // Trampolines 0 (continuation) et 1 (retour de main).
-    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into()];
+    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into()];
     // Résolution des imports.
     let mut data_next = DATA_BASE;
     let mut bind_addr: Vec<u64> = vec![];
@@ -231,8 +241,9 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.reg_write(R::LR, STUB_BASE + 16)?; // stub 1 : exit(x0) au retour de main
 
     hle::load_conformances(&mut uc);
+    hle::prebuild_stdlib_metadata(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
-    let res = uc.emu_start(entry, 0, 0, 20_000_000);
+    let res = uc.emu_start(entry, 0x7fff_dead_0000, 20_000_000, 0);
     let pc = uc.reg_read(R::PC).unwrap_or(0);
     let lr = uc.reg_read(R::LR).unwrap_or(0);
     let mut h = std::mem::take(uc.get_data_mut());
