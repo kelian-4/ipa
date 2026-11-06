@@ -2,14 +2,22 @@
 
 Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imports, syscalls) et on le fournit côté Linux.
 
-## État
-- `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, LC_MAIN, dylibs, plateforme, FairPlay, type de fixups).
-- `crates/ipart` : `ipart inspect|run <app.ipa | binaire>`. `run` charge le Mach-O, mappe les segments (pages 16 KB), intercepte `svc #0x80` (syscall Darwin dans x16).
-- Backend CPU provisoire : Unicorn (GPL-2.0), à remplacer par un moteur maison derrière un trait.
+## État (Gamepad-unsigned.ipa, SwiftUI)
+Le code de l'app s'exécute dans le moteur, dans cet ordre :
+`main` → `App.main()` (HLE) → `GamepadApp.init()` → getter `body` (WindowGroup, SceneBuilder)
+→ fermeture de contenu (StateObject, EnvironmentObject) → `ContentView.body` (début).
+Il s'arrête sur des appels SwiftUI non implémentés et sur des tables de témoins SwiftUI vides
+(`ipart run samples/Gamepad-unsigned.ipa` affiche la liste exacte).
 
-## Essayer
-    cargo run -p ipart -- inspect tests/fixtures/hello_arm64_ios
-    cargo run -p ipart -- run tests/fixtures/hello_arm64_ios
+## Composants
+- `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, fixups chaînés, imports).
+- `crates/ipart` :
+  - `ipart inspect|imports|run <app.ipa | binaire> [--trace]`
+  - `emu.rs` : loader, fixups, trampolines pour chaque import, interception de `svc #0x80`, appels HLE avec continuations.
+  - `hle.rs` : libSystem minimal, runtime Swift partiel (métadonnées, tables de témoins, noms mangled, conformances), `App.main`.
+- Backend CPU provisoire : Unicorn (GPL-2.0), à remplacer par un moteur maison.
 
-`tests/fixtures/hello.S` : source du binaire de test, produit avec
-`clang --target=arm64-apple-ios14.0 -c hello.S && ld64.lld-18 -arch arm64 -platform_version ios 14.0 14.0 -e _main -o hello hello.o`.
+## Limites connues
+- Les dispositions mémoire des types SwiftUI `@frozen` sont des estimations ; seules ModifiedContent et
+  _EnvironmentKeyWritingModifier sont calculées d'après leur structure.
+- Pas de rendu : l'arbre de vues n'est pas encore construit puis dessiné.

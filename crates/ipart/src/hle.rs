@@ -136,6 +136,47 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(meta_from_mangled(uc, n, l))
         },
         "_objc_opt_self" => |uc| Action::Ret(x(uc, 0)),
+        // SwiftUI : WindowGroup(content:) retient la fermeture qui construit la vue racine.
+        "_$s7SwiftUI11WindowGroupV2id5title11lazyContentACyxGSSSg_AA4TextVSgxyctcfC" => |uc| {
+            // (id: String?, title: Text?, lazyContent: () -> Content) ; métadonnées génériques sur la pile
+            let (f, ctx) = (x(uc, 6), x(uc, 7));
+            let sp = uc.reg_read(R::SP).unwrap();
+            let meta = rd_u64(uc, sp);
+            let out = uc.reg_read(R::X8).unwrap();
+            let a = &mut uc.get_data_mut().app;
+            a.content_fn = f; a.content_ctx = ctx; a.content_meta = meta;
+            wr_u64(uc, out, f);
+            wr_u64(uc, out + 8, ctx);
+            Action::Void
+        },
+        // SceneBuilder.buildBlock(_:) : identité.
+        "_$s7SwiftUI12SceneBuilderV10buildBlockyxxAA0C0RzlFZ" => |uc| {
+            let (src, meta) = (x(uc, 0), x(uc, 1));
+            let out = uc.reg_read(R::X8).unwrap();
+            let sz = size_of_meta(uc, meta);
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(src, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        "__availability_version_check" => |_| Action::Ret(1),
+        // StateObject<T>.wrappedValue : construit l'objet une seule fois via la fermeture mémorisée à l'offset 0.
+        "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
+            let so = uc.reg_read(R::X20).unwrap();
+            let (thunk, built) = (rd_u64(uc, so), rd_u64(uc, so + 8));
+            if built != 0 { return Action::Ret(built); }
+            let ctx = rd_u64(uc, so + 8);
+            uc.get_data_mut().cont_slot = so;
+            Action::Call { target: thunk, args: [0, 0, 0, 0], x8: 0, x20: ctx, then: Some(|uc| {
+                let so = uc.get_data_mut().cont_slot;
+                let obj = x(uc, 0);
+                wr_u64(uc, so + 8, obj);
+                uc.mem_write(so + 16, &[1]).ok();
+                Action::Ret(obj)
+            }) }
+        },
+        "_$s7SwiftUI17EnvironmentObjectVACyxGycfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); wr_u64(uc, out, 0); Action::Void },
+        "_$s7Combine16ObservableObjectP7SwiftUIE16environmentStores15WritableKeyPathCyAD17EnvironmentValuesVxSgGvgZ" => |_| Action::Ret(0),
         _ => return None,
     })
 }
@@ -166,7 +207,9 @@ fn in_app(uc: &mut Uc, a: u64) -> bool {
 
 /// Taille et alignement d'un type SwiftUI/stdlib d'après son nom importé : choix de notre implémentation.
 fn info_of_import(name: &str) -> (u64, u64) {
-    if name.contains("StateObjectVMn") { (17, 8) } else { (16, 8) }
+    if name.contains("StateObjectVMn") { (17, 8) }
+    else if name.contains("ColorScheme") || name.contains("LayoutDirection") { (1, 1) }
+    else { (16, 8) }
 }
 
 fn info_of_mangled(uc: &mut Uc, addr: u64) -> (u64, u64) {
@@ -266,6 +309,7 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     if uc.get_data_mut().trace { eprintln!("[meta] générique {name}<{} args> size={size} align={align}", args.len()); }
     let m = make_meta(uc, d, size, align, &[]);
     uc.get_data_mut().gmetas.insert(key, m);
+    uc.get_data_mut().gargs.insert(m, args);
     m
 }
 
@@ -352,6 +396,29 @@ pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
     tbl
 }
 
+/// Lit `__swift5_proto` : liste des conformances de protocole déclarées par le binaire.
+pub fn load_conformances(uc: &mut Uc) {
+    let (addr, size) = uc.get_data_mut().proto_section;
+    let mut v = vec![];
+    for i in 0..size / 4 {
+        let rec = addr + i * 4;
+        let conf = rel32(uc, rec);
+        let pt = rel32(uc, conf);
+        let proto = if pt & 1 == 1 {
+            let p = rd_u64(uc, pt & !1);
+            uc.get_data_mut().data_names.get(&p).cloned().unwrap_or_default()
+        } else { String::new() };
+        let flags = rd_u32(uc, conf + 12);
+        if (flags >> 3) & 7 != 0 { continue; } // seulement les références directes à un descripteur de type
+        v.push((rel32(uc, conf + 4), conf, proto));
+    }
+    uc.get_data_mut().conformances = v;
+}
+
+pub fn conformance_of(uc: &mut Uc, type_desc: u64, proto_suffix: &str) -> Option<u64> {
+    uc.get_data_mut().conformances.iter().find(|(t, _, p)| *t == type_desc && p.contains(proto_suffix)).map(|(_, c, _)| *c)
+}
+
 // ---------- SwiftUI.App.main() : instancie l'App du binaire et lit son `body` ----------
 
 fn app_main(uc: &mut Uc) -> Action {
@@ -359,7 +426,7 @@ fn app_main(uc: &mut Uc) -> Action {
     let stride = rd_u64(uc, rd_u64(uc, meta - 8) + 0x48);
     let self_buf = alloc(uc, stride.max(16), 16);
     let ret_buf = alloc(uc, 0x1000, 16);
-    uc.get_data_mut().app = crate::emu::AppState { meta, wt, self_buf, ret_buf };
+    uc.get_data_mut().app = crate::emu::AppState { meta, wt, self_buf, ret_buf, ..Default::default() };
     let init = find_witness(uc, wt, "AppPxycfCTq");
     uc.get_data_mut().log.push(format!("[app] App.main : meta={meta:#x} wt={wt:#x} taille={stride} init={init:#x}"));
     Action::Call { target: init, args: [meta, 0, 0, 0], x8: self_buf, x20: 0, then: Some(app_after_init) }
@@ -377,6 +444,46 @@ fn app_after_init(uc: &mut Uc) -> Action {
 }
 
 fn app_after_body(uc: &mut Uc) -> Action {
-    uc.get_data_mut().log.push("[app] le getter body de l'App a retourné (scène construite côté app)".into());
+    let a = uc.get_data_mut().app.clone();
+    uc.get_data_mut().log.push(format!("[app] body de l'App retourné : WindowGroup(content: fn={:#x} ctx={:#x}) ; construction de la vue racine", a.content_fn, a.content_ctx));
+    if a.content_fn == 0 { return Action::Void; }
+    let sz = size_of_meta(uc, a.content_meta).max(16);
+    let root = alloc(uc, sz + 64, 16);
+    uc.get_data_mut().app.root_buf = root;
+    Action::Call { target: a.content_fn, args: [0, 0, 0, 0], x8: root, x20: a.content_ctx, then: Some(app_after_root) }
+}
+
+fn app_after_root(uc: &mut Uc) -> Action {
+    let a = uc.get_data_mut().app.clone();
+    uc.get_data_mut().log.push(format!("[app] la fermeture de contenu a retourné la vue racine @ {:#x}", a.root_buf));
+    // Body = ModifiedContent<ContentView, …> : le premier argument générique est la vue racine de l'app.
+    let args = uc.get_data_mut().gargs.get(&a.content_meta).cloned().unwrap_or_default();
+    let Some(&view_meta) = args.first() else { return Action::Void };
+    let vdesc = rd_u64(uc, view_meta + 8);
+    let Some(conf) = conformance_of(uc, vdesc, "ViewMp") else {
+        uc.get_data_mut().log.push(format!("[app] pas de conformance View pour le descripteur {vdesc:#x}"));
+        return Action::Void;
+    };
+    let wt = witness_table(uc, conf, view_meta);
+    let body = find_witness(uc, wt, "ViewP4body4BodyQzvgTq");
+    uc.get_data_mut().log.push(format!("[app] vue racine = type {vdesc:#x}, appel de son body @ {body:#x}"));
+    if body == 0 { return Action::Void; }
+    let out = alloc(uc, 0x1000, 16);
+    Action::Call { target: body, args: [view_meta, wt, 0, 0], x8: out, x20: a.root_buf, then: Some(app_after_view_body) }
+}
+
+fn app_after_view_body(uc: &mut Uc) -> Action {
+    uc.get_data_mut().log.push("[app] le body de la vue racine a retourné".into());
     Action::Void
+}
+
+/// Accesseur de métadonnées importé (`…Ma`) : métadonnées opaques mises en cache par nom.
+pub fn accessor(uc: &mut Uc) -> Action {
+    let name = uc.get_data_mut().cur_name.clone();
+    let key = format!("acc:{name}");
+    if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return Action::Ret2(*m, 0); }
+    let (s, a) = info_of_import(&name);
+    let m = make_meta(uc, 0, s, a, &[]);
+    uc.get_data_mut().gmetas.insert(key, m);
+    Action::Ret2(m, 0)
 }

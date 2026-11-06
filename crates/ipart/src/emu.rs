@@ -16,7 +16,7 @@ const HEAP_SIZE: u64 = 0x1000_0000;
 const MARK: u64 = 0x7fff;
 
 #[derive(Default, Clone)]
-pub struct AppState { pub meta: u64, pub wt: u64, pub self_buf: u64, pub ret_buf: u64 }
+pub struct AppState { pub meta: u64, pub wt: u64, pub self_buf: u64, pub ret_buf: u64, pub content_fn: u64, pub content_ctx: u64, pub content_meta: u64, pub root_buf: u64 }
 
 pub struct Host {
     pub data_names: HashMap<u64, String>,
@@ -28,6 +28,11 @@ pub struct Host {
     pub app: AppState,
     pub app_range: (u64, u64),
     pub swiftui_calls: Vec<String>,
+    pub cont_slot: u64,
+    pub cur_name: String,
+    pub conformances: Vec<(u64, u64, String)>, // (descripteur de type, descripteur de conformance, protocole)
+    pub gargs: HashMap<u64, Vec<u64>>,
+    pub proto_section: (u64, u64),
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -44,7 +49,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -142,6 +147,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         h.stub_by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), STUB_BASE + i as u64 * 16)).collect();
         h.names = names;
         h.data_names = data_names;
+        h.proto_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_proto").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
@@ -168,14 +174,19 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
             }
             let name = uc.get_data_mut().names[idx].clone();
             if uc.get_data_mut().trace { eprintln!("[call] {name} x0={x0:#x} x1={x1:#x} x2={x2:#x} lr={lr:#x}"); }
+            uc.get_data_mut().cur_name = name.clone();
             let act = match uc.get_data_mut().handlers[idx] {
                 Some(h) => h(uc),
+                None if name.ends_with("Ma") => hle::accessor(uc),
                 None => {
+                    let regs: Vec<String> = (0..8).map(|i| format!("{:#x}", uc.reg_read(R::X0 as i32 + i).unwrap_or(0))).collect();
+                    let (x8, x20) = (uc.reg_read(R::X8).unwrap_or(0), uc.reg_read(R::X20).unwrap_or(0));
                     let h = uc.get_data_mut();
-                    let c = h.unimpl.entry(name.clone()).or_insert(0);
-                    *c += 1;
-                    if name.contains("SwiftUI") && h.swiftui_calls.len() < 400 { h.swiftui_calls.push(format!("{name}(x0={x0:#x}, x1={x1:#x}, x2={x2:#x}, x8={:#x})", 0)); }
-                    if *c == 1 { h.log.push(format!("NON IMPLÉMENTÉ: {name}(x0={x0:#x}, x1={x1:#x}, x2={x2:#x}) depuis lr={lr:#x}")); }
+                    let c = { let c = h.unimpl.entry(name.clone()).or_insert(0); *c += 1; *c };
+                    if name.contains("SwiftUI") && h.swiftui_calls.len() < 400 {
+                        h.swiftui_calls.push(format!("{name}({}) x8={x8:#x} x20={x20:#x} lr={lr:#x}", regs.join(", ")));
+                    }
+                    if c == 1 { h.log.push(format!("NON IMPLÉMENTÉ: {name} depuis lr={lr:#x}")); }
                     Action::Ret(0)
                 }
             };
@@ -219,6 +230,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.reg_write(R::X3, argv + 24)?;
     uc.reg_write(R::LR, STUB_BASE + 16)?; // stub 1 : exit(x0) au retour de main
 
+    hle::load_conformances(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
     let res = uc.emu_start(entry, 0, 0, 20_000_000);
     let pc = uc.reg_read(R::PC).unwrap_or(0);
