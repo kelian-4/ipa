@@ -141,6 +141,11 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_objc_msgSend" => crate::objc::msg_send,
         "_objc_alloc_init" => crate::objc::alloc_init,
         "_objc_alloc" => crate::objc::alloc_only,
+        "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF" => crate::foundation::bridge_string,
+        "_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ" => crate::foundation::bridge_array,
+        "_swift_retain_n" | "_swift_release_n" => |uc| Action::Ret(x(uc, 0)),
+        "_objc_release_x19" | "_objc_release_x20" | "_objc_release_x21" | "_objc_release_x22" | "_objc_release_x23" | "_objc_release_x24" | "_objc_release_x25" | "_objc_release_x26" | "_objc_release_x27" | "_objc_release_x28" => |_| Action::Void,
+        "_swift_initStaticObject" => |uc| Action::Ret(x(uc, 1)),
         "_$s7SwiftUI11WindowGroupV2id5title11lazyContentACyxGSSSg_AA4TextVSgxyctcfC" => |uc| {
             let (f, ctx) = (x(uc, 6), x(uc, 7));
             let sp = uc.reg_read(R::SP).unwrap();
@@ -162,6 +167,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "__availability_version_check" => |_| Action::Ret(1),
+        "_$s7SwiftUI15SafeAreaRegionsV3allACvgZ" => |_| Action::Ret(0xffff_ffff),
+        "_$s7SwiftUI4EdgeO3SetV3allAEvgZ" => |_| Action::Ret(0xf),
+        "_$s7SwiftUI19_ConditionalContentVA2A4ViewRzAaDR_rlE7storageACyxq_GAC7StorageOyxq__G_tcfC" => |uc| {
+            let (src, t, f) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let out = uc.reg_read(R::X8).unwrap();
+            let sz = size_of_meta(uc, t).max(size_of_meta(uc, f)) + 1;
+            let mut b = vec![0u8; sz.min(512) as usize];
+            uc.mem_read(src, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        "_objc_allocWithZone" => crate::objc::alloc_only,
+        "_swift_getObjCClassMetadata" => |uc| Action::Ret(x(uc, 0)),
         "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
@@ -318,7 +336,11 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     } else if name.contains("_EnvironmentKeyWritingModifierVMn") && sa.len() == 1 {
         let off = align_up(8, sa[0].1);
         (off + sa[0].0, 8u64.max(sa[0].1))
-    } else { (64, 8) };
+    } else if name.contains("_ConditionalContentVMn") && !sa.is_empty() {
+        (sa.iter().map(|v| v.0).max().unwrap_or(0) + 1, sa.iter().map(|v| v.1).max().unwrap_or(1))
+    } else {
+        (64u64.max(sa.iter().map(|v| v.0 + 8).sum()), 8)
+    };
     if uc.get_data_mut().trace { eprintln!("[meta] générique {name}<{} args> size={size} align={align}", args.len()); }
     let m = make_meta(uc, d, size, align, &[]);
     uc.get_data_mut().gmetas.insert(key, m);

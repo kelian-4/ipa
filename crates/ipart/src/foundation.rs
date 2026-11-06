@@ -1,0 +1,243 @@
+use crate::hle::{alloc, rd_cstr, wr_u64, x, Action, Uc};
+use crate::objc::host_class;
+use std::collections::HashMap;
+
+pub enum HObj {
+    Str(String),
+    Arr(Vec<u64>),
+    Dict(Vec<(u64, u64)>),
+    Num(f64),
+    Defaults(HashMap<String, u64>),
+    Url(String),
+    FileManager,
+}
+
+pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
+    let c = host_class(uc, cname);
+    let p = alloc(uc, 16, 16);
+    wr_u64(uc, p, c);
+    uc.get_data_mut().objc.hobjs.insert(p, o);
+    p
+}
+
+pub fn new_str(uc: &mut Uc, s: &str) -> u64 {
+    new_obj(uc, "NSString", HObj::Str(s.to_string()))
+}
+
+pub fn swift_string(uc: &Uc, a: u64, b: u64) -> String {
+    let tag = (b >> 56) as u8;
+    if tag & 0xe0 == 0xe0 {
+        let n = (tag & 0x0f) as usize;
+        let mut bytes = a.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&b.to_le_bytes()[..7]);
+        return String::from_utf8_lossy(&bytes[..n.min(15)]).into_owned();
+    }
+    let count = (a & 0x0000_ffff_ffff_ffff) as usize;
+    let ptr = b & 0x0fff_ffff_ffff_ffff;
+    let mut buf = vec![0u8; count.min(4096)];
+    uc.mem_read(ptr, &mut buf).ok();
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+pub fn str_of(uc: &mut Uc, o: u64) -> Option<String> {
+    match uc.get_data_mut().objc.hobjs.get(&o) {
+        Some(HObj::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn cstring(uc: &mut Uc, s: &str) -> u64 {
+    let p = alloc(uc, s.len() as u64 + 1, 1);
+    uc.mem_write(p, s.as_bytes()).ok();
+    p
+}
+
+fn arr_of(uc: &mut Uc, o: u64) -> Vec<u64> {
+    match uc.get_data_mut().objc.hobjs.get(&o) {
+        Some(HObj::Arr(v)) => v.clone(),
+        _ => vec![],
+    }
+}
+
+fn num_of(uc: &mut Uc, o: u64) -> f64 {
+    match uc.get_data_mut().objc.hobjs.get(&o) {
+        Some(HObj::Num(n)) => *n,
+        _ => 0.0,
+    }
+}
+
+fn defaults_get(uc: &mut Uc, recv: u64, key: u64) -> u64 {
+    let k = str_of(uc, key).unwrap_or_default();
+    match uc.get_data_mut().objc.hobjs.get(&recv) {
+        Some(HObj::Defaults(m)) => m.get(&k).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn defaults_set(uc: &mut Uc, recv: u64, key: u64, v: u64) {
+    let k = str_of(uc, key).unwrap_or_default();
+    if let Some(HObj::Defaults(m)) = uc.get_data_mut().objc.hobjs.get_mut(&recv) {
+        m.insert(k, v);
+    }
+}
+
+pub fn empty_array_storage(uc: &mut Uc) -> u64 {
+    if let Some(p) = uc.get_data_mut().objc.empty_array { return p; }
+    let p = alloc(uc, 0x40, 16);
+    uc.get_data_mut().objc.empty_array = Some(p);
+    p
+}
+
+pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> Option<Action> {
+    let a2 = x(uc, 2);
+    Some(match (cname, class_side, sel) {
+        ("NSString", true, "stringWithUTF8String:") => {
+            let s = rd_cstr(uc, a2);
+            Action::Ret(new_str(uc, &s))
+        }
+        ("NSString", false, "length") => Action::Ret(str_of(uc, recv)?.encode_utf16().count() as u64),
+        ("NSString", false, "UTF8String") => {
+            let s = str_of(uc, recv)?;
+            Action::Ret(cstring(uc, &s))
+        }
+        ("NSString", false, "isEqualToString:") | ("NSString", false, "isEqual:") => {
+            let (a, b) = (str_of(uc, recv)?, str_of(uc, a2));
+            Action::Ret((Some(a) == b) as u64)
+        }
+        ("NSString", false, "stringByAppendingString:") => {
+            let (a, b) = (str_of(uc, recv)?, str_of(uc, a2).unwrap_or_default());
+            Action::Ret(new_str(uc, &format!("{a}{b}")))
+        }
+        ("NSString", false, "copy") | ("NSString", false, "copyWithZone:") | ("NSString", false, "description") => Action::Ret(recv),
+        ("NSString", false, "hash") => {
+            let s = str_of(uc, recv)?;
+            Action::Ret(s.bytes().fold(5381u64, |h, c| h.wrapping_mul(33) ^ c as u64))
+        }
+        ("NSArray", true, "array") | ("NSMutableArray", true, "array") => Action::Ret(new_obj(uc, cname, HObj::Arr(vec![]))),
+        ("NSArray", true, "arrayWithObject:") => Action::Ret(new_obj(uc, cname, HObj::Arr(vec![a2]))),
+        ("NSArray", false, "count") | ("NSMutableArray", false, "count") => Action::Ret(arr_of(uc, recv).len() as u64),
+        ("NSArray", false, "objectAtIndex:") | ("NSMutableArray", false, "objectAtIndex:") => Action::Ret(arr_of(uc, recv).get(a2 as usize).copied().unwrap_or(0)),
+        ("NSArray", false, "firstObject") | ("NSMutableArray", false, "firstObject") => Action::Ret(arr_of(uc, recv).first().copied().unwrap_or(0)),
+        ("NSArray", false, "lastObject") | ("NSMutableArray", false, "lastObject") => Action::Ret(arr_of(uc, recv).last().copied().unwrap_or(0)),
+        ("NSMutableArray", false, "addObject:") => {
+            if let Some(HObj::Arr(v)) = uc.get_data_mut().objc.hobjs.get_mut(&recv) { v.push(a2); }
+            Action::Void
+        }
+        ("NSMutableArray", false, "removeAllObjects") => {
+            if let Some(HObj::Arr(v)) = uc.get_data_mut().objc.hobjs.get_mut(&recv) { v.clear(); }
+            Action::Void
+        }
+        ("NSNumber", true, "numberWithInt:") | ("NSNumber", true, "numberWithInteger:") | ("NSNumber", true, "numberWithBool:") => Action::Ret(new_obj(uc, "NSNumber", HObj::Num(a2 as i64 as f64))),
+        ("NSNumber", true, "numberWithDouble:") => {
+            let d = f64::from_bits(uc.reg_read(unicorn_engine::RegisterARM64::D0).unwrap_or(0));
+            Action::Ret(new_obj(uc, "NSNumber", HObj::Num(d)))
+        }
+        ("NSNumber", false, "intValue") | ("NSNumber", false, "integerValue") | ("NSNumber", false, "boolValue") => Action::Ret(num_of(uc, recv) as i64 as u64),
+        ("NSNumber", false, "doubleValue") => {
+            let n = num_of(uc, recv);
+            uc.reg_write(unicorn_engine::RegisterARM64::D0, n.to_bits()).ok();
+            Action::Void
+        }
+        ("NSDictionary", true, "dictionary") | ("NSMutableDictionary", true, "dictionary") => Action::Ret(new_obj(uc, cname, HObj::Dict(vec![]))),
+        ("NSDictionary", false, "count") | ("NSMutableDictionary", false, "count") => match uc.get_data_mut().objc.hobjs.get(&recv) {
+            Some(HObj::Dict(d)) => Action::Ret(d.len() as u64),
+            _ => Action::Ret(0),
+        },
+        ("NSDictionary", false, "objectForKey:") | ("NSMutableDictionary", false, "objectForKey:") => {
+            let k = str_of(uc, a2);
+            let entries = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Dict(d)) => d.clone(), _ => vec![] };
+            for (kk, vv) in entries { if str_of(uc, kk) == k { return Some(Action::Ret(vv)); } }
+            Action::Ret(0)
+        }
+        ("NSMutableDictionary", false, "setObject:forKey:") => {
+            let k = x(uc, 3);
+            if let Some(HObj::Dict(d)) = uc.get_data_mut().objc.hobjs.get_mut(&recv) { d.push((k, a2)); }
+            Action::Void
+        }
+        ("NSUserDefaults", true, "standardUserDefaults") => {
+            if let Some(p) = uc.get_data_mut().objc.defaults { return Some(Action::Ret(p)); }
+            let p = new_obj(uc, "NSUserDefaults", HObj::Defaults(HashMap::new()));
+            uc.get_data_mut().objc.defaults = Some(p);
+            Action::Ret(p)
+        }
+        ("NSUserDefaults", false, "objectForKey:") | ("NSUserDefaults", false, "stringForKey:") => Action::Ret(defaults_get(uc, recv, a2)),
+        ("NSUserDefaults", false, "doubleForKey:") => {
+            let v = defaults_get(uc, recv, a2);
+            let n = num_of(uc, v);
+            uc.reg_write(unicorn_engine::RegisterARM64::D0, n.to_bits()).ok();
+            Action::Void
+        }
+        ("NSUserDefaults", false, "integerForKey:") | ("NSUserDefaults", false, "boolForKey:") => {
+            let v = defaults_get(uc, recv, a2);
+            Action::Ret(num_of(uc, v) as i64 as u64)
+        }
+        ("NSUserDefaults", false, "setObject:forKey:") => {
+            let k = x(uc, 3);
+            defaults_set(uc, recv, k, a2);
+            Action::Void
+        }
+        ("NSUserDefaults", false, "setDouble:forKey:") => {
+            let d = f64::from_bits(uc.reg_read(unicorn_engine::RegisterARM64::D0).unwrap_or(0));
+            let n = new_obj(uc, "NSNumber", HObj::Num(d));
+            defaults_set(uc, recv, a2, n);
+            Action::Void
+        }
+        ("NSUserDefaults", false, "setInteger:forKey:") | ("NSUserDefaults", false, "setBool:forKey:") => {
+            let n = new_obj(uc, "NSNumber", HObj::Num(a2 as i64 as f64));
+            let k = x(uc, 3);
+            defaults_set(uc, recv, k, n);
+            Action::Void
+        }
+        ("NSUserDefaults", false, "dataForKey:") => Action::Ret(0),
+        ("NSFileManager", true, "defaultManager") => {
+            if let Some(p) = uc.get_data_mut().objc.file_manager { return Some(Action::Ret(p)); }
+            let p = new_obj(uc, "NSFileManager", HObj::FileManager);
+            uc.get_data_mut().objc.file_manager = Some(p);
+            Action::Ret(p)
+        }
+        ("NSFileManager", false, "URLsForDirectory:inDomains:") => {
+            let dir = match a2 { 9 => "Documents", 5 => "Library", 13 => "Library/Caches", _ => "tmp" };
+            let u = new_obj(uc, "NSURL", HObj::Url(format!("file:///var/mobile/Containers/Data/Application/APP/{dir}/")));
+            Action::Ret(new_obj(uc, "NSArray", HObj::Arr(vec![u])))
+        }
+        ("NSFileManager", false, "fileExistsAtPath:") | ("NSFileManager", false, "fileExistsAtPath:isDirectory:") => Action::Ret(0),
+        ("NSURL", false, "path") => {
+            let u = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Url(u)) => u.clone(), _ => return None };
+            Action::Ret(new_str(uc, u.trim_start_matches("file://")))
+        }
+        ("NSURL", false, "absoluteString") => {
+            let u = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Url(u)) => u.clone(), _ => return None };
+            Action::Ret(new_str(uc, &u))
+        }
+        ("NSURL", true, "fileURLWithPath:") => {
+            let p = str_of(uc, a2).unwrap_or_default();
+            Action::Ret(new_obj(uc, "NSURL", HObj::Url(format!("file://{p}"))))
+        }
+        ("NSRunLoop", true, "mainRunLoop") | ("NSRunLoop", true, "currentRunLoop") => {
+            if let Some(p) = uc.get_data_mut().objc.run_loop { return Some(Action::Ret(p)); }
+            let p = new_obj(uc, "NSRunLoop", HObj::FileManager);
+            uc.get_data_mut().objc.run_loop = Some(p);
+            Action::Ret(p)
+        }
+        ("NSRunLoop", false, "addTimer:forMode:") | ("NSRunLoop", false, "addPort:forMode:") => Action::Void,
+        ("NSUserDefaults", false, "registerDefaults:") | ("NSUserDefaults", false, "synchronize") => Action::Ret(1),
+        _ => return None,
+    })
+}
+
+pub fn bridge_string(uc: &mut Uc) -> Action {
+    let s = swift_string(uc, x(uc, 0), x(uc, 1));
+    Action::Ret(new_str(uc, &s))
+}
+
+pub fn bridge_array(uc: &mut Uc) -> Action {
+    let o = x(uc, 0);
+    let items = arr_of(uc, o);
+    if items.is_empty() { return Action::Ret(empty_array_storage(uc)); }
+    let buf = alloc(uc, 0x20 + 8 * items.len() as u64, 16);
+    wr_u64(uc, buf + 0x10, items.len() as u64);
+    wr_u64(uc, buf + 0x18, (items.len() as u64) << 1);
+    for (i, it) in items.iter().enumerate() { wr_u64(uc, buf + 0x20 + 8 * i as u64, *it); }
+    Action::Ret(buf)
+}

@@ -1,4 +1,5 @@
 mod emu;
+mod foundation;
 mod hle;
 mod objc;
 mod ipa;

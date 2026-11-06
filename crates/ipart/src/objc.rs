@@ -16,6 +16,12 @@ pub struct Objc {
     pub classes: HashMap<u64, Class>,
     pub classlist: (u64, u64),
     pub sels: HashMap<String, u64>,
+    pub hobjs: HashMap<u64, crate::foundation::HObj>,
+    pub empty_array: Option<u64>,
+    pub defaults: Option<u64>,
+    pub run_loop: Option<u64>,
+    pub file_manager: Option<u64>,
+    pub hclasses: HashMap<String, u64>,
 }
 
 fn rd_u32(uc: &Uc, a: u64) -> u32 {
@@ -73,9 +79,22 @@ pub fn load(uc: &mut Uc) {
     }
 }
 
-fn host_class_name(uc: &mut Uc, addr: u64) -> Option<String> {
+pub fn host_class_name(uc: &mut Uc, addr: u64) -> Option<String> {
     let n = uc.get_data_mut().data_names.get(&addr)?.clone();
     n.strip_prefix("_OBJC_CLASS_$_").map(|s| s.to_string())
+}
+
+pub fn host_class(uc: &mut Uc, name: &str) -> u64 {
+    if let Some(a) = uc.get_data_mut().objc.hclasses.get(name) { return *a; }
+    let key = format!("_OBJC_CLASS_$_{name}");
+    let found = uc.get_data_mut().data_names.iter().find(|(_, n)| **n == key).map(|(a, _)| *a);
+    let addr = match found {
+        Some(a) => a,
+        None => crate::hle::alloc(uc, 16, 16),
+    };
+    uc.get_data_mut().objc.hclasses.insert(name.to_string(), addr);
+    uc.get_data_mut().objc.classes.entry(addr).or_insert_with(|| Class { name: name.to_string(), ..Default::default() });
+    addr
 }
 
 fn is_class(uc: &mut Uc, a: u64) -> bool {
@@ -150,11 +169,13 @@ pub fn msg_send(uc: &mut Uc) -> Action {
     let (recv, selp) = (x(uc, 0), x(uc, 1));
     if recv == 0 { return Action::Ret(0); }
     let sel = rd_cstr(uc, selp);
-    let class_side = is_class(uc, recv);
+    let is_hobj = uc.get_data_mut().objc.hobjs.contains_key(&recv);
+    let class_side = !is_hobj && is_class(uc, recv);
     let class = if class_side { recv } else { rd_u64(uc, recv) & PTR_MASK };
     if let Some(imp) = find_method(uc, class, &sel, class_side) { return Action::Tail(imp); }
-    if let Some(a) = nsobject_msg(uc, recv, class_side, &sel) { return a; }
     let cn = class_name(uc, class);
+    if let Some(a) = crate::foundation::msg(uc, recv, &cn, class_side, &sel) { return a; }
+    if let Some(a) = nsobject_msg(uc, recv, class_side, &sel) { return a; }
     uc.get_data_mut().log.push(format!("[objc] message non géré : {}[{cn} {sel}]", if class_side { "+" } else { "-" }));
     Action::Ret(0)
 }

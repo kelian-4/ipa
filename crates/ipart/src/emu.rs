@@ -158,7 +158,14 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
-    uc.add_intr_hook(move |uc, _| {
+    uc.add_intr_hook(move |uc, intno| {
+        if intno != 2 {
+            let pc = uc.reg_read(R::PC).unwrap_or(0);
+            let lr = uc.reg_read(R::LR).unwrap_or(0);
+            uc.get_data_mut().log.push(format!("exception CPU {intno} à pc={pc:#x} lr={lr:#x}"));
+            uc.emu_stop().ok();
+            return;
+        }
         let x16 = uc.reg_read(R::X16).unwrap();
         let (x0, x1, x2) = (uc.reg_read(R::X0).unwrap(), uc.reg_read(R::X1).unwrap(), uc.reg_read(R::X2).unwrap());
         if (x16 >> 16) & 0xffff == MARK {
