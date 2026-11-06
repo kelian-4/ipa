@@ -51,6 +51,17 @@ fn main() {
     let m = MachO::parse(&exe).unwrap_or_else(|e| { eprintln!("Mach-O invalide: {e}"); exit(1) });
     match cmd {
         "inspect" => print_macho(&m),
+        "imports" => {
+            // liste : adresse du slot GOT, bibliothèque, symbole
+            let cf = m.chained_fixups().ok().flatten().unwrap_or_else(|| { eprintln!("pas de fixups chaînés"); exit(1) });
+            for (loc, f) in &cf.fixups {
+                if let macho::Fixup::Bind { import, .. } = f {
+                    let i = &cf.imports[*import as usize];
+                    let lib = if i.lib_ordinal >= 1 { m.dylibs.get(i.lib_ordinal as usize - 1).map(|s| s.rsplit('/').next().unwrap_or(s)).unwrap_or("?") } else { "-" };
+                    println!("{loc:#x}\t{lib}\t{}", i.name);
+                }
+            }
+        }
         "run" => {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
             let sys = emu::run(&m, trace).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
@@ -58,6 +69,7 @@ fn main() {
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
             for l in &sys.log { eprintln!("[ipart] {l}"); }
+            for (i, c) in sys.swiftui_calls.iter().enumerate() { eprintln!("[swiftui #{i}] {c}"); }
             eprintln!("[ipart] {} appels HLE, {} imports non implémentés distincts", sys.calls, sys.unimpl.len());
             match sys.exit { Some(c) => exit(c), None => exit(4) }
         }

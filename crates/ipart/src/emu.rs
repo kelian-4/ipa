@@ -15,7 +15,19 @@ const HEAP_BASE: u64 = 0x3_0000_0000;
 const HEAP_SIZE: u64 = 0x1000_0000;
 const MARK: u64 = 0x7fff;
 
+#[derive(Default, Clone)]
+pub struct AppState { pub meta: u64, pub wt: u64, pub self_buf: u64, pub ret_buf: u64 }
+
 pub struct Host {
+    pub data_names: HashMap<u64, String>,
+    pub stub_by_name: HashMap<String, u64>,
+    pub metas: HashMap<u64, u64>,
+    pub gmetas: HashMap<String, u64>,
+    pub layouts: HashMap<u64, (u64, u64)>,
+    pub wtables: HashMap<u64, Vec<(String, u64)>>,
+    pub app: AppState,
+    pub app_range: (u64, u64),
+    pub swiftui_calls: Vec<String>,
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -24,7 +36,7 @@ pub struct Host {
     pub handlers: Vec<Option<hle::Handler>>,
     pub heap_next: u64,
     pub sizes: HashMap<u64, u64>,
-    pub cont: Vec<u64>,
+    pub cont: Vec<(u64, Option<hle::Handler>)>,
     pub unimpl: HashMap<String, u32>,
     pub trace: bool,
     pub calls: u64,
@@ -32,8 +44,24 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
+    }
+}
+
+pub fn apply(uc: &mut Unicorn<'_, Host>, act: Action, lr: u64) {
+    match act {
+        Action::Ret(v) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X17, lr).ok(); }
+        Action::Ret2(v, w) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X1, w).ok(); uc.reg_write(R::X17, lr).ok(); }
+        Action::Void => { uc.reg_write(R::X17, lr).ok(); }
+        Action::Call { target, args, x8, x20, then } => {
+            uc.get_data_mut().cont.push((lr, then));
+            for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
+            uc.reg_write(R::X8, x8).ok();
+            uc.reg_write(R::X20, x20).ok();
+            uc.reg_write(R::LR, STUB_BASE).ok(); // stub 0 = continuation
+            uc.reg_write(R::X17, target).ok();
+        }
     }
 }
 
@@ -72,10 +100,11 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
     // Trampolines 0 (continuation) et 1 (retour de main).
-    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into()];
+    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into()];
     // Résolution des imports.
     let mut data_next = DATA_BASE;
     let mut bind_addr: Vec<u64> = vec![];
+    let mut data_names: HashMap<u64, String> = HashMap::new();
     if let Some(cf) = m.chained_fixups()? {
         let mut by_name: HashMap<String, u64> = HashMap::new();
         for imp in &cf.imports {
@@ -83,10 +112,12 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                 if is_data_symbol(&imp.name) {
                     let a = data_next;
                     data_next += 0x100; // bloc zéro (faux objet/variable)
+                    data_names.insert(a, imp.name.clone());
                     a
                 } else {
                     let idx = names.len() as u32;
                     names.push(imp.name.clone());
+                    data_names.insert(STUB_BASE + idx as u64 * 16, imp.name.clone());
                     STUB_BASE + idx as u64 * 16
                 }
             });
@@ -108,7 +139,10 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     {
         let h = uc.get_data_mut();
         h.handlers = names.iter().map(|n| hle::lookup(n)).collect();
+        h.stub_by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), STUB_BASE + i as u64 * 16)).collect();
         h.names = names;
+        h.data_names = data_names;
+        h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
     // Interception : appels HLE (x16 = 0x7fff_iiii) et syscalls BSD.
@@ -120,8 +154,11 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
             let lr = uc.reg_read(R::LR).unwrap();
             uc.get_data_mut().calls += 1;
             if idx == 0 {
-                let r = uc.get_data_mut().cont.pop().unwrap_or(0);
-                uc.reg_write(R::X17, r).ok();
+                let (r, then) = uc.get_data_mut().cont.pop().unwrap_or((0, None));
+                match then {
+                    Some(h) => { let a = h(uc); apply(uc, a, r); }
+                    None => { uc.reg_write(R::X17, r).ok(); }
+                }
                 return;
             }
             if idx == 1 {
@@ -137,20 +174,12 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                     let h = uc.get_data_mut();
                     let c = h.unimpl.entry(name.clone()).or_insert(0);
                     *c += 1;
+                    if name.contains("SwiftUI") && h.swiftui_calls.len() < 400 { h.swiftui_calls.push(format!("{name}(x0={x0:#x}, x1={x1:#x}, x2={x2:#x}, x8={:#x})", 0)); }
                     if *c == 1 { h.log.push(format!("NON IMPLÉMENTÉ: {name}(x0={x0:#x}, x1={x1:#x}, x2={x2:#x}) depuis lr={lr:#x}")); }
                     Action::Ret(0)
                 }
             };
-            match act {
-                Action::Ret(v) => { uc.reg_write(R::X0, v).ok(); uc.reg_write(R::X17, lr).ok(); }
-                Action::Void => { uc.reg_write(R::X17, lr).ok(); }
-                Action::Call { target, args } => {
-                    uc.get_data_mut().cont.push(lr);
-                    for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
-                    uc.reg_write(R::LR, STUB_BASE).ok(); // stub 0 = continuation
-                    uc.reg_write(R::X17, target).ok();
-                }
-            }
+            apply(uc, act, lr);
             return;
         }
         let ret: i64 = match x16 as i64 {

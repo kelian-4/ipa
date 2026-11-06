@@ -7,9 +7,11 @@ pub type Uc<'a> = Unicorn<'a, Host>;
 
 pub enum Action {
     Ret(u64),
+    Ret2(u64, u64),
     Void,
-    /// Appelle une fonction invitée puis revient à l'appelant d'origine (x0 = résultat de la fonction).
-    Call { target: u64, args: [u64; 4] },
+    /// Appelle une fonction invitée (x8 = retour indirect, x20 = swiftself) ; `then` s'exécute au retour,
+    /// sinon on revient directement à l'appelant d'origine (x0 = résultat de la fonction).
+    Call { target: u64, args: [u64; 4], x8: u64, x20: u64, then: Option<Handler> },
 }
 
 pub type Handler = fn(&mut Uc) -> Action;
@@ -107,8 +109,274 @@ pub fn lookup(name: &str) -> Option<Handler> {
                 return Action::Void;
             }
             wr_u64(uc, pred, 1);
-            Action::Call { target: f, args: [ctx, 0, 0, 0] }
+            Action::Call { target: f, args: [ctx, 0, 0, 0], x8: 0, x20: 0, then: None }
         },
+        "_dispatch_once_f" => |uc| {
+            let (pred, ctx, f) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            if rd_u64(uc, pred) != 0 { return Action::Void; }
+            wr_u64(uc, pred, !0u64);
+            Action::Call { target: f, args: [ctx, 0, 0, 0], x8: 0, x20: 0, then: None }
+        },
+        "__vw_copy" => |uc| {
+            let (d, s_, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let sz = size_of_meta(uc, meta);
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(s_, &mut b).ok();
+            uc.mem_write(d, &b).ok();
+            Action::Ret(d)
+        },
+        "__vw_destroy" => |_| Action::Void,
+        "__vw_enumtag" => |_| Action::Ret(0),
+        "_swift_getSingletonMetadata" => |uc| { let d = x(uc, 1); Action::Ret2(meta_for(uc, d), 0) },
+        "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
+        "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
+        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
+            let (n, l) = (x(uc, 0), x(uc, 1));
+            let l = if l > 0x100 { 0x21 } else { l };
+            Action::Ret(meta_from_mangled(uc, n, l))
+        },
+        "_objc_opt_self" => |uc| Action::Ret(x(uc, 0)),
         _ => return None,
     })
+}
+
+// ---------- Runtime Swift : métadonnées, dispositions, tables de témoins ----------
+
+pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
+    let vwt = rd_u64(uc, meta.wrapping_sub(8));
+    rd_u64(uc, vwt + 0x40)
+}
+
+fn rel32(uc: &Uc, a: u64) -> u64 {
+    let mut b = [0u8; 4];
+    uc.mem_read(a, &mut b).ok();
+    a.wrapping_add(i32::from_le_bytes(b) as i64 as u64)
+}
+fn rd_u32(uc: &Uc, a: u64) -> u32 {
+    let mut b = [0u8; 4];
+    uc.mem_read(a, &mut b).ok();
+    u32::from_le_bytes(b)
+}
+fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
+
+fn in_app(uc: &mut Uc, a: u64) -> bool {
+    let (b, l) = uc.get_data_mut().app_range;
+    a >= b && a < b + l
+}
+
+/// Taille et alignement d'un type SwiftUI/stdlib d'après son nom importé : choix de notre implémentation.
+fn info_of_import(name: &str) -> (u64, u64) {
+    if name.contains("StateObjectVMn") { (17, 8) } else { (16, 8) }
+}
+
+fn info_of_mangled(uc: &mut Uc, addr: u64) -> (u64, u64) {
+    let mut b = [0u8; 2];
+    uc.mem_read(addr, &mut b).ok();
+    if uc.get_data_mut().trace { eprintln!("[mangled] at {addr:#x} first={:#x}", b[0]); }
+    match b[0] {
+        1 => { let d = rel32(uc, addr + 1); info_of_descriptor(uc, d) }
+        2 => {
+            let slot = rel32(uc, addr + 1);
+            let p = rd_u64(uc, slot);
+            if uc.get_data_mut().trace { eprintln!("[mangled]  slot={slot:#x} p={p:#x} name={:?}", uc.get_data_mut().data_names.get(&p)); }
+            if in_app(uc, p) { return info_of_descriptor(uc, p); }
+            match uc.get_data_mut().data_names.get(&p).cloned() { Some(n) => info_of_import(&n), None => (8, 8) }
+        }
+        b'S' => match b[1] { b'b' => (1, 1), b'i' | b'u' | b'd' => (8, 8), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) },
+        _ => (8, 8),
+    }
+}
+
+fn info_of_descriptor(uc: &mut Uc, d: u64) -> (u64, u64) {
+    if let Some(v) = uc.get_data_mut().layouts.get(&d) { return *v; }
+    let r = struct_layout(uc, d).0;
+    uc.get_data_mut().layouts.insert(d, r);
+    r
+}
+
+/// (taille, alignement), décalages des champs
+fn struct_layout(uc: &mut Uc, d: u64) -> ((u64, u64), Vec<u32>) {
+    let kind = rd_u32(uc, d) & 0x1f;
+    if !in_app(uc, d) {
+        let n = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_default();
+        return (info_of_import(&n), vec![]);
+    }
+    match kind {
+        17 => {
+            let n = rd_u32(uc, d + 20) as u64;
+            let f = rel32(uc, d + 16);
+            let (mut off, mut al, mut offs) = (0u64, 1u64, vec![]);
+            for i in 0..n {
+                let rec = f + 16 + i * 12;
+                let (sz, a) = if rd_u32(uc, rec + 4) == 0 { (8, 8) } else { let t = rel32(uc, rec + 4); info_of_mangled(uc, t) };
+                off = align_up(off, a);
+                offs.push(off as u32);
+                off += sz;
+                al = al.max(a);
+            }
+            ((off, al), offs)
+        }
+        _ => ((8, 8), vec![]), // classes : un pointeur ; enums : TODO
+    }
+}
+
+pub fn make_meta(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32]) -> u64 {
+    let block = alloc(uc, 0x200, 16);
+    let m = block + 0x60;
+    let h = uc.get_data_mut();
+    let (copy, destroy, tag) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"]);
+    for (i, v) in [copy, destroy, copy, copy, copy, copy, tag, tag].iter().enumerate() { wr_u64(uc, block + i as u64 * 8, *v); }
+    wr_u64(uc, block + 0x40, size);
+    wr_u64(uc, block + 0x48, align_up(size.max(1), align));
+    uc.mem_write(block + 0x50, &((align - 1) as u32).to_le_bytes()).ok();
+    wr_u64(uc, m - 8, block); // pointeur vers la table de témoins de valeur
+    wr_u64(uc, m, 0x200); // kind : struct
+    wr_u64(uc, m + 8, desc);
+    for (i, o) in offs.iter().enumerate() { uc.mem_write(m + 0x10 + i as u64 * 4, &o.to_le_bytes()).ok(); }
+    m
+}
+
+pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
+    if let Some(m) = uc.get_data_mut().metas.get(&d) { return *m; }
+    let ((size, align), offs) = struct_layout(uc, d);
+    if uc.get_data_mut().trace { eprintln!("[meta] desc={d:#x} size={size} align={align} offs={offs:?}"); }
+    let m = make_meta(uc, d, size, align, &offs);
+    uc.get_data_mut().metas.insert(d, m);
+    m
+}
+
+fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
+    let vwt = rd_u64(uc, m - 8);
+    (rd_u64(uc, vwt + 0x40), (rd_u32(uc, vwt + 0x50) & 0xff) as u64 + 1)
+}
+
+fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
+    let key = format!("{d:x}{args:x?}");
+    if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
+    let name = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_default();
+    let sa: Vec<(u64, u64)> = args.iter().map(|a| meta_size_align(uc, *a)).collect();
+    // dispositions des types SwiftUI @frozen connues par leur interface publique ; sinon taille prudente
+    let (size, align) = if name.contains("ModifiedContentVMn") && sa.len() == 2 {
+        let off = align_up(sa[0].0, sa[1].1);
+        (off + sa[1].0, sa[0].1.max(sa[1].1))
+    } else if name.contains("_EnvironmentKeyWritingModifierVMn") && sa.len() == 1 {
+        let off = align_up(8, sa[0].1);
+        (off + sa[0].0, 8u64.max(sa[0].1))
+    } else { (64, 8) };
+    if uc.get_data_mut().trace { eprintln!("[meta] générique {name}<{} args> size={size} align={align}", args.len()); }
+    let m = make_meta(uc, d, size, align, &[]);
+    uc.get_data_mut().gmetas.insert(key, m);
+    m
+}
+
+fn optional_meta(uc: &mut Uc, inner: u64) -> u64 {
+    let key = format!("opt{inner:x}");
+    if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
+    let (s, a) = meta_size_align(uc, inner);
+    let m = make_meta(uc, 0, s + 1, a, &[]);
+    uc.get_data_mut().gmetas.insert(key, m);
+    m
+}
+
+fn byte_at(uc: &Uc, a: u64) -> u8 {
+    let mut b = [0u8; 1];
+    uc.mem_read(a, &mut b).ok();
+    b[0]
+}
+
+/// Résout un nom mangled (références symboliques + génériques `y…G` + suffixe `Sg`) en métadonnées.
+fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64) -> u64 {
+    let c = byte_at(uc, *pos);
+    let mut m = match c {
+        1 | 2 => {
+            let tgt = rel32(uc, *pos + 1);
+            *pos += 5;
+            let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
+            let mut args = vec![];
+            if byte_at(uc, *pos) == b'y' {
+                *pos += 1;
+                while *pos < end && byte_at(uc, *pos) != b'G' { args.push(parse_type(uc, pos, end)); }
+                *pos += 1;
+            }
+            if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) }
+        }
+        b'S' => {
+            let k = byte_at(uc, *pos + 1);
+            *pos += 2;
+            let (s, a) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) };
+            make_meta(uc, 0, s, a, &[])
+        }
+        _ => { *pos += 1; make_meta(uc, 0, 8, 8, &[]) }
+    };
+    while byte_at(uc, *pos) == b'S' && byte_at(uc, *pos + 1) == b'g' {
+        *pos += 2;
+        m = optional_meta(uc, m);
+    }
+    m
+}
+
+pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
+    let mut pos = addr;
+    parse_type(uc, &mut pos, addr + len)
+}
+
+pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
+    if !in_app(uc, d) {
+        // conformance importée (SwiftUI/stdlib) : table opaque, nommée d'après le symbole
+        let name = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("?{d:#x}"));
+        let key = format!("wt:{name}");
+        if let Some(t) = uc.get_data_mut().gmetas.get(&key) { return *t; }
+        let tbl = alloc(uc, 0x200, 16);
+        uc.get_data_mut().gmetas.insert(key, tbl);
+        uc.get_data_mut().log.push(format!("[witness] table opaque pour {name}"));
+        return tbl;
+    }
+    let flags = rd_u32(uc, d + 12);
+    let mut entries = vec![];
+    if flags & 0x10000 != 0 {
+        let n = (rd_u32(uc, d + 16) as u64).min(64);
+        for i in 0..n {
+            let o = d + 20 + i * 8;
+            let t = rel32(uc, o);
+            let name = if t & 1 == 1 {
+                let p = rd_u64(uc, t & !1);
+                uc.get_data_mut().data_names.get(&p).cloned().unwrap_or_else(|| format!("slot@{:#x}", t & !1))
+            } else { format!("local@{t:#x}") };
+            entries.push((name, rel32(uc, o + 4)));
+        }
+    }
+    let tbl = alloc(uc, (entries.len() as u64 + 2) * 8, 8);
+    wr_u64(uc, tbl, d);
+    for (i, (_, imp)) in entries.iter().enumerate() { wr_u64(uc, tbl + 8 + i as u64 * 8, *imp); }
+    uc.get_data_mut().wtables.insert(tbl, entries);
+    tbl
+}
+
+// ---------- SwiftUI.App.main() : instancie l'App du binaire et lit son `body` ----------
+
+fn app_main(uc: &mut Uc) -> Action {
+    let (meta, wt) = (x(uc, 0), x(uc, 1));
+    let stride = rd_u64(uc, rd_u64(uc, meta - 8) + 0x48);
+    let self_buf = alloc(uc, stride.max(16), 16);
+    let ret_buf = alloc(uc, 0x1000, 16);
+    uc.get_data_mut().app = crate::emu::AppState { meta, wt, self_buf, ret_buf };
+    let init = find_witness(uc, wt, "AppPxycfCTq");
+    uc.get_data_mut().log.push(format!("[app] App.main : meta={meta:#x} wt={wt:#x} taille={stride} init={init:#x}"));
+    Action::Call { target: init, args: [meta, 0, 0, 0], x8: self_buf, x20: 0, then: Some(app_after_init) }
+}
+
+fn find_witness(uc: &mut Uc, wt: u64, suffix: &str) -> u64 {
+    uc.get_data_mut().wtables.get(&wt).and_then(|v| v.iter().find(|(n, _)| n.contains(suffix)).map(|(_, a)| *a)).unwrap_or(0)
+}
+
+fn app_after_init(uc: &mut Uc) -> Action {
+    let a = uc.get_data_mut().app.clone();
+    let body = find_witness(uc, a.wt, "AppP4body4BodyQzvgTq");
+    uc.get_data_mut().log.push(format!("[app] init() terminé ; appel du getter body @ {body:#x}"));
+    Action::Call { target: body, args: [a.meta, a.wt, 0, 0], x8: a.ret_buf, x20: a.self_buf, then: Some(app_after_body) }
+}
+
+fn app_after_body(uc: &mut Uc) -> Action {
+    uc.get_data_mut().log.push("[app] le getter body de l'App a retourné (scène construite côté app)".into());
+    Action::Void
 }
