@@ -167,6 +167,23 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "__availability_version_check" => |_| Action::Ret(1),
+        "_swift_getKeyPath" => |uc| {
+            let p = alloc(uc, 0x20, 16);
+            wr_u64(uc, p + 0x10, x(uc, 0));
+            Action::Ret(p)
+        },
+        "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluigZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let meta = x(uc, 3);
+            let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta) } else { 8 };
+            let n = sz.min(256) as usize;
+            uc.mem_write(out, &vec![0u8; n]).ok();
+            if sz == 8 {
+                let e = crate::foundation::empty_array_storage(uc);
+                wr_u64(uc, out, e);
+            }
+            Action::Void
+        },
         "_$s7SwiftUI15SafeAreaRegionsV3allACvgZ" => |_| Action::Ret(0xffff_ffff),
         "_$s7SwiftUI4EdgeO3SetV3allAEvgZ" => |_| Action::Ret(0xf),
         "_$s7SwiftUI19_ConditionalContentVA2A4ViewRzAaDR_rlE7storageACyxq_GAC7StorageOyxq__G_tcfC" => |uc| {
@@ -180,6 +197,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_objc_allocWithZone" => crate::objc::alloc_only,
         "_swift_getObjCClassMetadata" => |uc| Action::Ret(x(uc, 0)),
+        "_objc_retain_x19" | "_objc_retain_x20" | "_objc_retain_x21" | "_objc_retain_x22" | "_objc_retain_x23" | "_objc_retain_x24" | "_objc_retain_x25" | "_objc_retain_x26" | "_objc_retain_x27" | "_objc_retain_x28" => |_| Action::Void,
         "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
@@ -190,16 +208,15 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
-            let so = uc.reg_read(R::X20).unwrap();
-            let (thunk, built) = (rd_u64(uc, so), rd_u64(uc, so + 8));
-            if built != 0 { return Action::Ret(built); }
-            let ctx = rd_u64(uc, so + 8);
-            uc.get_data_mut().cont_slot = so;
-            Action::Call { target: thunk, args: [0, 0, 0, 0], x8: 0, x20: ctx, then: Some(|uc| {
-                let so = uc.get_data_mut().cont_slot;
+            let (f, ctx) = (x(uc, 0), x(uc, 1));
+            if !in_app(uc, f) { return Action::Ret(f); }
+            if let Some(o) = uc.get_data_mut().state_objects.get(&(f, ctx)).copied() { return Action::Ret(o); }
+            uc.get_data_mut().cont_slot = f;
+            uc.get_data_mut().cont_ctx = ctx;
+            Action::Call { target: f, args: [ctx, 0, 0, 0], x8: 0, x20: ctx, then: Some(|uc| {
+                let (f, ctx) = (uc.get_data_mut().cont_slot, uc.get_data_mut().cont_ctx);
                 let obj = x(uc, 0);
-                wr_u64(uc, so + 8, obj);
-                uc.mem_write(so + 16, &[1]).ok();
+                uc.get_data_mut().state_objects.insert((f, ctx), obj);
                 Action::Ret(obj)
             }) }
         },
@@ -363,20 +380,56 @@ fn byte_at(uc: &Uc, a: u64) -> u8 {
     b[0]
 }
 
-fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64) -> u64 {
+#[derive(Clone, Copy)]
+enum Sub {
+    Nominal(u64),
+    Meta(u64),
+}
+
+fn parse_args(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> Vec<u64> {
+    let mut args = vec![];
+    if byte_at(uc, *pos) == b'y' {
+        *pos += 1;
+        while *pos < end && byte_at(uc, *pos) != b'G' { args.push(parse_type(uc, pos, end, subs)); }
+        *pos += 1;
+    }
+    args
+}
+
+fn instantiate(uc: &mut Uc, d: u64, args: Vec<u64>, subs: &mut Vec<Sub>) -> u64 {
+    let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    subs.push(Sub::Meta(m));
+    m
+}
+
+fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 {
     let c = byte_at(uc, *pos);
     let mut m = match c {
         1 | 2 => {
             let tgt = rel32(uc, *pos + 1);
             *pos += 5;
             let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
-            let mut args = vec![];
-            if byte_at(uc, *pos) == b'y' {
+            subs.push(Sub::Nominal(d));
+            let args = parse_args(uc, pos, end, subs);
+            instantiate(uc, d, args, subs)
+        }
+        b'A' => {
+            *pos += 1;
+            let mut idx = 0usize;
+            loop {
+                let ch = byte_at(uc, *pos);
                 *pos += 1;
-                while *pos < end && byte_at(uc, *pos) != b'G' { args.push(parse_type(uc, pos, end)); }
-                *pos += 1;
+                if ch.is_ascii_lowercase() { idx = idx * 26 + (ch - b'a') as usize; }
+                else { idx = idx * 26 + (ch.wrapping_sub(b'A')) as usize; break; }
             }
-            if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) }
+            match subs.get(idx).copied() {
+                Some(Sub::Nominal(d)) => {
+                    let args = parse_args(uc, pos, end, subs);
+                    instantiate(uc, d, args, subs)
+                }
+                Some(Sub::Meta(m)) => m,
+                None => make_meta(uc, 0, 8, 8, &[]),
+            }
         }
         b'S' => {
             let k = byte_at(uc, *pos + 1);
@@ -395,7 +448,8 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64) -> u64 {
 
 pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
     let mut pos = addr;
-    parse_type(uc, &mut pos, addr + len)
+    let mut subs: Vec<Sub> = vec![];
+    parse_type(uc, &mut pos, addr + len, &mut subs)
 }
 
 pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
@@ -516,6 +570,21 @@ fn eval_next(uc: &mut Uc) -> Action {
         let name = type_name(uc, meta);
         if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
             let dn = uc.get_data_mut().data_names.get(&desc).cloned().unwrap_or_default();
+            if dn.contains("GroupVMn") && args.len() == 1 {
+                uc.get_data_mut().view_log.push(format!("{pad}Group"));
+                uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
+                continue;
+            }
+            if dn.contains("_ConditionalContentVMn") && args.len() == 2 {
+                let split = size_of_meta(uc, args[0]).max(size_of_meta(uc, args[1]));
+                let mut t = [0u8; 1];
+                uc.mem_read(ptr + split, &mut t).ok();
+                let (chosen, other) = if t[0] == 0 { (args[0], args[1]) } else { (args[1], args[0]) };
+                let on = type_name(uc, other);
+                uc.get_data_mut().view_log.push(format!("{pad}_ConditionalContent (branche active : {}, inactive : {on})", if t[0] == 0 { "vrai" } else { "faux" }));
+                uc.get_data_mut().view_stack.push((chosen, ptr, depth + 1));
+                continue;
+            }
             if dn.contains("ModifiedContentVMn") && args.len() == 2 {
                 let mn = type_name(uc, args[1]);
                 uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
@@ -530,6 +599,11 @@ fn eval_next(uc: &mut Uc) -> Action {
         let wt = witness_table(uc, conf, meta);
         let body = find_witness(uc, wt, "ViewP4body4BodyQzvgTq");
         let assoc = find_witness(uc, wt, "ViewPTl");
+        let body_name = uc.get_data_mut().data_names.get(&body).cloned().unwrap_or_default();
+        if body_name.contains("Representable") {
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIKit enveloppé : {}]", body_name.trim_start_matches("_$s7SwiftUI")));
+            continue;
+        }
         if body == 0 || assoc == 0 {
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [conformance View sans body/Body]"));
             continue;

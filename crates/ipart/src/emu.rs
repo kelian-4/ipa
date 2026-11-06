@@ -28,6 +28,8 @@ pub struct Host {
     pub swiftui_calls: Vec<String>,
     pub cont_slot: u64,
     pub cur_name: String,
+    pub cont_ctx: u64,
+    pub state_objects: HashMap<(u64, u64), u64>,
     pub objc: crate::objc::Objc,
     pub view_stack: Vec<(u64, u64, usize)>,
     pub view_log: Vec<String>,
@@ -50,7 +52,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -88,6 +90,7 @@ fn is_data_symbol(raw: &str) -> bool {
     let n = raw.strip_prefix('_').unwrap_or(raw);
     if n.starts_with("OBJC_CLASS_$_") || n.starts_with("OBJC_METACLASS_$_") || n.starts_with("OBJC_EHTYPE_$_") { return true; }
     if n.starts_with("_NSConcrete") || n == "_dispatch_main_q" || n.starts_with("_dispatch_") && n.contains("_s_") { return true; }
+    if n.starts_with("_swiftEmpty") || n.starts_with("_objc_empty") || n == "_OBJC_EMPTY_CACHE" { return true; }
     if n == "__stack_chk_guard" || n == "_stack_chk_guard" { return true; }
     if let Some(sw) = n.strip_prefix("$s") {
         return ["Mn", "Mp", "Wp", "Mc", "MC", "Mf", "WV", "Wl", "Tq", "Tn", "Tl", "Tm"].iter().any(|s| sw.ends_with(s))
@@ -186,7 +189,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                 return;
             }
             let name = uc.get_data_mut().names[idx].clone();
-            if uc.get_data_mut().trace { eprintln!("[call] {name} x0={x0:#x} x1={x1:#x} x2={x2:#x} lr={lr:#x}"); }
+            if uc.get_data_mut().trace { eprintln!("[call] {name} x0={x0:#x} x1={x1:#x} x2={x2:#x} x3={:#x} x4={:#x} x8={:#x} x20={:#x} lr={lr:#x}", uc.reg_read(R::X3).unwrap_or(0), uc.reg_read(R::X4).unwrap_or(0), uc.reg_read(R::X8).unwrap_or(0), uc.reg_read(R::X20).unwrap_or(0)); }
             uc.get_data_mut().cur_name = name.clone();
             let act = match uc.get_data_mut().handlers[idx] {
                 Some(h) => h(uc),
@@ -251,7 +254,10 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     let lr = uc.reg_read(R::LR).unwrap_or(0);
     let mut h = std::mem::take(uc.get_data_mut());
     if let Err(e) = res {
-        if h.exit.is_none() { h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x}")); }
+        if h.exit.is_none() {
+            let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
+            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} {}", regs.join(" ")));
+        }
     }
     Ok(h)
 }

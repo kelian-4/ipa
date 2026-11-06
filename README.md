@@ -5,7 +5,9 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 ## État
 - Binaire de test Objective-C (`tests/objc/greeter.m`) : classes lues depuis `__objc_classlist`, `alloc`/`init`, méthodes d'instance et de classe, code de sortie 42. Les tests `cargo test` le vérifient.
 - Gamepad-unsigned.ipa (SwiftUI) : le code de l'app s'exécute dans l'ordre `main` → `App.main()` → `GamepadApp.init()` → `body` → fermeture de contenu → `ContentView.body` → `Root.init` → `Root.body`. L'arbre de vues affiché par `ipart run` descend jusqu'à `ModifiedContent<Group<_ConditionalContent<…>>>`.
-- Arrêt actuel : le décodage des noms de types mangled ne gère pas les substitutions (`A`, `AA`…), donc les types génériques imbriqués de `Root.body` sont mal découpés ; plusieurs fonctions Foundation/Combine/SwiftUI restent à écrire (`URL.appendingPathComponent`, `Data(contentsOf:)`, `Timer.publish`, `UIImage(data:)`, `AppStorage`, `Published`).
+- Le décodeur de noms de types gère maintenant les références symboliques, les génériques imbriqués et les substitutions. Le type exact de `Root.body` est reconstruit : `ModifiedContent<Group<_ConditionalContent<ModifiedContent<EdgeGestureDeferringHost<PadView>, _SafeAreaRegionsIgnoringLayout>, ConnectView>>, _AnimationModifier<ConnectionStatus>>`.
+- `ConnectView.body` s'exécute et appelle `TextField`, `Button`, `Text`, `Image(systemName:)`, `Font`, `frame`, `disableAutocorrection`, `textInputAutocapitalization` (aucun n'est encore implémenté).
+- Arrêt actuel : un `brk` Swift dans le code de l'app. La valeur d'une énumération (`_ConditionalContent.Storage`) n'est pas écrite car `swift_storeEnumTagMultiPayload` n'est pas implémenté, et les dispositions des types SwiftUI sont des estimations, donc la branche active n'est pas fiable.
 
 ## Composants
 - `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, fixups chaînés, imports).
