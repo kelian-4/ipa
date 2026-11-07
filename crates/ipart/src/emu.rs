@@ -36,6 +36,8 @@ pub struct Host {
     pub conformances: Vec<(u64, u64, String)>,
     pub gargs: HashMap<u64, Vec<u64>>,
     pub proto_section: (u64, u64),
+    pub types_section: (u64, u64),
+    pub class_metas: HashMap<u64, u64>,
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -52,7 +54,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -158,6 +160,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         h.data_names = data_names;
         h.objc.classlist = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.proto_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_proto").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
+        h.types_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_types").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
@@ -246,6 +249,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
     uc.reg_write(R::LR, STUB_BASE + 16)?;
 
     hle::load_conformances(&mut uc);
+    if std::env::var("IPART_IVC").is_ok() { hle::debug_common_ivars(&mut uc); }
     hle::prebuild_stdlib_metadata(&mut uc);
     crate::objc::load(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;

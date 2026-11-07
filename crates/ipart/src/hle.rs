@@ -39,6 +39,7 @@ pub fn rd_cstr(uc: &Uc, mut a: u64) -> String {
 
 pub fn alloc(uc: &mut Uc, size: u64, align: u64) -> u64 {
     let h = uc.get_data_mut();
+    if size > 0x100000 && std::env::var("IPART_BIG").is_ok() { eprintln!("[alloc énorme] {size:#x} depuis {}", h.cur_name); }
     let a = align.max(16);
     let p = (h.heap_next + a - 1) & !(a - 1);
     h.heap_next = p + size.max(1);
@@ -90,6 +91,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_exit" => |uc| { let c = x(uc, 0) as i32; let h = uc.get_data_mut(); h.exit = Some(c); uc.emu_stop().ok(); Action::Void },
         "_swift_allocObject" => |uc| {
             let (meta, size, mask) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let size = if uc.get_data_mut().class_metas.values().any(|m| *m == meta) { size.max(rd_u32(uc, meta + 0x30) as u64) } else { size };
             let p = alloc(uc, size.max(16), mask + 1);
             wr_u64(uc, p, meta);
             wr_u64(uc, p + 8, 1);
@@ -120,14 +122,64 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(d)
         },
         "__vw_destroy" => |_| Action::Void,
-        "__vw_enumtag" => |_| Action::Ret(0),
+        "__vw_enumtag" => |uc| {
+            let (p, meta) = (x(uc, 0), x(uc, 1));
+            Action::Ret(enum_tag(uc, p, meta))
+        },
         "__vw_inject" => |uc| {
             let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
-            let sz = size_of_meta(uc, meta).min(8) as usize;
-            uc.mem_write(p, &tag.to_le_bytes()[..sz]).ok();
+            inject_tag(uc, p, meta, tag);
             Action::Void
         },
-        "_swift_getSingletonMetadata" => |uc| { let d = x(uc, 1); Action::Ret2(meta_for(uc, d), 0) },
+        "_swift_getSingletonMetadata" => |uc| {
+            let d = x(uc, 1);
+            if in_app(uc, d) && rd_u32(uc, d) & 0x1f == 16 && (rd_u32(uc, d) >> 16) & 3 == 1 {
+                let key = format!("done:{d:x}");
+                if uc.get_data_mut().gmetas.contains_key(&key) { let m = uc.get_data_mut().class_metas[&d]; return Action::Ret2(m, 0); }
+                uc.get_data_mut().gmetas.insert(key, 1);
+                let meta = rel32(uc, d + 0x30);
+                let done = rel32(uc, d + 0x34);
+                if uc.get_data_mut().trace { eprintln!("[singleton] classe {d:#x} meta={meta:#x} complétion={done:#x}"); }
+                uc.get_data_mut().class_metas.insert(d, meta);
+                let ctx = alloc(uc, 64, 16);
+                uc.get_data_mut().cont_slot = meta;
+                return Action::Call { target: done, args: [meta, ctx, 0, 0], x8: 0, x20: 0, then: Some(|uc| { let m = uc.get_data_mut().cont_slot; Action::Ret2(m, 0) }) };
+            }
+            Action::Ret2(meta_for(uc, d), 0)
+        },
+        "_swift_initClassMetadata2" | "_swift_updateClassMetadata2" => |uc| {
+            let (meta, n, types, offs) = (x(uc, 0), x(uc, 2), x(uc, 3), x(uc, 4));
+            let ro = rd_u64(uc, meta + 0x20) & !7;
+            let start = rd_u32(uc, ro + 4) as u64;
+            let mut off = start.max(8);
+            let mut al = 8u64;
+            for i in 0..n {
+                let lay = rd_u64(uc, types + i * 8);
+                let (sz, a) = if lay == 0 { (8, 8) } else { (rd_u64(uc, lay), (rd_u32(uc, lay + 0x10) & 0xff) as u64 + 1) };
+                off = align_up(off, a);
+                wr_u64(uc, offs + i * 8, off);
+                off += sz;
+                al = al.max(a);
+            }
+            if uc.get_data_mut().trace { let v: Vec<u64> = (0..n).map(|i| rd_u64(uc, offs + i * 8)).collect(); eprintln!("[layout classe] meta={meta:#x} start={start:#x} offsets={v:x?}"); }
+            let ivars = rd_u64(uc, ro + 0x30);
+            if ivars != 0 {
+                let cnt = rd_u32(uc, ivars + 4) as u64;
+                let esz = (rd_u32(uc, ivars) & !3).max(32) as u64;
+                for i in 0..cnt.min(n) {
+                    let slot = rd_u64(uc, ivars + 8 + i * esz);
+                    if slot != 0 {
+                        let o = rd_u64(uc, offs + i * 8) as u32;
+                        uc.mem_write(slot, &o.to_le_bytes()).ok();
+                    }
+                }
+                if uc.get_data_mut().trace { eprintln!("[ivars] meta={meta:#x} ro={ro:#x} ivars={ivars:#x} count={cnt} fields={n}"); }
+            }
+            let end = align_up(off, al) as u32;
+            uc.mem_write(meta + 0x30, &end.to_le_bytes()).ok();
+            uc.mem_write(meta + 0x34, &((al - 1) as u16).to_le_bytes()).ok();
+            Action::Ret2(0, 0)
+        },
         "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
         "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
@@ -169,11 +221,28 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "__availability_version_check" => |_| Action::Ret(1),
         "_swift_getKeyPath" => |uc| {
             let p = alloc(uc, 0x20, 16);
+            if uc.get_data_mut().trace { let mut raw = [0u8; 64]; uc.mem_read(x(uc, 0), &mut raw).ok(); eprintln!("[keypath] pattern {:#x} -> {p:#x}: {raw:02x?}", x(uc, 0)); }
             wr_u64(uc, p + 0x10, x(uc, 0));
             Action::Ret(p)
         },
         "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluigZ" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
+            if uc.get_data_mut().trace { eprintln!("[published] {:#x?}", (0..8).map(|i| x(uc, i)).collect::<Vec<_>>()); }
+            let meta = x(uc, 3);
+            let kf = keypath_field(uc, x(uc, 2), x(uc, 0));
+            if uc.get_data_mut().trace { let vm = kf.and_then(|k| published_value_meta(uc, k.1)); eprintln!("[published] field {kf:x?} vm {vm:x?}"); }
+            if let Some((off, tref)) = kf {
+                if let Some(vm) = published_value_meta(uc, tref) {
+                    let sz = size_of_meta(uc, vm);
+                    if sz > 0 && sz <= 256 {
+                        let mut b = vec![0u8; sz as usize];
+                        uc.mem_read(x(uc, 0) + off, &mut b).ok();
+                        if uc.get_data_mut().trace { eprintln!("[published] valeur {b:02x?}"); }
+                        uc.mem_write(out, &b).ok();
+                        return Action::Void;
+                    }
+                }
+            }
             let meta = x(uc, 3);
             let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta) } else { 8 };
             let n = sz.min(256) as usize;
@@ -222,11 +291,171 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$s7SwiftUI17EnvironmentObjectVACyxGycfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); wr_u64(uc, out, 0); Action::Void },
         "_$s7Combine16ObservableObjectP7SwiftUIE16environmentStores15WritableKeyPathCyAD17EnvironmentValuesVxSgGvgZ" => |_| Action::Ret(0),
+        "_$s7Combine9PublishedV12initialValueACyxGx_tcfC" => |uc| {
+            let (src, meta) = (x(uc, 0), x(uc, 1));
+            let out = uc.reg_read(R::X8).unwrap();
+            let sz = size_of_meta(uc, meta).min(256);
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(src, &mut b).ok();
+            if uc.get_data_mut().trace { eprintln!("[published init] dest={out:#x} meta={meta:#x} taille={sz} valeur={b:02x?}"); }
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        "_$s8Dispatch0A3QoSV11unspecifiedACvgZ" => |_| Action::Ret2(0, 0),
+        "_$ss10SetAlgebraPyxqd__ncSTRd__7ElementQyd__ACRtzlufCTj" => |_| Action::Ret(0),
+        "_$sSo17OS_dispatch_queueC8DispatchE5label3qos10attributes20autoreleaseFrequency6targetABSS_AC0D3QoSVAbCE10AttributesVAbCE011AutoreleaseI0OABSgtcfC" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
+        "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluisZ" => |uc| {
+            let (src, inst, kp) = (x(uc, 0), x(uc, 1), x(uc, 3));
+            if let Some((off, tref)) = keypath_field(uc, kp, inst) {
+                if let Some(vm) = published_value_meta(uc, tref) {
+                    let sz = size_of_meta(uc, vm);
+                    if sz > 0 && sz <= 256 {
+                        let mut b = vec![0u8; sz as usize];
+                        uc.mem_read(src, &mut b).ok();
+                        uc.mem_write(inst + off, &b).ok();
+                    }
+                }
+            }
+            Action::Void
+        },
+        "_$s7SwiftUI14ObservedObjectV12wrappedValueACyxGx_tcfC" => |uc| { let a = x(uc, 0); Action::Ret(a) },
+        "_swift_storeEnumTagMultiPayload" => |uc| {
+            let (p, meta, tag) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            inject_tag(uc, p, meta, tag);
+            Action::Void
+        },
+        "_swift_getEnumCaseMultiPayload" => |uc| {
+            let (p, meta) = (x(uc, 0), x(uc, 1));
+            Action::Ret(enum_tag(uc, p, meta))
+        },
+        "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySSGSS_SSSo14NSUserDefaultsCSgtcSSRszlufC" | "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufC" => |_| Action::Void,
+        "_$s10Foundation3URLV22appendingPathComponentyACSSF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(s) },
+        "_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC" => |uc| { uc.reg_write(R::X21, 0).ok(); Action::Ret2(0, 0xc000_0000_0000_0000) },
+        "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
+        "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
+        "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
+        "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
+        "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
         _ => return None,
     })
 }
 
+fn class_layout(uc: &mut Uc, desc: u64) -> Vec<(u64, u64, u64)> {
+    let n = rd_u32(uc, desc + 0x24) as u64;
+    let f = rel32(uc, desc + 16);
+    let (mut off, mut res) = (16u64, vec![]);
+    for i in 0..n {
+        let rec = f + 16 + i * 12;
+        let (tref, sz, a) = if rd_u32(uc, rec + 4) == 0 { (0, 8, 8) } else { let t = rel32(uc, rec + 4); let (sz, a) = info_of_mangled(uc, t); (t, sz, a) };
+        off = align_up(off, a);
+        res.push((off, tref, sz));
+        off += sz;
+    }
+    res
+}
+
+fn class_fields(uc: &mut Uc, instance: u64) -> Option<(u64, Vec<(u64, u64)>)> {
+    let meta = rd_u64(uc, instance);
+    let desc = rd_u64(uc, meta + 0x40);
+    if std::env::var("IPART_KP").is_ok() { eprintln!("[kp] instance={instance:#x} meta={meta:#x} desc={desc:#x}"); }
+    if desc == 0 || !in_app(uc, desc) || rd_u32(uc, desc) & 0x1f != 16 { return None; }
+    let vo = rd_u32(uc, desc + 0x28) as u64;
+    let slots = meta + vo * 8;
+    let res = class_layout(uc, desc).into_iter().map(|(o, t, _)| (o, t)).collect();
+    Some((slots, res))
+}
+
+fn keypath_field(uc: &mut Uc, kp: u64, instance: u64) -> Option<(u64, u64)> {
+    let pat = rd_u64(uc, kp + 0x10);
+    if pat == 0 { return None; }
+    let mut b = [0u8; 4];
+    uc.mem_read(pat + 24, &mut b).ok()?;
+    let h = u32::from_le_bytes(b);
+    let kind = (h >> 24) & 0x7f;
+    if kind != 1 && kind != 3 { return None; }
+    let payload = h & 0x00ff_ffff;
+    if std::env::var("IPART_KP").is_ok() { eprintln!("[kp] kp={kp:#x} pat={pat:#x} h={h:#x}"); }
+    let (slots, fields) = class_fields(uc, instance)?;
+    match payload {
+        0xff_fffd => {
+            uc.mem_read(pat + 28, &mut b).ok()?;
+            let rel = i32::from_le_bytes(b) as i64;
+            let mut target = (pat as i64 + 28 + rel) as u64;
+            if target & 1 == 1 { target = rd_u64(uc, target & !1); }
+            let meta = rd_u64(uc, instance);
+            let ro = rd_u64(uc, meta + 0x20) & !7;
+            let ivars = rd_u64(uc, ro + 0x30);
+            if ivars != 0 {
+                let cnt = rd_u32(uc, ivars + 4) as u64;
+                let esz = (rd_u32(uc, ivars) & !3).max(32) as u64;
+                for i in 0..cnt {
+                    if rd_u64(uc, ivars + 8 + i * esz) == target {
+                        let real = rd_u32(uc, target) as u64;
+                        let tref = fields.get(i as usize).map(|f| f.1).unwrap_or(0);
+                        return Some((real, tref));
+                    }
+                }
+            }
+            if std::env::var("IPART_KP").is_ok() { eprintln!("[kp] inst={instance:#x} target={target:#x} slots={slots:#x} n={}", fields.len()); }
+            if target < slots { return None; }
+            fields.get(((target - slots) / 8) as usize).copied()
+        }
+        0xff_fffe => {
+            uc.mem_read(pat + 28, &mut b).ok()?;
+            let o = u32::from_le_bytes(b) as u64;
+            fields.iter().find(|f| f.0 == o).copied()
+        }
+        0xff_ffff => None,
+        n => fields.iter().find(|f| f.0 == n as u64).copied(),
+    }
+}
+
+fn published_value_meta(uc: &mut Uc, typeref: u64) -> Option<u64> {
+    if typeref == 0 { return None; }
+    let gm = meta_from_mangled(uc, typeref, 0x100);
+    uc.get_data_mut().gargs.get(&gm).and_then(|a| a.first().copied())
+}
+
+fn enum_info(uc: &mut Uc, meta: u64) -> Option<(u64, u64)> {
+    let d = desc_of(uc, meta);
+    if d == 0 || !in_app(uc, d) || rd_u32(uc, d) & 0x1f != 18 { return None; }
+    Some(((rd_u32(uc, d + 0x14) & 0xff_ffff) as u64, rd_u32(uc, d + 0x18) as u64))
+}
+
+fn inject_tag(uc: &mut Uc, p: u64, meta: u64, tag: u64) {
+    let sz = size_of_meta(uc, meta);
+    match enum_info(uc, meta) {
+        Some((np, _)) if np > 1 && sz > 1 && sz < 4096 => {
+            if tag < np {
+                uc.mem_write(p + sz - 1, &[tag as u8]).ok();
+            } else {
+                let mut b = vec![0u8; sz as usize];
+                b[..4].copy_from_slice(&((tag - np) as u32).to_le_bytes());
+                b[sz as usize - 1] = np as u8;
+                uc.mem_write(p, &b).ok();
+            }
+        }
+        _ => {
+            let n = sz.min(8) as usize;
+            uc.mem_write(p, &tag.to_le_bytes()[..n]).ok();
+        }
+    }
+}
+
+fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
+    let sz = size_of_meta(uc, meta);
+    match enum_info(uc, meta) {
+        Some((np, _)) if np > 1 && sz > 1 && sz < 4096 => {
+            let mut t = [0u8; 1];
+            uc.mem_read(p + sz - 1, &mut t).ok();
+            if (t[0] as u64) < np { t[0] as u64 } else { np + rd_u32(uc, p) as u64 }
+        }
+        _ => 0,
+    }
+}
+
 pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
+    if is_class_meta(uc, meta) { return 8; }
     let vwt = rd_u64(uc, meta.wrapping_sub(8));
     rd_u64(uc, vwt + 0x40)
 }
@@ -328,8 +557,18 @@ fn fill_meta(uc: &mut Uc, block: u64, size: u64, align: u64, desc: u64) {
     wr_u64(uc, m + 8, desc);
 }
 
+fn desc_of(uc: &mut Uc, meta: u64) -> u64 {
+    if in_app(uc, meta) { rd_u64(uc, meta + 0x40) } else { rd_u64(uc, meta + 8) }
+}
+
 pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
     if let Some(m) = uc.get_data_mut().metas.get(&d) { return *m; }
+    if let Some(m) = uc.get_data_mut().class_metas.get(&d).copied() { return m; }
+    if in_app(uc, d) && rd_u32(uc, d) & 0x1f == 16 && (rd_u32(uc, d) >> 16) & 3 == 1 {
+        let m = rel32(uc, d + 0x30);
+        uc.get_data_mut().class_metas.insert(d, m);
+        return m;
+    }
     let ((size, align), offs) = struct_layout(uc, d);
     if uc.get_data_mut().trace { eprintln!("[meta] desc={d:#x} size={size} align={align} offs={offs:?}"); }
     let m = make_meta(uc, d, size, align, &offs);
@@ -337,7 +576,12 @@ pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
     m
 }
 
+fn is_class_meta(uc: &Uc, meta: u64) -> bool {
+    uc.get_data().class_metas.values().any(|m| *m == meta)
+}
+
 fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
+    if is_class_meta(uc, m) { return (8, 8); }
     let vwt = rd_u64(uc, m - 8);
     (rd_u64(uc, vwt + 0x40), (rd_u32(uc, vwt + 0x50) & 0xff) as u64 + 1)
 }
@@ -369,7 +613,12 @@ fn optional_meta(uc: &mut Uc, inner: u64) -> u64 {
     let key = format!("opt{inner:x}");
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
     let (s, a) = meta_size_align(uc, inner);
-    let m = make_meta(uc, 0, s + 1, a, &[]);
+    let name = type_name(uc, inner);
+    let xi = is_class_meta(uc, inner)
+        || (s == 16 && a == 8 && !uc.get_data_mut().gargs.contains_key(&inner))
+        || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
+        || (s == 1 && name.contains("Sb"));
+    let m = make_meta(uc, 0, if xi { s } else { s + 1 }, a, &[]);
     uc.get_data_mut().gmetas.insert(key, m);
     m
 }
@@ -545,9 +794,28 @@ fn app_after_root(uc: &mut Uc) -> Action {
     eval_next(uc)
 }
 
+pub fn debug_common_ivars(uc: &mut Uc) {
+    let (cl, size) = uc.get_data_mut().objc.classlist;
+    for i in 0..size / 8 {
+        let cls = rd_u64(uc, cl + i * 8);
+        let ro = rd_u64(uc, cls + 0x20) & !7;
+        let ivars = rd_u64(uc, ro + 0x30);
+        if ivars == 0 { continue; }
+        let cnt = rd_u32(uc, ivars + 4) as u64;
+        let esz = (rd_u32(uc, ivars) & !3).max(32) as u64;
+        for j in 0..cnt {
+            let slot = rd_u64(uc, ivars + 8 + j * esz);
+            if (0x10008cec8..0x10008cee8).contains(&slot) {
+                let name = rd_cstr(uc, rd_u64(uc, ivars + 16 + j * esz));
+                eprintln!("[ivar commun] classe={cls:#x} idx={j}/{cnt} slot={slot:#x} nom={name}");
+            }
+        }
+    }
+}
+
 pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     if meta == 0 { return "?".into(); }
-    let d = rd_u64(uc, meta + 8);
+    let d = desc_of(uc, meta);
     let mut n = if d == 0 { "<primitif>".to_string() }
         else if in_app(uc, d) { rd_cstr(uc, rel32(uc, d + 8)) }
         else {
@@ -565,7 +833,7 @@ fn eval_next(uc: &mut Uc) -> Action {
     loop {
         let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return Action::Void };
         if depth > 40 { continue; }
-        let desc = rd_u64(uc, meta + 8);
+        let desc = desc_of(uc, meta);
         let pad = "  ".repeat(depth);
         let name = type_name(uc, meta);
         if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
@@ -593,7 +861,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             }
         }
         let Some(conf) = (if in_app(uc, desc) { conformance_of(uc, desc, "ViewMp") } else { None }) else {
-            uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI]"));
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} desc={desc:#x}"));
             continue;
         };
         let wt = witness_table(uc, conf, meta);
@@ -611,6 +879,10 @@ fn eval_next(uc: &mut Uc) -> Action {
         if uc.get_data_mut().trace { let mut raw = [0u8; 48]; uc.mem_read(assoc, &mut raw).ok(); eprintln!("[assoc] {assoc:#x}: {raw:02x?}"); }
         let body_meta = meta_from_mangled(uc, assoc & !1, 0x100);
         let bn = type_name(uc, body_meta);
+        if bn.contains("NeverOMn") || bn == "Never" {
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIKit enveloppé, Body = Never]"));
+            continue;
+        }
         uc.get_data_mut().view_log.push(format!("{pad}{name}  -> body: {bn}"));
         let sz = size_of_meta(uc, body_meta).max(16);
         let out = alloc(uc, sz + 64, 16);
@@ -638,6 +910,18 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
     let list: Vec<(u64, String)> = uc.get_data_mut().data_names.iter().map(|(a, n)| (*a, n.clone())).collect();
     for (addr, name) in list {
         let n = name.strip_prefix('_').unwrap_or(&name);
+        let wv = match n {
+            "$sBOWV" | "$sBbWV" | "$sBoWV" | "$sBi64_WV" => Some((8u64, 8u64)),
+            "$sBi16_WV" => Some((2, 2)),
+            "$syycWV" => Some((16, 8)),
+            _ => None,
+        };
+        if let Some((sz, al)) = wv {
+            wr_u64(uc, addr + 0x40, sz);
+            wr_u64(uc, addr + 0x48, align_up(sz, al));
+            uc.mem_write(addr + 0x50, &((al - 1) as u32).to_le_bytes()).ok();
+            continue;
+        }
         let (size, align) = match n {
             "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
             _ => continue,
