@@ -9,7 +9,9 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 - `ConnectView.body` s'exécute et appelle `TextField`, `Button`, `Text`, `Image(systemName:)`, `Font`, `frame`, `disableAutocorrection`, `textInputAutocapitalization` (aucun n'est encore implémenté).
 - Les classes Swift de l'app sont initialisées comme le ferait le runtime : `swift_getSingletonMetadata` exécute la fonction de complétion de l'app, `swift_updateClassMetadata2` calcule les offsets de champs à partir des dispositions de types fournies par l'app et écrit les variables d'offset d'ivars Objective-C. Les énumérations multi-payload (`ConnectionStatus`) ont des étiquettes d'énumération réelles, et `Optional<String>` a la bonne taille.
 - `@Published` lit et écrit le vrai champ de l'instance, résolu depuis le key path.
-- Arrêt actuel : `Root.body` lit un champ de `self` à un offset d'ivar et obtient une valeur incorrecte (la structure `Root` n'est pas construite comme l'app l'attend, car `StateObject` est encore émulé par un getter), donc la branche `ConnectView` n'est pas évaluée. Aucune fenêtre n'est affichée.
+- L'injection d'environnement fonctionne (`.environmentObject` → `@EnvironmentObject`), `@Published` est stocké dans une boîte comme dans Combine, les tailles d'énumérations de l'app sont calculées depuis les descripteurs, et `Root.body` choisit la bonne branche : `ConnectView` (statut `.disconnected`).
+- `ConnectView.body` s'exécute et appelle les vraies API SwiftUI de l'écran de connexion : `Image(systemName:)`, `Text`, `TextField`, `Button`, `sheet`, `frame`, `keyboardType`, `buttonStyle`.
+- Arrêt actuel : ces constructeurs SwiftUI ne sont pas encore émulés (ils sont listés comme non implémentés), donc le corps de `ConnectView` ne se termine pas. Aucune fenêtre n'est affichée.
 
 ## Composants
 - `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, fixups chaînés, imports).

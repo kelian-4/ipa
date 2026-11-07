@@ -37,6 +37,7 @@ pub struct Host {
     pub gargs: HashMap<u64, Vec<u64>>,
     pub proto_section: (u64, u64),
     pub types_section: (u64, u64),
+    pub env_objs: Vec<u64>,
     pub class_metas: HashMap<u64, u64>,
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
@@ -54,7 +55,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -164,6 +165,27 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
+    if let Ok(v) = std::env::var("IPART_BREAK") {
+        for a in v.split(',') {
+            if let Ok(addr) = u64::from_str_radix(a.trim_start_matches("0x"), 16) {
+                uc.add_code_hook(addr, addr, move |uc, pc, _| {
+                    let g = |r| uc.reg_read(r).unwrap_or(0);
+                    let x20 = g(R::X20);
+                    let mut w = [0u8; 32];
+                    uc.mem_read(x20, &mut w).ok();
+                    eprintln!("[break {pc:#x}] lr={:#x} x0={:#x} x1={:#x} x8={:#x} x20={:#x} [x20]={w:02x?} x19={:#x} x21={:#x}", g(R::LR), g(R::X0), g(R::X1), g(R::X8), x20, g(R::X19), g(R::X21));
+                }).ok();
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("IPART_WATCH") {
+        if let Ok(addr) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
+            uc.add_mem_hook(unicorn_engine::unicorn_const::HookType::MEM_WRITE, addr, addr + 0x20, move |uc, _t, a, sz, val| {
+                eprintln!("[watch] écriture {a:#x} taille={sz} val={val:#x} pc={:#x} lr={:#x}", uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0));
+                true
+            }).ok();
+        }
+    }
     uc.add_intr_hook(move |uc, intno| {
         if intno != 2 {
             let pc = uc.reg_read(R::PC).unwrap_or(0);
