@@ -1,0 +1,384 @@
+use crate::ui::{Node, UiItem};
+use std::collections::HashMap;
+
+pub enum N {
+    Stack(bool, f64, Vec<N>),
+    Group(Vec<N>),
+    Pad([f64; 4], Box<N>),
+    Frame(Option<f64>, Box<N>),
+    Mod(String, Box<N>),
+    Font(Node, Box<N>),
+    Color(Box<N>),
+    Leaf(Node),
+}
+
+pub struct Fonts {
+    pub regular: fontdue::Font,
+    pub bold: fontdue::Font,
+}
+
+impl Fonts {
+    pub fn load() -> Option<Fonts> {
+        let find = |names: &[&str]| -> Option<fontdue::Font> {
+            for n in names {
+                if let Ok(b) = std::fs::read(n) {
+                    if let Ok(f) = fontdue::Font::from_bytes(b, fontdue::FontSettings::default()) { return Some(f); }
+                }
+            }
+            None
+        };
+        let regular = find(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"])?;
+        let bold = find(&["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]).unwrap_or_else(|| fontdue::Font::from_bytes(std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap(), fontdue::FontSettings::default()).unwrap());
+        Some(Fonts { regular, bold })
+    }
+}
+
+pub fn build(items: &[(usize, UiItem)]) -> N {
+    fn kids(items: &[(usize, UiItem)], i: usize) -> (Vec<N>, usize) {
+        let d = items[i].0;
+        let mut out = vec![];
+        let mut j = i + 1;
+        while j < items.len() && items[j].0 > d {
+            let (n, nj) = node(items, j);
+            if let Some(n) = n { out.push(n); }
+            j = nj;
+        }
+        (out, j)
+    }
+    fn one(mut v: Vec<N>) -> N {
+        if v.len() == 1 { v.pop().unwrap() } else { N::Group(v) }
+    }
+    fn node(items: &[(usize, UiItem)], i: usize) -> (Option<N>, usize) {
+        let (ks, j) = kids(items, i);
+        let n = match &items[i].1 {
+            UiItem::Stack(k, sp) => N::Stack(k != "HStack", *sp, flatten(ks)),
+            UiItem::Group => N::Group(ks),
+            UiItem::Pad(p) => N::Pad(*p, Box::new(one(ks))),
+            UiItem::Frame(w) => N::Frame(*w, Box::new(one(ks))),
+            UiItem::Mod(m) => N::Mod(m.clone(), Box::new(one(ks))),
+            UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
+            UiItem::EnvColor(_) => N::Color(Box::new(one(ks))),
+            UiItem::Leaf(n) => {
+                let mut leaf = n.clone();
+                let _ = &mut leaf;
+                if n.kind == "Button" && !ks.is_empty() {
+                    return (Some(N::Mod("button".into(), Box::new(one(ks)))), j);
+                }
+                N::Leaf(n.clone())
+            }
+        };
+        (Some(n), j)
+    }
+    fn flatten(v: Vec<N>) -> Vec<N> {
+        let mut out = vec![];
+        for n in v {
+            match n { N::Group(g) => out.extend(flatten(g)), o => out.push(o) }
+        }
+        out
+    }
+    if items.is_empty() { return N::Group(vec![]); }
+    let mut roots = vec![];
+    let mut i = 0;
+    while i < items.len() {
+        let (n, j) = node(items, i);
+        if let Some(n) = n { roots.push(n); }
+        i = j;
+    }
+    one(flatten(roots))
+}
+
+#[derive(Clone)]
+pub struct Style {
+    pub size: f32,
+    pub bold: bool,
+    pub accent: bool,
+    pub prominent: bool,
+}
+
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u8>,
+    pub scale: f32,
+}
+
+impl Canvas {
+    pub fn new(w: usize, h: usize, scale: f32) -> Canvas {
+        Canvas { w, h, px: vec![255; w * h * 4], scale }
+    }
+    fn blend(&mut self, x: i64, y: i64, c: [u8; 3], a: f32) {
+        if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h || a <= 0.0 { return; }
+        let i = (y as usize * self.w + x as usize) * 4;
+        for k in 0..3 { self.px[i + k] = (self.px[i + k] as f32 * (1.0 - a) + c[k] as f32 * a) as u8; }
+    }
+    pub fn rrect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, c: [u8; 3], fill: bool, stroke: f64) {
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
+        let sw = stroke * s;
+        for py in (y0.floor() as i64 - 1)..(y1.ceil() as i64 + 1) {
+            for px in (x0.floor() as i64 - 1)..(x1.ceil() as i64 + 1) {
+                let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                let cx = (fx - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+                let cy = (fy - (y0 + y1) / 2.0).abs() - ((y1 - y0) / 2.0 - r);
+                let d = (cx.max(0.0).powi(2) + cy.max(0.0).powi(2)).sqrt() + cx.max(cy).min(0.0) - r;
+                let cov = if fill { (0.5 - d).clamp(0.0, 1.0) } else { (0.5 - (d.abs() - sw / 2.0)).clamp(0.0, 1.0) };
+                if cov > 0.0 { self.blend(px, py, c, cov as f32); }
+            }
+        }
+    }
+    pub fn circle(&mut self, cx: f64, cy: f64, r: f64, c: [u8; 3], fill: bool, stroke: f64) {
+        self.rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, c, fill, stroke);
+    }
+    pub fn text(&mut self, f: &fontdue::Font, s: &str, x: f64, baseline: f64, size: f32, c: [u8; 3]) {
+        let sc = self.scale;
+        let mut pen = x as f32 * sc;
+        for ch in s.chars() {
+            let (m, bm) = f.rasterize(ch, size * sc);
+            let gx = pen as i64 + m.xmin as i64;
+            let gy = (baseline as f32 * sc) as i64 - m.height as i64 - m.ymin as i64;
+            for yy in 0..m.height {
+                for xx in 0..m.width {
+                    let a = bm[yy * m.width + xx] as f32 / 255.0;
+                    self.blend(gx + xx as i64, gy + yy as i64, c, a);
+                }
+            }
+            pen += m.advance_width;
+        }
+    }
+}
+
+pub fn text_width(f: &fontdue::Font, s: &str, size: f32) -> f64 {
+    s.chars().map(|c| f.metrics(c, size).advance_width as f64).sum()
+}
+
+fn font_style(nodes: &HashMap<u64, Node>, base: &Style, fnode: &Node) -> Style {
+    let mut st = base.clone();
+    let _ = nodes;
+    match fnode.text.as_str() {
+        "system" => {
+            let v = f64::from_bits(*fnode.aux.first().unwrap_or(&0));
+            if v.is_finite() && v > 4.0 && v < 200.0 { st.size = v as f32; }
+        }
+        "largeTitle" => st.size = 34.0,
+        "title" => st.size = 28.0,
+        "title2" => st.size = 22.0,
+        "title3" => st.size = 20.0,
+        "headline" => { st.size = 17.0; st.bold = true; }
+        "subheadline" => st.size = 15.0,
+        "callout" => st.size = 16.0,
+        "footnote" => st.size = 13.0,
+        "caption" => st.size = 12.0,
+        "caption2" => st.size = 11.0,
+        _ => {}
+    }
+    if fnode.aux.contains(&1) && fnode.text != "system" { st.bold = true; }
+    st
+}
+
+pub struct Layout<'a> {
+    pub fonts: &'a Fonts,
+    pub nodes: &'a HashMap<u64, Node>,
+    pub values: &'a HashMap<u64, String>,
+    pub hits: std::cell::RefCell<Vec<(bool, [f64; 4])>>,
+}
+
+impl<'a> Layout<'a> {
+    fn leaf_style(&self, n: &Node, st: &Style) -> Style {
+        match self.nodes.get(&n.font) { Some(f) if n.font != 0 => font_style(self.nodes, st, f), _ => st.clone() }
+    }
+
+    pub fn measure(&self, n: &N, avail: f64, st: &Style) -> (f64, f64) {
+        match n {
+            N::Group(g) => self.measure(&N::Stack(true, 8.0, vec![]), avail, st).max_with(g.iter().map(|c| self.measure(c, avail, st))),
+            N::Stack(v, sp, ks) => {
+                let ms: Vec<(f64, f64)> = ks.iter().map(|k| self.measure(k, avail, st)).filter(|m| m.0 > 0.0 || m.1 > 0.0).collect();
+                if ms.is_empty() { return (0.0, 0.0); }
+                let gap = sp * (ms.len() as f64 - 1.0);
+                if *v { (ms.iter().map(|m| m.0).fold(0.0, f64::max), ms.iter().map(|m| m.1).sum::<f64>() + gap) }
+                else { (ms.iter().map(|m| m.0).sum::<f64>() + gap, ms.iter().map(|m| m.1).fold(0.0, f64::max)) }
+            }
+            N::Pad(p, c) => { let m = self.measure(c, avail - p[1] - p[3], st); (m.0 + p[1] + p[3], m.1 + p[0] + p[2]) }
+            N::Frame(w, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), m.1) }
+            N::Mod(name, c) => {
+                let mut s2 = st.clone();
+                if name == "buttonStyle" { s2.prominent = true; }
+                let m = self.measure(c, avail, &s2);
+                if name == "button" && s2.prominent { (m.0 + 24.0, m.1 + 16.0) } else { m }
+            }
+            N::Font(f, c) => { let s2 = font_style(self.nodes, st, f); self.measure(c, avail, &s2) }
+            N::Color(c) => self.measure(c, avail, st),
+            N::Leaf(l) => {
+                let s2 = self.leaf_style(l, st);
+                match l.kind.as_str() {
+                    "Text" => {
+                        let f = if s2.bold { &self.fonts.bold } else { &self.fonts.regular };
+                        let w = text_width(f, &l.text, s2.size);
+                        if w <= avail { (w, s2.size as f64 * 1.25) } else { (avail, s2.size as f64 * 1.25 * (w / avail).ceil()) }
+                    }
+                    "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
+                    "TextField" => (avail, 40.0),
+                    "Label" => {
+                        let f = &self.fonts.regular;
+                        (s2.size as f64 * 1.4 + 8.0 + text_width(f, &l.text, s2.size), s2.size as f64 * 1.3)
+                    }
+                    _ => (0.0, 0.0),
+                }
+            }
+        }
+    }
+
+    pub fn draw(&self, cv: &mut Canvas, n: &N, x: f64, y: f64, w: f64, h: f64, st: &Style) {
+        match n {
+            N::Group(g) => { let mut yy = y; for c in g { let m = self.measure(c, w, st); self.draw(cv, c, x, yy, w, m.1, st); yy += m.1 + 8.0; } }
+            N::Stack(v, sp, ks) => {
+                let ms: Vec<(&N, (f64, f64))> = ks.iter().map(|k| (k, self.measure(k, w, st))).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0).collect();
+                if *v {
+                    let mut yy = y;
+                    for (k, m) in ms {
+                        let cw = m.0.min(w);
+                        self.draw(cv, k, x + (w - cw) / 2.0, yy, cw, m.1, st);
+                        yy += m.1 + sp;
+                    }
+                } else {
+                    let tot: f64 = ms.iter().map(|m| m.1 .0).sum::<f64>() + sp * (ms.len() as f64 - 1.0).max(0.0);
+                    let mut xx = x + (w - tot) / 2.0;
+                    for (k, m) in ms {
+                        self.draw(cv, k, xx, y + (h - m.1) / 2.0, m.0, m.1, st);
+                        xx += m.0 + sp;
+                    }
+                }
+            }
+            N::Pad(p, c) => self.draw(cv, c, x + p[1], y + p[0], w - p[1] - p[3], h - p[0] - p[2], st),
+            N::Frame(fw, c) => {
+                let cw = fw.map(|f| f.min(w)).unwrap_or(w);
+                self.draw(cv, c, x + (w - cw) / 2.0, y, cw, h, st)
+            }
+            N::Mod(name, c) => {
+                let mut s2 = st.clone();
+                if name == "buttonStyle" { s2.prominent = true; }
+                if name == "button" { self.hits.borrow_mut().push((true, [x, y, w, h])); }
+                if name == "button" && s2.prominent {
+                    cv.rrect(x, y, w, h, 10.0, [0, 122, 255], true, 0.0);
+                    let mut s3 = s2.clone();
+                    s3.accent = false;
+                    s3.size = s2.size;
+                    s3.bold = true;
+                    let inner = Style { size: s3.size, bold: s3.bold, accent: false, prominent: true };
+                    self.draw(cv, c, x + 12.0, y + 8.0, w - 24.0, h - 16.0, &inner);
+                } else if name == "button" {
+                    let inner = Style { accent: true, ..s2.clone() };
+                    self.draw(cv, c, x, y, w, h, &inner);
+                } else { self.draw(cv, c, x, y, w, h, &s2) }
+            }
+            N::Font(f, c) => { let s2 = font_style(self.nodes, st, f); self.draw(cv, c, x, y, w, h, &s2) }
+            N::Color(c) => self.draw(cv, c, x, y, w, h, st),
+            N::Leaf(l) => {
+                let s2 = self.leaf_style(l, st);
+                let f = if s2.bold { &self.fonts.bold } else { &self.fonts.regular };
+                let col = if s2.prominent && st.prominent && !s2.accent { [255, 255, 255] } else if s2.accent { [0, 122, 255] } else { [0, 0, 0] };
+                match l.kind.as_str() {
+                    "Text" => {
+                        let tw = text_width(f, &l.text, s2.size);
+                        let tx = x + ((w - tw) / 2.0).max(0.0);
+                        cv.text(f, &l.text, tx, y + s2.size as f64 * 1.0, s2.size, col);
+                    }
+                    "Image" => draw_symbol(cv, &l.text, x, y, s2.size as f64 * 1.2, if s2.accent { [0, 122, 255] } else { [0, 122, 255] }),
+                    "TextField" => {
+                        self.hits.borrow_mut().push((false, [x, y, w, h]));
+                        cv.rrect(x, y, w, h, 8.0, [200, 200, 205], false, 1.0);
+                        let val = if l.value.is_empty() { self.values.get(&n_key(l)).cloned().unwrap_or_default() } else { l.value.clone() };
+                        let (txt, c) = if val.is_empty() { (l.text.clone(), [150, 150, 155]) } else { (val, [0, 0, 0]) };
+                        cv.text(&self.fonts.regular, &txt, x + 10.0, y + 26.0, 17.0, c);
+                    }
+                    "Label" => {
+                        let icon = l.mods.iter().find_map(|m| m.strip_prefix("icone:")).unwrap_or("");
+                        let is = s2.size as f64 * 1.3;
+                        let c2 = if s2.prominent && st.prominent { [255, 255, 255] } else { [0, 122, 255] };
+                        draw_symbol(cv, icon, x, y, is, c2);
+                        cv.text(f, &l.text, x + is + 8.0, y + s2.size as f64 * 1.0, s2.size, c2);
+                    }
+                    _ => {}
+                }
+                let _ = h;
+            }
+        }
+    }
+}
+
+fn n_key(l: &Node) -> u64 {
+    l.aux.get(1).copied().unwrap_or(0) ^ l.aux.first().copied().unwrap_or(0).rotate_left(17)
+}
+
+pub fn field_key(aux: &[u64]) -> u64 {
+    aux.get(1).copied().unwrap_or(0) ^ aux.first().copied().unwrap_or(0).rotate_left(17)
+}
+
+trait MaxWith { fn max_with(self, it: impl Iterator<Item = (f64, f64)>) -> (f64, f64); }
+impl MaxWith for (f64, f64) {
+    fn max_with(self, it: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+        let mut w = 0.0f64;
+        let mut h = 0.0;
+        let mut n = 0;
+        for m in it { w = w.max(m.0); h += m.1; n += 1; }
+        if n > 1 { h += 8.0 * (n as f64 - 1.0); }
+        (w, h)
+    }
+}
+
+pub fn draw_symbol(cv: &mut Canvas, name: &str, x: f64, y: f64, s: f64, c: [u8; 3]) {
+    if name.contains("gamecontroller") {
+        cv.rrect(x + s * 0.05, y + s * 0.25, s * 0.9, s * 0.5, s * 0.25, c, true, 0.0);
+        let bg = [255, 255, 255];
+        cv.rrect(x + s * 0.2, y + s * 0.44, s * 0.22, s * 0.07, 1.0, bg, true, 0.0);
+        cv.rrect(x + s * 0.275, y + s * 0.365, s * 0.07, s * 0.22, 1.0, bg, true, 0.0);
+        cv.circle(x + s * 0.68, y + s * 0.42, s * 0.05, bg, true, 0.0);
+        cv.circle(x + s * 0.78, y + s * 0.52, s * 0.05, bg, true, 0.0);
+    } else if name.contains("wifi") {
+        for i in 1..=3 {
+            cv.circle(x + s * 0.5, y + s * 0.75, s * 0.2 * i as f64, c, false, s * 0.07);
+        }
+        cv.circle(x + s * 0.5, y + s * 0.75, s * 0.06, c, true, 0.0);
+        cv.rrect(x, y + s * 0.78, s, s * 0.3, 0.0, [255, 255, 255], true, 0.0);
+        cv.circle(x + s * 0.5, y + s * 0.75, s * 0.06, c, true, 0.0);
+    } else if name.contains("qrcode") {
+        cv.rrect(x + s * 0.1, y + s * 0.1, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
+        cv.rrect(x + s * 0.6, y + s * 0.1, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
+        cv.rrect(x + s * 0.1, y + s * 0.6, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
+        cv.rrect(x + s * 0.6, y + s * 0.6, s * 0.12, s * 0.12, 1.0, c, true, 0.0);
+        cv.rrect(x + s * 0.78, y + s * 0.78, s * 0.12, s * 0.12, 1.0, c, true, 0.0);
+    } else {
+        cv.circle(x + s / 2.0, y + s / 2.0, s * 0.4, c, false, s * 0.08);
+    }
+}
+
+pub fn render(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<Canvas> {
+    render_hits(items, nodes, values, w, h, scale).map(|r| r.0)
+}
+
+pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<(Canvas, Vec<(bool, [f64; 4])>)> {
+    let fonts = Fonts::load()?;
+    let tree = build(items);
+    let lay = Layout { fonts: &fonts, nodes, values, hits: Default::default() };
+    let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
+    let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
+    let m = lay.measure(&tree, w as f64, &st);
+    let y = ((h as f64 - m.1) / 2.0).max(40.0);
+    lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);
+    let hits = lay.hits.borrow().clone();
+    Some((cv, hits))
+}
+
+pub fn save_png(cv: &Canvas, path: &str) -> std::io::Result<()> {
+    let f = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), cv.w as u32, cv.h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(std::io::Error::other)?;
+    let mut data = vec![0u8; cv.w * cv.h * 4];
+    for i in 0..cv.w * cv.h {
+        data[i * 4..i * 4 + 3].copy_from_slice(&cv.px[i * 4..i * 4 + 3]);
+        data[i * 4 + 3] = 255;
+    }
+    wr.write_image_data(&data).map_err(std::io::Error::other)
+}

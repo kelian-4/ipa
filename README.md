@@ -11,12 +11,13 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 - `@Published` lit et écrit le vrai champ de l'instance, résolu depuis le key path.
 - L'injection d'environnement fonctionne (`.environmentObject` → `@EnvironmentObject`), `@Published` est stocké dans une boîte comme dans Combine, les tailles d'énumérations de l'app sont calculées depuis les descripteurs, et `Root.body` choisit la bonne branche : `ConnectView` (statut `.disconnected`).
 - `ConnectView.body` s'exécute et appelle les vraies API SwiftUI de l'écran de connexion : `Image(systemName:)`, `Text`, `TextField`, `Button`, `sheet`, `frame`, `keyboardType`, `buttonStyle`.
-- Arrêt actuel : ces constructeurs SwiftUI ne sont pas encore émulés (ils sont listés comme non implémentés), donc le corps de `ConnectView` ne se termine pas. Aucune fenêtre n'est affichée.
+- L'écran `ConnectView` est exécuté en entier avec les vraies API SwiftUI émulées (aucun import non implémenté), l'arbre d'éléments est extrait, mis en page et rastérisé (`--png`).
+- Interactivité : `ipart gui <app>` ouvre une fenêtre Linux ; clics et frappes sont rejoués comme séquence d'événements (frame = f(événements)). La saisie appelle le vrai setter du key path de l'app, le bouton « Se connecter » exécute le code de connexion de l'app (Network, Task, Date, URL émulés côté hôte).
 
 ## Composants
 - `crates/macho` : parseur Mach-O arm64 écrit de zéro (fat/thin, segments, fixups chaînés, imports).
 - `crates/ipart` :
-  - `ipart inspect|imports|run <app.ipa | binaire> [--trace]`
+  - `ipart inspect|imports|run|gui <app.ipa | binaire> [--trace] [--png f.png] [--events 'i0=texte;t2']`
   - `emu.rs` : loader, fixups, trampolines pour chaque import, interception de `svc #0x80`, appels HLE avec continuations.
   - `hle.rs` : libSystem minimal, runtime Swift partiel (métadonnées, tables de témoins, noms mangled, conformances), `App.main`.
   - `objc.rs` : runtime Objective-C (classes, méthodes, `objc_msgSend`, `alloc`/`init`).
@@ -25,4 +26,4 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 
 ## Limites connues
 - Les dispositions mémoire des types SwiftUI `@frozen` sont des estimations ; seules ModifiedContent, _EnvironmentKeyWritingModifier et _ConditionalContent sont calculées d'après leur structure, les autres types génériques reçoivent une borne supérieure.
-- Pas de rendu : aucune fenêtre n'est dessinée.
+- Rendu approximatif (police DejaVu, symboles SF dessinés à la main) ; pas de vraie connexion réseau : `NWConnection` est un simulacre.

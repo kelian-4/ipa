@@ -33,10 +33,21 @@ pub struct Host {
     pub objc: crate::objc::Objc,
     pub view_stack: Vec<(u64, u64, usize)>,
     pub view_log: Vec<String>,
+    pub events: Vec<crate::ui::Event>,
+    pub event_pos: usize,
+    pub ret_stub: u64,
+    pub typed: std::collections::HashMap<(u64, String), String>,
+    pub ui_items: Vec<(usize, crate::ui::UiItem)>,
+    pub opaque_flag: bool,
+    pub pending: Vec<u64>,
+    pub canary: u64,
+    pub last_blocks: Vec<u64>,
+    pub nodes: HashMap<u64, crate::ui::Node>,
     pub conformances: Vec<(u64, u64, String)>,
     pub gargs: HashMap<u64, Vec<u64>>,
     pub proto_section: (u64, u64),
     pub types_section: (u64, u64),
+    pub meta_list: Vec<(u64, String)>,
     pub env_objs: Vec<u64>,
     pub class_metas: HashMap<u64, u64>,
     pub exit: Option<i32>,
@@ -55,7 +66,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -104,8 +115,8 @@ fn is_data_symbol(raw: &str) -> bool {
         && (n.ends_with("Name") || n.ends_with("Key") || n.starts_with("AVMediaType") || n.starts_with("AVLayerVideoGravity") || n.starts_with("kCF") || n.starts_with("NSFont") || n.starts_with("NSForeground") || n.starts_with("NSRunLoop"))
 }
 
-pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
-    let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, ..Host::default() })?;
+pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host, Box<dyn std::error::Error>> {
+    let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
     let base = m.text_base();
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
         uc.mem_map(s.vmaddr, align_up(s.vmsize, PAGE), Prot::ALL)?;
@@ -173,10 +184,18 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                     let x20 = g(R::X20);
                     let mut w = [0u8; 32];
                     uc.mem_read(x20, &mut w).ok();
-                    eprintln!("[break {pc:#x}] lr={:#x} x0={:#x} x1={:#x} x8={:#x} x20={:#x} [x20]={w:02x?} x19={:#x} x21={:#x}", g(R::LR), g(R::X0), g(R::X1), g(R::X8), x20, g(R::X19), g(R::X21));
+                    eprintln!("[break {pc:#x}] sp={:#x} x29={:#x} lr={:#x} x0={:#x} x1={:#x} x8={:#x} x20={:#x} [x20]={w:02x?} x19={:#x} x21={:#x}", g(R::SP), g(R::X29), g(R::LR), g(R::X0), g(R::X1), g(R::X8), x20, g(R::X19), g(R::X21));
+                    { let x0 = uc.reg_read(R::X0).unwrap_or(0); let n = uc.get_data().meta_list.iter().find(|m| m.0 == x0).map(|m| m.1.clone()); if let Some(n) = n { let sz = hle::rd_u64(uc, x0 - 8 + 0x40 + 0); let vw = hle::rd_u64(uc, x0 - 8); let size = hle::rd_u64(uc, vw + 0x40); eprintln!("[meta x0] {n} size={size} {sz:#x} {}", hle::type_name(uc, x0)); } }
                 }).ok();
             }
         }
+    }
+    if std::env::var("IPART_BLOCKS").is_ok() {
+        uc.add_block_hook(0x1_0000_0000, 0x1_0010_0000, move |uc, pc, _| {
+            let h = uc.get_data_mut();
+            h.last_blocks.push(pc);
+            if h.last_blocks.len() > 60 { h.last_blocks.remove(0); }
+        }).ok();
     }
     if let Ok(v) = std::env::var("IPART_WATCH") {
         if let Ok(addr) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
@@ -185,6 +204,17 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                 true
             }).ok();
         }
+    }
+    if std::env::var("IPART_METAREADS").is_ok() {
+        uc.add_mem_hook(unicorn_engine::unicorn_const::HookType::MEM_READ, HEAP_BASE, HEAP_BASE + 0x1000_0000, move |uc, _t, a, sz, _v| {
+            let h = uc.get_data();
+            for (m, d) in h.meta_list.iter() {
+                if a >= *m + 0x10 && a < *m + 0x50 && sz == 4 {
+                    eprintln!("[lecture-meta] meta={m:#x} {} +{:#x} pc={:#x}", d, a - *m, uc.reg_read(R::PC).unwrap_or(0));
+                }
+            }
+            true
+        }).ok();
     }
     uc.add_intr_hook(move |uc, intno| {
         if intno != 2 {
@@ -232,6 +262,13 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
                 }
             };
             apply(uc, act, lr);
+            if let Ok(v) = std::env::var("IPART_CANARY") {
+                if let Ok(a) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
+                    let cur = hle::rd_u64(uc, a);
+                    let h = uc.get_data_mut();
+                    if cur != h.canary { eprintln!("[canari] {a:#x} {:#x} -> {cur:#x} après {name} lr={lr:#x}", h.canary); h.canary = cur; }
+                }
+            }
             return;
         }
         let ret: i64 = match x16 as i64 {
@@ -283,6 +320,7 @@ pub fn run(m: &MachO, trace: bool) -> Result<Host, Box<dyn std::error::Error>> {
         if h.exit.is_none() {
             let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
             h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} {}", regs.join(" ")));
+            if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
     }
     Ok(h)

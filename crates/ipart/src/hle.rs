@@ -185,7 +185,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
         "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
             let (n, l) = (x(uc, 0), x(uc, 1));
-            let l = if l > 0x100 { 0x21 } else { l };
+            let l = if l > 0x1000 { 0x21 } else { l };
             Action::Ret(meta_from_mangled(uc, n, l))
         },
         "_objc_opt_self" | "_objc_retain" | "_objc_autorelease" | "_objc_retainAutoreleasedReturnValue" | "_objc_autoreleaseReturnValue"
@@ -326,6 +326,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
             }
             Action::Void
         },
+        "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluiMZ" => |uc| {
+            let (inst, kp) = (x(uc, 1), x(uc, 3));
+            let mut cont = uc.get_data_mut().ret_stub;
+            if cont == 0 {
+                cont = 0x2_000f_0000;
+                uc.mem_write(cont, &0xd65f03c0u32.to_le_bytes()).ok();
+                uc.get_data_mut().ret_stub = cont;
+            }
+            let mut addr = alloc(uc, 64, 16);
+            if let Some((off, tref)) = keypath_field(uc, kp, inst) {
+                if let Some(vm) = published_value_meta(uc, tref) {
+                    let sz = size_of_meta(uc, vm);
+                    let mut bx = rd_u64(uc, inst + off);
+                    if bx == 0 { bx = alloc(uc, sz.max(8), 16); wr_u64(uc, inst + off, bx); }
+                    addr = bx;
+                }
+            }
+            Action::Ret2(cont, addr)
+        },
         "_$s7SwiftUI14ObservedObjectV12wrappedValueACyxGx_tcfC" => |uc| { let a = x(uc, 0); Action::Ret2(0, a) },
         "_swift_storeEnumTagMultiPayload" => |uc| {
             let (p, meta, tag) = (x(uc, 0), x(uc, 1), x(uc, 2));
@@ -344,7 +363,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
         "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
-        _ => return None,
+        _ => return crate::net::lookup(name).or_else(|| crate::ui::lookup(name)),
     })
 }
 
@@ -374,6 +393,7 @@ fn class_fields(uc: &mut Uc, instance: u64) -> Option<(u64, Vec<(u64, u64)>)> {
 }
 
 fn keypath_field(uc: &mut Uc, kp: u64, instance: u64) -> Option<(u64, u64)> {
+    if std::env::var("IPART_KP").is_ok() { let w: Vec<u64> = (0..8).map(|i| rd_u64(uc, kp + i * 8)).collect(); eprintln!("[kp] mots {kp:#x}: {w:x?}"); }
     let pat = rd_u64(uc, kp + 0x10);
     if pat == 0 { return None; }
     let mut b = [0u8; 4];
@@ -420,7 +440,7 @@ fn keypath_field(uc: &mut Uc, kp: u64, instance: u64) -> Option<(u64, u64)> {
 
 fn published_value_meta(uc: &mut Uc, typeref: u64) -> Option<u64> {
     if typeref == 0 { return None; }
-    let gm = meta_from_mangled(uc, typeref, 0x100);
+    let gm = meta_from_mangled(uc, typeref, 0x800);
     uc.get_data_mut().gargs.get(&gm).and_then(|a| a.first().copied())
 }
 
@@ -474,7 +494,7 @@ fn rel32(uc: &Uc, a: u64) -> u64 {
     uc.mem_read(a, &mut b).ok();
     a.wrapping_add(i32::from_le_bytes(b) as i64 as u64)
 }
-fn rd_u32(uc: &Uc, a: u64) -> u32 {
+pub fn rd_u32(uc: &Uc, a: u64) -> u32 {
     let mut b = [0u8; 4];
     uc.mem_read(a, &mut b).ok();
     u32::from_le_bytes(b)
@@ -489,6 +509,13 @@ fn in_app(uc: &mut Uc, a: u64) -> bool {
 fn info_of_import(name: &str) -> (u64, u64) {
     if name.contains("StateObjectVMn") { (17, 8) }
     else if name.contains("ColorScheme") || name.contains("LayoutDirection") { (1, 1) }
+    else if name.contains("StackLayoutVMn") { (17, 8) }
+    else if name.contains("SwiftUI5ImageVMn") || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn") { (8, 8) }
+    else if name.contains("SwiftUI4TextVMn") { (32, 8) }
+    else if name.contains("EmptyViewVMn") || name.contains("TextAlignmentOMn") { (1, 1) }
+    else if name.contains("RoundedBorderTextFieldStyleVMn") || name.contains("BorderedProminentButtonStyleVMn") { (0, 1) }
+    else if name.contains("_FlexFrameLayoutVMn") || name.contains("_PaddingLayoutVMn") { (48, 8) }
+    else if name.contains("_AppearanceActionModifierVMn") { (32, 8) }
     else { (16, 8) }
 }
 
@@ -559,10 +586,14 @@ fn struct_layout(uc: &mut Uc, d: u64) -> ((u64, u64), Vec<u32>) {
 }
 
 pub fn make_meta(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32]) -> u64 {
+    make_meta_at(uc, desc, size, align, offs, 0x10)
+}
+
+pub fn make_meta_at(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32], start: u64) -> u64 {
     let block = alloc(uc, 0x200, 16);
     fill_meta(uc, block, size, align, desc);
     let m = block + 0x80;
-    for (i, o) in offs.iter().enumerate() { uc.mem_write(m + 0x10 + i as u64 * 4, &o.to_le_bytes()).ok(); }
+    for (i, o) in offs.iter().enumerate() { uc.mem_write(m + start + i as u64 * 4, &o.to_le_bytes()).ok(); }
     m
 }
 
@@ -647,6 +678,12 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (off + sa[0].0, 8u64.max(sa[0].1))
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
+    } else if (name.contains("7SwiftUI6VStackVMn") || name.contains("7SwiftUI6HStackVMn") || name.contains("7SwiftUI6ZStackVMn")) && sa.len() == 1 {
+        (align_up(17, sa[0].1.max(1)) + sa[0].0, 8)
+    } else if name.contains("TupleViewVMn") && sa.len() == 1 {
+        (sa[0].0, sa[0].1)
+    } else if name.contains("QOMQ") && !sa.is_empty() {
+        (sa[0].0 + 64, 8u64.max(sa[0].1))
     } else if name.contains("_ConditionalContentV7StorageOMn") && sa.len() >= 2 {
         (sa[0].0.max(sa[1].0) + 1, sa[0].1.max(sa[1].1))
     } else if name.contains("_ConditionalContentVMn") && !sa.is_empty() {
@@ -655,7 +692,19 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (64u64.max(sa.iter().map(|v| v.0 + 8).sum()), 8)
     };
     if uc.get_data_mut().trace { eprintln!("[meta] générique {name}<{} args> size={size} align={align}", args.len()); }
-    let m = make_meta(uc, d, size, align, &[]);
+    let (start, offs): (u64, Vec<u32>) = if name.contains("ModifiedContentVMn") && sa.len() == 2 {
+        (0x20, vec![0, align_up(sa[0].0, sa[1].1) as u32])
+    } else if name.contains("TupleViewVMn") {
+        (0x18, vec![0])
+    } else if name.contains("7SwiftUI6VStackVMn") || name.contains("7SwiftUI6HStackVMn") || name.contains("7SwiftUI6ZStackVMn") {
+        (0x20, vec![0])
+    } else if name.contains("_VariadicViewO4TreeVMn") && sa.len() >= 2 {
+        (0x28, vec![0, align_up(sa[0].0, sa[1].1) as u32])
+    } else {
+        (0x10, vec![])
+    };
+    let m = make_meta_at(uc, d, size, align, &offs, start);
+    uc.get_data_mut().meta_list.push((m, name.clone()));
     uc.get_data_mut().gmetas.insert(key, m);
     uc.get_data_mut().gargs.insert(m, args);
     m
@@ -669,7 +718,8 @@ fn optional_meta(uc: &mut Uc, inner: u64) -> u64 {
     let xi = is_class_meta(uc, inner)
         || (s == 16 && a == 8 && !uc.get_data_mut().gargs.contains_key(&inner))
         || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
-        || (s == 1 && name.contains("Sb"));
+        || (s == 1 && name.contains("Sb"))
+        || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn");
     let m = make_meta(uc, 0, if xi { s } else { s + 1 }, a, &[]);
     uc.get_data_mut().gmetas.insert(key, m);
     m
@@ -691,14 +741,34 @@ fn parse_args(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> Vec<
     let mut args = vec![];
     if byte_at(uc, *pos) == b'y' {
         *pos += 1;
-        while *pos < end && byte_at(uc, *pos) != b'G' { args.push(parse_type(uc, pos, end, subs)); }
-        *pos += 1;
+        let mut opaque = false;
+        while *pos < end {
+            let c = byte_at(uc, *pos);
+            if c == b'G' { break; }
+            if c == b'_' { *pos += 1; continue; }
+            if c == b'Q' && byte_at(uc, *pos + 1) == b'o' {
+                *pos += 2;
+                while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
+                if byte_at(uc, *pos) == b'_' { *pos += 1; }
+                opaque = true;
+                break;
+            }
+            args.push(parse_type(uc, pos, end, subs));
+            let extra: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
+            args.extend(extra);
+        }
+        if !opaque { *pos += 1; }
+        uc.get_data_mut().opaque_flag = opaque;
+    } else {
+        uc.get_data_mut().opaque_flag = false;
     }
     args
 }
 
 fn instantiate(uc: &mut Uc, d: u64, args: Vec<u64>, subs: &mut Vec<Sub>) -> u64 {
-    let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    let nonGeneric = args.is_empty();
+    let m = if nonGeneric { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    if nonGeneric && matches!(subs.last(), Some(Sub::Nominal(x)) if *x == d) { subs.pop(); }
     subs.push(Sub::Meta(m));
     m
 }
@@ -710,44 +780,149 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             let tgt = rel32(uc, *pos + 1);
             *pos += 5;
             let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
-            subs.push(Sub::Nominal(d));
+            let is_op = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false);
+            if !is_op { subs.push(Sub::Nominal(d)); }
             let args = parse_args(uc, pos, end, subs);
-            instantiate(uc, d, args, subs)
+            if std::mem::take(&mut uc.get_data_mut().opaque_flag) {
+                let om = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+                subs.push(Sub::Meta(om));
+                om
+            } else {
+                instantiate(uc, d, args, subs)
+            }
         }
         b'A' => {
             *pos += 1;
-            let mut idx = 0usize;
+            let mut items: Vec<usize> = vec![];
+            let mut repeat = 1usize;
             loop {
                 let ch = byte_at(uc, *pos);
                 *pos += 1;
-                if ch.is_ascii_lowercase() { idx = idx * 26 + (ch - b'a') as usize; }
-                else { idx = idx * 26 + (ch.wrapping_sub(b'A')) as usize; break; }
+                if ch.is_ascii_lowercase() {
+                    for _ in 0..repeat { items.push((ch - b'a') as usize); }
+                    repeat = 1;
+                } else if ch.is_ascii_uppercase() {
+                    for _ in 0..repeat { items.push((ch - b'A') as usize); }
+                    break;
+                } else if ch.is_ascii_digit() {
+                    let mut n = (ch - b'0') as usize;
+                    while byte_at(uc, *pos).is_ascii_digit() { n = n * 10 + (byte_at(uc, *pos) - b'0') as usize; *pos += 1; }
+                    if byte_at(uc, *pos) == b'_' { *pos += 1; items.push(n + 27); break; }
+                    repeat = n;
+                } else if ch == b'_' {
+                    items.push(26);
+                    break;
+                } else { break; }
             }
-            match subs.get(idx).copied() {
-                Some(Sub::Nominal(d)) => {
-                    let args = parse_args(uc, pos, end, subs);
-                    instantiate(uc, d, args, subs)
-                }
-                Some(Sub::Meta(m)) => m,
-                None => make_meta(uc, 0, 8, 8, &[]),
+            let last = items.len().saturating_sub(1);
+            let mut metas = vec![];
+            for (i, idx) in items.iter().enumerate() {
+                let m = match subs.get(*idx).copied() {
+                    Some(Sub::Nominal(d)) => {
+                        let args = if i == last { parse_args(uc, pos, end, subs) } else { vec![] };
+                        instantiate(uc, d, args, subs)
+                    }
+                    Some(Sub::Meta(m)) => m,
+                    None => make_meta(uc, 0, 8, 8, &[]),
+                };
+                metas.push(m);
             }
+            let first = metas.first().copied().unwrap_or(0);
+            uc.get_data_mut().pending.extend(metas.into_iter().skip(1));
+            first
         }
         b'S' => {
             let k = byte_at(uc, *pos + 1);
             *pos += 2;
             let (s, a) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) };
-            make_meta(uc, 0, s, a, &[])
+            let sm = make_meta(uc, 0, s, a, &[]);
+            if matches!(k, b'a' | b'D' | b'h') && byte_at(uc, *pos) == b'y' {
+                let args = parse_args(uc, pos, end, subs);
+                let nm = match k { b'a' => "Sa", b'D' => "SD", _ => "Sh" };
+                uc.get_data_mut().meta_list.push((sm, nm.into()));
+                uc.get_data_mut().gargs.insert(sm, args);
+                subs.push(Sub::Meta(sm));
+            }
+            sm
         }
         _ => { *pos += 1; make_meta(uc, 0, 8, 8, &[]) }
     };
     while byte_at(uc, *pos) == b'S' && byte_at(uc, *pos + 1) == b'g' {
         *pos += 2;
         m = optional_meta(uc, m);
+        subs.push(Sub::Meta(m));
+    }
+    if byte_at(uc, *pos) == b'_' && *pos < end {
+        let save = *pos;
+        let saves = subs.len();
+        let mut elems = vec![m];
+        *pos += 1;
+        let mut ok = true;
+        while *pos < end && byte_at(uc, *pos) != b't' {
+            let c = byte_at(uc, *pos);
+            if c == b'G' || c == b'Q' || c == b'_' { ok = false; break; }
+            let e = parse_type(uc, pos, end, subs);
+            elems.push(e);
+            let extra: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
+            elems.extend(extra);
+        }
+        if ok && byte_at(uc, *pos) == b't' {
+            *pos += 1;
+            return tuple_meta(uc, &elems);
+        }
+        *pos = save;
+        subs.truncate(saves);
     }
     m
 }
 
+pub fn tuple_meta(uc: &mut Uc, elems: &[u64]) -> u64 {
+    let key = format!("tuple{elems:x?}");
+    if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
+    let mut off = 0u64;
+    let mut al = 1u64;
+    let mut offs = vec![];
+    for e in elems {
+        let (sz, a) = meta_size_align(uc, *e);
+        off = align_up(off, a.max(1));
+        offs.push(off);
+        off += sz;
+        al = al.max(a);
+    }
+    if uc.get_data_mut().trace { let ns: Vec<String> = elems.iter().map(|e| type_name(uc, *e)).collect(); eprintln!("[tuple] offs={offs:?} total={off} elems={ns:?}"); }
+    let m = make_meta_at(uc, 0, off, al, &[], 0x10);
+    wr_u64(uc, m, 0x301);
+    wr_u64(uc, m + 8, elems.len() as u64);
+    wr_u64(uc, m + 16, 0);
+    for (i, e) in elems.iter().enumerate().take(24) {
+        wr_u64(uc, m + 24 + 16 * i as u64, *e);
+        wr_u64(uc, m + 32 + 16 * i as u64, offs[i]);
+    }
+    uc.get_data_mut().meta_list.push((m, "Tuple".into()));
+    uc.get_data_mut().gmetas.insert(key, m);
+    uc.get_data_mut().gargs.insert(m, elems.to_vec());
+    m
+}
+
+pub fn dump_mangled(uc: &mut Uc, addr: u64, len: u64) -> String {
+    let mut out = String::new();
+    let mut p = addr;
+    while p < addr + len {
+        let c = byte_at(uc, p);
+        if c == 1 || c == 2 {
+            let tgt = rel32(uc, p + 1);
+            let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
+            let n = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("{d:#x}"));
+            out.push_str(&format!("[{c}:{}]", n.trim_start_matches("_$s7SwiftUI")));
+            p += 5;
+        } else if (0x20..0x7f).contains(&c) { out.push(c as char); p += 1; }
+        else { out.push_str(&format!("<{c:02x}>")); p += 1; }
+    }
+    out
+}
+
 pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
+    if uc.get_data_mut().trace { let d = dump_mangled(uc, addr, len.min(1500)); eprintln!("[mangled] {addr:#x}: {d}"); }
     let mut pos = addr;
     let mut subs: Vec<Sub> = vec![];
     parse_type(uc, &mut pos, addr + len, &mut subs)
@@ -870,7 +1045,7 @@ pub fn debug_common_ivars(uc: &mut Uc) {
 pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     if meta == 0 { return "?".into(); }
     let d = desc_of(uc, meta);
-    let mut n = if d == 0 { "<primitif>".to_string() }
+    let mut n = if d == 0 { uc.get_data_mut().meta_list.iter().find(|m| m.0 == meta).map(|m| m.1.clone()).unwrap_or_else(|| "<primitif>".to_string()) }
         else if in_app(uc, d) { rd_cstr(uc, rel32(uc, d + 8)) }
         else {
             let raw = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_else(|| format!("{d:#x}"));
@@ -883,9 +1058,85 @@ pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     n
 }
 
+fn restart_root(uc: &mut Uc) -> Action {
+    let a = uc.get_data_mut().app.clone();
+    let h = uc.get_data_mut();
+    h.view_log.clear();
+    h.ui_items.clear();
+    h.env_objs.clear();
+    h.view_stack.push((a.content_meta, a.root_buf, 0));
+    eval_next(uc)
+}
+
+fn leaf_nodes(uc: &mut Uc, kind: &str) -> Vec<crate::ui::Node> {
+    uc.get_data_mut().ui_items.iter().filter_map(|(_, it)| match it { crate::ui::UiItem::Leaf(n) if n.kind == kind => Some(n.clone()), _ => None }).collect()
+}
+
+pub fn make_swift_string(uc: &mut Uc, s: &str) -> (u64, u64) {
+    let b = s.as_bytes();
+    if b.len() <= 15 {
+        let mut buf = [0u8; 16];
+        buf[..b.len()].copy_from_slice(b);
+        let w0 = u64::from_le_bytes(buf[..8].try_into().unwrap());
+        let mut w1 = u64::from_le_bytes(buf[8..].try_into().unwrap());
+        w1 |= (0xE0u64 | b.len() as u64) << 56;
+        return (w0, w1);
+    }
+    let p = alloc(uc, b.len() as u64 + 8, 16);
+    uc.mem_write(p, b).ok();
+    let ascii = if b.is_ascii() { 0xd0u64 } else { 0x90u64 };
+    (b.len() as u64 | (ascii << 56), 0x8000_0000_0000_0000 | (p - 0x20))
+}
+
+fn finish_walk(uc: &mut Uc) -> Action {
+    if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] fin de parcours pos={} n={} items={}", h.event_pos, h.events.len(), h.ui_items.len()); }
+    let h = uc.get_data_mut();
+    if h.event_pos >= h.events.len() { return Action::Void; }
+    let ev = h.events[h.event_pos].clone();
+    h.event_pos += 1;
+    match ev {
+        crate::ui::Event::Tap(k) => {
+            let bs = leaf_nodes(uc, "Button");
+            if let Some(b) = bs.get(k) {
+                if b.aux.len() >= 2 && b.aux[0] > 0x1_0000_0000 {
+                    return Action::Call { target: b.aux[0], args: [0, 0, 0, 0], x8: 0, x20: b.aux[1], then: Some(|uc| restart_root(uc)) };
+                }
+            }
+            restart_root(uc)
+        }
+        crate::ui::Event::Type(k, text) => {
+            let fs = leaf_nodes(uc, "TextField");
+            if let Some(f) = fs.get(k).cloned() {
+                if f.aux.len() >= 2 {
+                    uc.get_data_mut().typed.insert((f.aux[0], f.text.clone()), text.clone());
+                    let pat = rd_u64(uc, f.aux[1] + 0x10);
+                    let h = rd_u32(uc, pat + 24);
+                    if (h >> 24) & 0x7f == 2 && h & 0x40_0000 != 0 {
+                        let rel = rd_u32(uc, pat + 36) as i32 as i64;
+                        let setter = (pat as i64 + 36 + rel) as u64;
+                        let (w0, w1) = make_swift_string(uc, &text);
+                        let nv = alloc(uc, 32, 16);
+                        wr_u64(uc, nv, w0);
+                        wr_u64(uc, nv + 8, w1);
+                        let cell = alloc(uc, 16, 16);
+                        wr_u64(uc, cell, f.aux[0]);
+                        return Action::Call { target: setter, args: [nv, cell, 0, 0], x8: 0, x20: f.aux[0], then: Some(|uc| restart_root(uc)) };
+                    }
+                    if let Some((off, _)) = keypath_field(uc, f.aux[1], f.aux[0]) {
+                        let (w0, w1) = make_swift_string(uc, &text);
+                        wr_u64(uc, f.aux[0] + off, w0);
+                        wr_u64(uc, f.aux[0] + off + 8, w1);
+                    }
+                }
+            }
+            restart_root(uc)
+        }
+    }
+}
+
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
-        let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return Action::Void };
+        let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
         if depth > 40 { continue; }
         let desc = desc_of(uc, meta);
         let pad = "  ".repeat(depth);
@@ -894,6 +1145,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             let dn = uc.get_data_mut().data_names.get(&desc).cloned().unwrap_or_default();
             if dn.contains("GroupVMn") && args.len() == 1 {
                 uc.get_data_mut().view_log.push(format!("{pad}Group"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
                 continue;
             }
@@ -904,24 +1156,122 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let (chosen, other) = if t[0] == 0 { (args[0], args[1]) } else { (args[1], args[0]) };
                 let on = type_name(uc, other);
                 uc.get_data_mut().view_log.push(format!("{pad}_ConditionalContent (branche active : {}, inactive : {on})", if t[0] == 0 { "vrai" } else { "faux" }));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 uc.get_data_mut().view_stack.push((chosen, ptr, depth + 1));
+                continue;
+            }
+            if dn.contains("QOMQ") && !args.is_empty() {
+                if let Ok(v) = std::env::var("IPART_SCAN") {
+                    if let Ok(val) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
+                        let mut a = 0x3_0000_0000u64;
+                        while a < 0x3_0004_0000 { if rd_u64(uc, a) == val { eprintln!("[scan] {val:#x} en {a:#x}"); } a += 8; }
+                        let mut a = 0x16ef_f0000u64; while a < 0x16f0_00000 { if rd_u64(uc, a) == val { eprintln!("[scan-pile] {val:#x} en {a:#x}"); } a += 8; }
+                    }
+                }
+                if std::env::var("IPART_MAP").is_ok() {
+                    let w0 = rd_u64(uc, ptr);
+                    let base = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| n.aux[0]).unwrap_or(ptr);
+                    let mut off = 0u64;
+                    while off < 0x1000 {
+                        let v = rd_u64(uc, base + off);
+                        let nd = uc.get_data_mut().nodes.get(&v).map(|n| format!("{} {:?}", n.kind, n.text));
+                        if let Some(nd) = nd { eprintln!("[carte] +{off:#x} {nd}"); }
+                        off += 8;
+                    }
+                }
+                let short = dn.trim_start_matches("_$s7SwiftUI4ViewPAAE");
+                let short = short.split("yQr").next().unwrap_or(short);
+                let short = short.split('1').next().unwrap_or(short);
+                let w0 = rd_u64(uc, ptr);
+                let inner = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0]));
+                let (mname, inner_ptr) = inner.unwrap_or((short.to_string(), ptr));
+                uc.get_data_mut().view_log.push(format!("{pad}modificateur {mname}"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Mod(mname.clone())));
+                uc.get_data_mut().view_stack.push((args[0], inner_ptr, depth + 1));
+                continue;
+            }
+            if dn.contains("TupleViewVMn") && args.len() == 1 {
+                let elems = uc.get_data_mut().gargs.get(&args[0]).cloned().unwrap_or_else(|| vec![args[0]]);
+                let is_tuple = rd_u64(uc, args[0]) == 0x301;
+                let offl: Vec<u64> = (0..elems.len()).map(|i| if is_tuple { rd_u64(uc, args[0] + 32 + 16 * i as u64) } else { 0 }).collect();
+                let tsz = size_of_meta(uc, args[0]).min(2048);
+                let mut found = vec![];
+                let mut o = 0;
+                while o < tsz { let v = rd_u64(uc, ptr + o); if let Some(n) = uc.get_data_mut().nodes.get(&v) { found.push(format!("{o}:{}", n.kind)); } o += 8; }
+                uc.get_data_mut().view_log.push(format!("{pad}TupleView ({} éléments) ptr={ptr:#x} offs={offl:?} taille={tsz} noeuds={found:?}", elems.len()));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                for (i, e) in elems.iter().enumerate().rev() {
+                    let eo = if is_tuple { rd_u64(uc, args[0] + 32 + 16 * i as u64) } else { 0 };
+                    uc.get_data_mut().view_stack.push((*e, ptr + eo, depth + 1));
+                }
+                continue;
+            }
+            if (dn.contains("7SwiftUI6VStackVMn") || dn.contains("7SwiftUI6HStackVMn") || dn.contains("7SwiftUI6ZStackVMn")) && args.len() == 1 {
+                let (_, ca) = meta_size_align(uc, args[0]);
+                let co = align_up(17, ca.max(1));
+                let kind = if dn.contains("6VStack") { "VStack" } else if dn.contains("6HStack") { "HStack" } else { "ZStack" };
+                let al = rd_u64(uc, ptr);
+                let sp = f64::from_bits(rd_u64(uc, ptr + 8));
+                let sp_tag = byte_at(uc, ptr + 16);
+                uc.get_data_mut().view_log.push(format!("{pad}{kind} alignement={al:#x} espacement={sp} (nil={sp_tag})"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack(kind.to_string(), if sp_tag == 0 { sp } else { 8.0 })));
+                uc.get_data_mut().view_stack.push((args[0], ptr + co, depth + 1));
                 continue;
             }
             if dn.contains("ModifiedContentVMn") && args.len() == 2 {
                 let mn = type_name(uc, args[1]);
                 if mn.contains("_EnvironmentKeyWritingModifierVMn") {
-                    let off = align_up(size_of_meta(uc, args[0]), 8);
+                    let off = rd_u32(uc, meta + 0x24) as u64;
                     let obj = rd_u64(uc, ptr + off + 8);
                     if uc.get_data_mut().trace { let mut raw = [0u8; 0x30]; uc.mem_read(ptr, &mut raw).ok(); eprintln!("[env] ptr={ptr:#x} off={off:#x} obj={obj:#x} {raw:02x?}"); for q in [obj, rd_u64(uc, ptr + 8)] { let mut r2 = [0u8; 0x30]; uc.mem_read(q, &mut r2).ok(); eprintln!("[env]   @{q:#x} {r2:02x?}"); } }
                     if obj != 0 && rd_u64(uc, obj) != 0 { uc.get_data_mut().env_objs.push(obj); }
                 }
                 uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
+                {
+                    let mo = rd_u32(uc, meta + 0x24) as u64;
+                    let item = if mn.contains("_PaddingLayoutVMn") {
+                        if uc.get_data_mut().trace { let r: Vec<String> = (0..7).map(|i| format!("{:x}", rd_u64(uc, ptr + mo + 8 * i))).collect(); let r2: Vec<String> = (0..40).map(|i| format!("{:x}", rd_u64(uc, ptr + 8 * i))).collect(); eprintln!("[padding] mo={mo} {r:?} brut={r2:?}"); }
+                        let edges = rd_u64(uc, ptr + mo) & 0xf;
+                        let present = rd_u64(uc, ptr + mo + 40) & 1 == 0;
+                        let ins: Vec<f64> = (0..4).map(|i| if present { f64::from_bits(rd_u64(uc, ptr + mo + 8 + 8 * i)) } else { 16.0 }).collect();
+                        let pick = |bit: u64, v: f64| if edges & bit != 0 && v.is_finite() && v >= 0.0 && v < 500.0 { v } else { 0.0 };
+                        crate::ui::UiItem::Pad([pick(1, ins[0]), pick(2, ins[1]), pick(4, ins[2]), pick(8, ins[3])])
+                    } else if mn.contains("_FlexFrameLayoutVMn") {
+                        let tag = rd_u64(uc, ptr + mo + 40) & 0xff;
+                        let mw = f64::from_bits(rd_u64(uc, ptr + mo + 32));
+                        crate::ui::UiItem::Frame(if tag == 0 && mw.is_finite() { Some(mw) } else { None })
+                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") {
+                        let v = rd_u64(uc, ptr + mo + 8);
+                        match uc.get_data_mut().nodes.get(&v).cloned() {
+                            Some(n) if n.kind == "Font" => crate::ui::UiItem::EnvFont(n),
+                            Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor(n),
+                            _ => crate::ui::UiItem::Mod(mn.clone()),
+                        }
+                    } else { crate::ui::UiItem::Mod(mn.clone()) };
+                    uc.get_data_mut().ui_items.push((depth, item));
+                }
                 uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
                 continue;
             }
         }
         let Some(conf) = (if in_app(uc, desc) { conformance_of(uc, desc, "ViewMp") } else { None }) else {
-            uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} desc={desc:#x}"));
+            let w0 = rd_u64(uc, ptr);
+            let node = uc.get_data_mut().nodes.get(&w0).cloned();
+            if let Some(nd) = node {
+                let ft = if nd.font != 0 { uc.get_data_mut().nodes.get(&nd.font).map(|f| format!("{} {:?}", f.text, f.aux)).unwrap_or_default() } else { String::new() };
+                uc.get_data_mut().view_log.push(format!("{pad}{}  texte={:?} police=[{ft}] mods={:?} aux={:x?}", nd.kind, nd.text, nd.mods, nd.aux));
+                let mut leaf = nd.clone();
+                if leaf.kind == "TextField" && leaf.aux.len() >= 2 {
+                    if let Some(v) = uc.get_data_mut().typed.get(&(leaf.aux[0], leaf.text.clone())) { leaf.value = v.clone(); }
+                }
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
+                if nd.kind == "Button" && nd.aux.len() >= 6 && nd.aux[4] > 0x2_0000_0000 {
+                    uc.get_data_mut().view_stack.push((nd.aux[4], nd.aux[5], depth + 1));
+                }
+                continue;
+            }
+            let mots = [rd_u64(uc, ptr), rd_u64(uc, ptr + 8), rd_u64(uc, ptr + 16)];
+            uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} ptr={ptr:#x} mots={mots:x?}"));
             continue;
         };
         inject_environment(uc, desc, meta, ptr);
@@ -938,7 +1288,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             continue;
         }
         if uc.get_data_mut().trace { let mut raw = [0u8; 48]; uc.mem_read(assoc, &mut raw).ok(); eprintln!("[assoc] {assoc:#x}: {raw:02x?}"); }
-        let body_meta = meta_from_mangled(uc, assoc & !1, 0x100);
+        let body_meta = meta_from_mangled(uc, assoc & !1, 0x800);
         let bn = type_name(uc, body_meta);
         if bn.contains("NeverOMn") || bn == "Never" {
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIKit enveloppé, Body = Never]"));
@@ -961,7 +1311,7 @@ fn inject_environment(uc: &mut Uc, desc: u64, meta: u64, ptr: u64) {
         let rec = f + 16 + i * 12;
         if rd_u32(uc, rec + 4) == 0 { continue; }
         let t = rel32(uc, rec + 4);
-        let fm = meta_from_mangled(uc, t, 0x100);
+        let fm = meta_from_mangled(uc, t, 0x800);
         if uc.get_data_mut().trace { let tn = type_name(uc, fm); eprintln!("[env] champ {i} type {tn}"); }
         if !type_name(uc, fm).contains("EnvironmentObjectVMn") { continue; }
         let Some(target) = uc.get_data_mut().gargs.get(&fm).and_then(|a| a.first().copied()) else { continue };

@@ -3,6 +3,9 @@ mod foundation;
 mod hle;
 mod objc;
 mod ipa;
+mod ui;
+mod net;
+mod render;
 
 use macho::{fmt_version, FixupKind, MachO};
 use std::{env, fs, process::exit};
@@ -65,16 +68,106 @@ fn main() {
         }
         "run" => {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
-            let sys = emu::run(&m, trace).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+            let events: Vec<ui::Event> = args.iter().position(|a| a == "--events").and_then(|i| args.get(i + 1)).map(|v| v.split(';').filter(|e| !e.is_empty()).filter_map(|e| {
+                if let Some(r) = e.strip_prefix('t') { r.parse().ok().map(ui::Event::Tap) }
+                else if let Some(r) = e.strip_prefix('i') { let (k, t) = r.split_once('=')?; Some(ui::Event::Type(k.parse().ok()?, t.to_string())) }
+                else { None }
+            }).collect()).unwrap_or_default();
+            let sys = emu::run(&m, trace, events).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
             use std::io::Write;
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
             for l in &sys.log { eprintln!("[ipart] {l}"); }
             if !sys.view_log.is_empty() { eprintln!("[arbre de vues]"); for l in &sys.view_log { eprintln!("{l}"); } }
+            if std::env::var("IPART_ITEMS").is_ok() { for (d, it) in &sys.ui_items { eprintln!("{}{:?}", " ".repeat(*d), it); } }
+            if let Some(pi) = args.iter().position(|a| a == "--png") {
+                if let Some(out) = args.get(pi + 1) {
+                    let values = std::collections::HashMap::new();
+                    match render::render(&sys.ui_items, &sys.nodes, &values, 390, 844, 2.0) {
+                        Some(cv) => { render::save_png(&cv, out).ok(); eprintln!("[ipart] rendu écrit : {out}"); }
+                        None => eprintln!("[ipart] aucune police système trouvée"),
+                    }
+                }
+            }
             for (i, c) in sys.swiftui_calls.iter().enumerate() { eprintln!("[swiftui #{i}] {c}"); }
+            if std::env::var("IPART_UNIMPL").is_ok() { for n in &sys.unimpl { eprintln!("[unimpl] {:?}", n); } }
             eprintln!("[ipart] {} appels HLE, {} imports non implémentés distincts", sys.calls, sys.unimpl.len());
             match sys.exit { Some(c) => exit(c), None => exit(4) }
         }
+        "gui" => {
+            if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
+            gui(&m, &args)
+        }
         _ => { eprintln!("commande inconnue"); exit(2) }
+    }
+}
+
+struct Typed(std::sync::Arc<std::sync::Mutex<Vec<char>>>);
+
+impl minifb::InputCallback for Typed {
+    fn add_char(&mut self, c: u32) {
+        if let Some(ch) = char::from_u32(c) { self.0.lock().unwrap().push(ch); }
+    }
+}
+
+fn gui(m: &macho::MachO, args: &[String]) {
+    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+    let (w, h) = (390usize, 844usize);
+    let mut win = Window::new("ipart — Gamepad", w, h, WindowOptions::default()).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
+    win.set_target_fps(60);
+    let chars = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    win.set_input_callback(Box::new(Typed(chars.clone())));
+    let mut events: Vec<ui::Event> = Vec::new();
+    let mut texts: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut focus: Option<usize> = None;
+    let mut buf = vec![0u32; w * h];
+    let mut hits: Vec<(bool, [f64; 4])> = Vec::new();
+    let mut dirty = true;
+    let mut was_down = false;
+    let shot = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).cloned();
+    let mut frames = 0u32;
+    while win.is_open() && !win.is_key_down(Key::Escape) {
+        if dirty {
+            let sys = emu::run(m, false, events.clone()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+            let values = std::collections::HashMap::new();
+            if let Some((cv, hs)) = render::render_hits(&sys.ui_items, &sys.nodes, &values, w, h, 1.0) {
+                for i in 0..w * h {
+                    let p = &cv.px[i * 4..i * 4 + 3];
+                    buf[i] = ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
+                }
+                hits = hs;
+            }
+            dirty = false;
+        }
+        let down = win.get_mouse_down(MouseButton::Left);
+        if down && !was_down {
+            if let Some((mx, my)) = win.get_mouse_pos(MouseMode::Discard) {
+                let (mx, my) = (mx as f64, my as f64);
+                let (mut bi, mut fi) = (0usize, 0usize);
+                focus = None;
+                for (is_btn, r) in &hits {
+                    let inside = mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3];
+                    if inside {
+                        if *is_btn { events.push(ui::Event::Tap(bi)); dirty = true; } else { focus = Some(fi); }
+                    }
+                    if *is_btn { bi += 1 } else { fi += 1 }
+                }
+            }
+        }
+        was_down = down;
+        let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
+        if let Some(f) = focus {
+            for c in typed {
+                let t = texts.entry(f).or_default();
+                if c == '\u{8}' { t.pop(); } else if !c.is_control() { t.push(c); } else { continue }
+                let nt = t.clone();
+                if let Some(ui::Event::Type(k, _)) = events.last() { if *k == f { events.pop(); } }
+                events.push(ui::Event::Type(f, nt));
+                dirty = true;
+            }
+        }
+        win.update_with_buffer(&buf, w, h).ok();
+        frames += 1;
+        if let Some(p) = &shot { if frames == 3 { let mut cvb = Vec::new(); for v in &buf { cvb.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, *v as u8]); } std::fs::write(p, cvb).ok(); exit(0) } }
     }
 }
