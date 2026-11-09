@@ -404,6 +404,7 @@ dependencies = [
  "minifb",
  "plist",
  "png",
+ "serde_json",
  "unicorn-engine",
  "zip",
 ]

@@ -165,7 +165,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let lb = alloc(uc, sz + 128, 16);
             let p = new_node(uc, "Button", "", vec![af, ac, lf, lc, lm, lb]);
             wr_u64(uc, out, p);
-            Action::Call { target: lf, args: [0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
+            Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
         },
         n if n.contains("5LabelVA2A4TextV") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();

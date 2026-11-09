@@ -9,6 +9,7 @@ pub enum HObj {
     Num(f64),
     Defaults(HashMap<String, u64>),
     Url(String),
+    Data(Vec<u8>),
     FileManager,
 }
 
@@ -113,6 +114,10 @@ pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> 
         ("NSString", false, "hash") => {
             let s = str_of(uc, recv)?;
             Action::Ret(s.bytes().fold(5381u64, |h, c| h.wrapping_mul(33) ^ c as u64))
+        }
+        ("NSJSONSerialization", true, "JSONObjectWithData:options:error:") => {
+            let b = match uc.get_data_mut().objc.hobjs.get(&a2) { Some(HObj::Data(b)) => b.clone(), _ => vec![] };
+            Action::Ret(crate::swiftlib::parse_json(uc, &b))
         }
         ("NSArray", true, "array") | ("NSMutableArray", true, "array") => Action::Ret(new_obj(uc, cname, HObj::Arr(vec![]))),
         ("NSArray", true, "arrayWithObject:") => Action::Ret(new_obj(uc, cname, HObj::Arr(vec![a2]))),

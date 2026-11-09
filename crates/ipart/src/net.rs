@@ -1,4 +1,4 @@
-use crate::hle::{alloc, rd_u64, wr_u64, x, Action, Handler, Uc};
+use crate::hle::{alloc, rd_u32, rd_u64, wr_u64, x, Action, Handler, Uc};
 use crate::ui::swift_string;
 
 fn ret_stub(uc: &mut Uc) -> u64 {
@@ -20,6 +20,7 @@ fn modify(uc: &mut Uc) -> Action {
 }
 
 pub fn lookup(name: &str) -> Option<Handler> {
+    if let Some(h) = crate::swiftlib::lookup(name) { return Some(h); }
     Some(match name {
         "_$ss6StringV6appendyySSF" | "_$sSS6appendyySSF" => |uc| {
             let slf = x(uc, 20);
@@ -34,7 +35,60 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_arrayDestroy" => |_| Action::Void,
         "_$sScP8rawValues5UInt8Vvg" => |_| Action::Ret(0x19),
         "_$sScM6sharedScMvgZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
-        "_swift_task_create" => |uc| { let p = alloc(uc, 64, 16); Action::Ret2(p, 0) },
+        "_swift_task_alloc" => |uc| { let s = x(uc, 0); let p = alloc(uc, s + 16, 16); Action::Ret(p) },
+        "_swift_task_dealloc" => |_| Action::Void,
+        "_swift_task_switch" => |uc| {
+            Action::Tail(x(uc, 0))
+        },
+        "_$sScTss5NeverORszABRs_rlE5sleep11nanosecondsys6UInt64V_tYaKFZ" => |_| Action::Tail(crate::emu::STUB_BASE),
+        "_swift_task_create" => |uc| {
+            let (afp, cl) = (x(uc, 3), x(uc, 4));
+            let task = alloc(uc, 128, 16);
+            uc.get_data_mut().last_task = task;
+            let rel = rd_u32(uc, afp) as i32 as i64;
+            let size = rd_u32(uc, afp + 4) as u64;
+            let ctx = alloc(uc, size + 64, 16);
+            wr_u64(uc, ctx, 0);
+            wr_u64(uc, ctx + 8, crate::emu::STUB_BASE);
+            let old = x(uc, 22);
+            uc.get_data_mut().saved22.push(old);
+            uc.reg_write(unicorn_engine::RegisterARM64::X22, ctx).ok();
+            let actor = alloc(uc, 32, 16);
+            Action::Call { target: (afp as i64 + rel) as u64, args: [actor, 0, 0, 0, 0, 0], x8: 0, x20: cl, then: Some(|uc| { let t = uc.get_data_mut().last_task; let o = uc.get_data_mut().saved22.pop().unwrap_or(0); uc.reg_write(unicorn_engine::RegisterARM64::X22, o).ok(); Action::Ret2(t, 0) }) }
+        },
+        "_$s7Network12NWConnectionC18stateUpdateHandleryAC5StateOcSgvs" => |uc| {
+            let (f, c, s) = (x(uc, 0), x(uc, 1), x(uc, 20));
+            uc.get_data_mut().nw_state.insert(s, (f, c));
+            Action::Void
+        },
+        "_$s7Network12NWConnectionC5start5queueySo012OS_dispatch_D0C_tF" => |uc| {
+            let s = x(uc, 20);
+            let Some((f, c)) = uc.get_data_mut().nw_state.get(&s).copied() else { return Action::Void };
+            if f == 0 { return Action::Void; }
+            let st = alloc(uc, 32, 16);
+            uc.mem_write(st, &[4u8]).ok();
+            Action::Call { target: f, args: [st, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|_| Action::Void) }
+        },
+        "_$s7Network12NWConnectionC4send7content0D7Context10isComplete10completiony10Foundation4DataVSg_AC07ContentE0CSbAC14SendCompletionOtF" => |uc| {
+            let sc = x(uc, 4);
+            let (d0, d1) = (x(uc, 0), x(uc, 1));
+            let sent = crate::swiftlib::data_bytes(uc, d0, d1);
+            if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau →] {}", String::from_utf8_lossy(&sent)); }
+            uc.get_data_mut().net_out.push(String::from_utf8_lossy(&sent).into_owned());
+            let mut w = [0u8; 32];
+            uc.mem_read(sc, &mut w).ok();
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[send] completion={w:02x?}"); }
+            let (f, c) = (u64::from_le_bytes(w[0..8].try_into().unwrap()), u64::from_le_bytes(w[8..16].try_into().unwrap()));
+            if f > 0x1_0000_0000 && f < 0x2_0000_0000 {
+                return Action::Call { target: f, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|_| Action::Void) };
+            }
+            Action::Void
+        },
+        "_$s7Network12NWConnectionC14receiveMessage10completionyy10Foundation4DataVSg_AC14ContentContextCSgSbAA7NWErrorOSgtc_tF" => |uc| {
+            let (f, c) = (x(uc, 0), x(uc, 1));
+            uc.get_data_mut().nw_recv.push((f, c));
+            Action::Void
+        },
         "_swift_weakInit" => |uc| { let (r, o) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, o); Action::Ret(r) },
         "_swift_weakAssign" => |uc| { let (r, o) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, o); Action::Ret(r) },
         "_swift_weakLoadStrong" => |uc| { let r = x(uc, 0); let v = rd_u64(uc, r); Action::Ret(v) },
@@ -42,6 +96,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s10Foundation3URLV6stringACSgSSh_tcfC" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_swift_getObjectType" => |uc| { let o = x(uc, 0); let m = if o > 0x1_0000_0000 { rd_u64(uc, o) } else { 0 }; Action::Ret(m) },
         "_$sScA15unownedExecutorScevgTj" => |_| Action::Ret2(0, 0),
+        "_$ss5ErrorP10FoundationE20localizedDescriptionSSvg" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
+        "_$sScT6cancelyyF" => |_| Action::Void,
+        "_$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ" => |_| Action::Ret(0),
+        "_$s8Dispatch0A4TimeV3nowACyFZ" => |_| Action::Ret(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)),
+        "_$s8Dispatch0A4TimeV17uptimeNanosecondss6UInt64Vvg" => |uc| { let v = x(uc, 0); Action::Ret(v) },
+        "_$sSQ2eeoiySbx_xtFZTj" => |uc| {
+            let (a, b, m) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let sz = if m > 0x2_0000_0000 { crate::hle::size_of_meta(uc, m) } else { 8 }.min(256) as usize;
+            let (mut p, mut q) = (vec![0u8; sz], vec![0u8; sz]);
+            uc.mem_read(a, &mut p).ok();
+            uc.mem_read(b, &mut q).ok();
+            Action::Ret((p == q) as u64)
+        },
         "_$ss11_StringGutsV4growyySiF" => |_| Action::Void,
         "_swift_isUniquelyReferenced_nonNull_native" => |_| Action::Ret(1),
         "_malloc_size" => |uc| { let p = x(uc, 0); let n = uc.get_data_mut().sizes.get(&p).copied().unwrap_or(32); Action::Ret(n) },

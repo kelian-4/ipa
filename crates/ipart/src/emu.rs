@@ -7,7 +7,7 @@ const PAGE: u64 = 0x4000;
 const STACK_TOP: u64 = 0x1_6f00_0000;
 const STACK_SIZE: u64 = 0x80_0000;
 const TLS_BASE: u64 = 0x1_7000_0000;
-const STUB_BASE: u64 = 0x2_0000_0000;
+pub const STUB_BASE: u64 = 0x2_0000_0000;
 const DATA_BASE: u64 = 0x2_1000_0000;
 const HEAP_BASE: u64 = 0x3_0000_0000;
 const HEAP_SIZE: u64 = 0x1000_0000;
@@ -35,6 +35,13 @@ pub struct Host {
     pub view_log: Vec<String>,
     pub events: Vec<crate::ui::Event>,
     pub event_pos: usize,
+    pub last_task: u64,
+    pub nw_recv: Vec<(u64, u64)>,
+    pub net_out: Vec<String>,
+    pub server_msgs: std::collections::VecDeque<String>,
+    pub nw_state_meta: u64,
+    pub saved22: Vec<u64>,
+    pub nw_state: HashMap<u64, (u64, u64)>,
     pub ret_stub: u64,
     pub typed: std::collections::HashMap<(u64, String), String>,
     pub ui_items: Vec<(usize, crate::ui::UiItem)>,
@@ -45,6 +52,7 @@ pub struct Host {
     pub nodes: HashMap<u64, crate::ui::Node>,
     pub conformances: Vec<(u64, u64, String)>,
     pub gargs: HashMap<u64, Vec<u64>>,
+    pub host_meta: u64,
     pub proto_section: (u64, u64),
     pub types_section: (u64, u64),
     pub meta_list: Vec<(u64, String)>,
@@ -66,7 +74,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -78,6 +86,7 @@ pub fn apply(uc: &mut Unicorn<'_, Host>, act: Action, lr: u64) {
         Action::Void => { uc.reg_write(R::X17, lr).ok(); }
         Action::Tail(t) => { uc.reg_write(R::X17, t).ok(); }
         Action::Call { target, args, x8, x20, then } => {
+            if std::env::var("IPART_CONT").is_ok() { eprintln!("[cont] push lr={lr:#x} target={target:#x} depth={}", uc.get_data_mut().cont.len() + 1); }
             uc.get_data_mut().cont.push((lr, then));
             for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
             uc.reg_write(R::X8, x8).ok();
@@ -107,7 +116,7 @@ fn is_data_symbol(raw: &str) -> bool {
     if n.starts_with("_swiftEmpty") || n.starts_with("_objc_empty") || n == "_OBJC_EMPTY_CACHE" { return true; }
     if n == "__stack_chk_guard" || n == "_stack_chk_guard" { return true; }
     if let Some(sw) = n.strip_prefix("$s") {
-        return ["Mn", "Mp", "Wp", "Mc", "MC", "Mf", "WV", "Wl", "Tq", "Tn", "Tl", "Tm"].iter().any(|s| sw.ends_with(s))
+        return ["Mn", "Mp", "Wp", "Mc", "MC", "Mf", "WV", "Wl", "Tq", "Tn", "Tl", "Tm", "WC"].iter().any(|s| sw.ends_with(s))
             || (sw.ends_with('N') && !sw.ends_with("Ma"));
     }
     n.chars().next().map_or(false, |c| c.is_ascii_uppercase())
@@ -129,18 +138,36 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
     uc.mem_map(STUB_BASE, 0x10_0000, Prot::ALL)?;
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
-    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into()];
+    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into(), "__vw_getsp".into(), "__vw_storesp".into()];
     let mut data_next = DATA_BASE;
     let mut bind_addr: Vec<u64> = vec![];
+    let mut enum_cases: Vec<(u64, u32)> = vec![];
+    let mut afps: Vec<(u64, u64)> = vec![];
     let mut data_names: HashMap<u64, String> = HashMap::new();
     if let Some(cf) = m.chained_fixups()? {
         let mut by_name: HashMap<String, u64> = HashMap::new();
         for imp in &cf.imports {
             let a = *by_name.entry(imp.name.clone()).or_insert_with(|| {
-                if is_data_symbol(&imp.name) {
+                if imp.name.ends_with("Tu") {
+                    let fname = imp.name[..imp.name.len() - 2].to_string();
+                    let idx = names.len() as u32;
+                    names.push(fname.clone());
+                    let stub = STUB_BASE + idx as u64 * 16;
+                    data_names.insert(stub, fname);
+                    let a = data_next;
+                    data_next += 0x100;
+                    afps.push((a, stub));
+                    a
+                } else if is_data_symbol(&imp.name) {
                     let a = data_next;
                     data_next += 0x100;
                     data_names.insert(a, imp.name.clone());
+                    if imp.name.ends_with("WC") {
+                        let v: u32 = if imp.name.contains("NWConnectionC5StateO") {
+                            if imp.name.contains("5ready") { 4 } else if imp.name.contains("9cancelled") { 5 } else if imp.name.contains("7waiting") { 0 } else { 1 }
+                        } else { 1 };
+                        enum_cases.push((a, v));
+                    }
                     a
                 } else {
                     let idx = names.len() as u32;
@@ -151,6 +178,8 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
             });
             bind_addr.push(a.wrapping_add(imp.addend as u64));
         }
+        for (a, s) in &afps { uc.mem_write(*a, &((*s as i64 - *a as i64) as i32).to_le_bytes())?; uc.mem_write(*a + 4, &0x200u32.to_le_bytes())?; }
+        for (a, v) in &enum_cases { uc.mem_write(*a, &v.to_le_bytes())?; }
         for (loc, f) in &cf.fixups {
             let v = match *f {
                 Fixup::Rebase { target, high8, is_offset } => {
@@ -231,6 +260,7 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
             let lr = uc.reg_read(R::LR).unwrap();
             uc.get_data_mut().calls += 1;
             if idx == 0 {
+                if std::env::var("IPART_CONT").is_ok() { eprintln!("[cont] pop lr={lr:#x} depth={}", uc.get_data_mut().cont.len()); }
                 let (r, then) = uc.get_data_mut().cont.pop().unwrap_or((0, None));
                 match then {
                     Some(h) => { let a = h(uc); apply(uc, a, r); }
@@ -308,6 +338,7 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
     uc.reg_write(R::LR, STUB_BASE + 16)?;
 
     hle::load_conformances(&mut uc);
+    hle::scan_static_layouts(&mut uc);
     if std::env::var("IPART_IVC").is_ok() { hle::debug_common_ivars(&mut uc); }
     hle::prebuild_stdlib_metadata(&mut uc);
     crate::objc::load(&mut uc);
@@ -319,7 +350,7 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
     if let Err(e) = res {
         if h.exit.is_none() {
             let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
-            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} {}", regs.join(" ")));
+            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={:#x} sp={:#x} {}", uc.reg_read(R::X29).unwrap_or(0), uc.reg_read(R::SP).unwrap_or(0), regs.join(" ")));
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
     }

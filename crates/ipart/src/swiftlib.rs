@@ -1,0 +1,223 @@
+use crate::foundation::{new_obj, new_str, HObj};
+use crate::hle::{alloc, make_swift_string, rd_u32, rd_u64, wr_u64, x, Action, Handler, Uc};
+use crate::ui::swift_string;
+use serde_json::Value;
+
+const SEED: u64 = 0x5eed_1234_abcd_0001;
+
+fn mix(mut h: u64, v: u64) -> u64 {
+    h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15).wrapping_add(h << 6).wrapping_add(h >> 2);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+pub fn hash_string(seed: u64, s: &str) -> u64 {
+    let mut h = seed;
+    for b in s.bytes() { h = mix(h, b as u64); }
+    mix(h, s.len() as u64)
+}
+
+pub fn make_data(uc: &mut Uc, bytes: &[u8]) -> (u64, u64) {
+    let st = alloc(uc, 64, 16);
+    let buf = alloc(uc, bytes.len() as u64 + 1, 16);
+    uc.mem_write(buf, bytes).ok();
+    wr_u64(uc, st + 0x10, buf);
+    wr_u64(uc, st + 0x18, bytes.len() as u64);
+    wr_u64(uc, st + 0x20, 0xDA7A_DA7A);
+    ((bytes.len() as u64) << 32, 0x4000_0000_0000_0000 | st)
+}
+
+pub fn data_bytes(uc: &mut Uc, w0: u64, w1: u64) -> Vec<u8> {
+    let st = w1 & 0x00ff_ffff_ffff_ffff;
+    if std::env::var("IPART_EV").is_ok() { eprintln!("[data] w0={w0:#x} w1={w1:#x} magic={:#x}", rd_u64(uc, st + 0x20)); }
+    if rd_u64(uc, st + 0x20) != 0xDA7A_DA7A { return vec![]; }
+    let (buf, len) = (rd_u64(uc, st + 0x10), rd_u64(uc, st + 0x18));
+    let lo = w0 & 0xffff_ffff;
+    let hi = w0 >> 32;
+    let (a, b) = if hi > 0 && hi <= len { (lo.min(hi), hi) } else { (0, len) };
+    let mut v = vec![0u8; (b - a) as usize];
+    uc.mem_read(buf + a, &mut v).ok();
+    v
+}
+
+fn json_to_obj(uc: &mut Uc, v: &Value) -> u64 {
+    match v {
+        Value::String(s) => new_str(uc, s),
+        Value::Number(n) => new_obj(uc, "NSNumber", HObj::Num(n.as_f64().unwrap_or(0.0))),
+        Value::Bool(b) => new_obj(uc, "NSNumber", HObj::Num(if *b { 1.0 } else { 0.0 })),
+        Value::Null => new_obj(uc, "NSNull", HObj::Num(0.0)),
+        Value::Array(a) => {
+            let items: Vec<u64> = a.iter().map(|e| json_to_obj(uc, e)).collect();
+            new_obj(uc, "NSArray", HObj::Arr(items))
+        }
+        Value::Object(m) => {
+            let items: Vec<(u64, u64)> = m.iter().map(|(k, e)| { let ko = new_str(uc, k); (ko, json_to_obj(uc, e)) }).collect();
+            new_obj(uc, "NSDictionary", HObj::Dict(items))
+        }
+    }
+}
+
+fn any_box(uc: &mut Uc, obj: u64) -> u64 {
+    let b = alloc(uc, 32, 16);
+    if uc.get_data_mut().host_meta == 0 {
+        let m = crate::hle::make_meta(uc, 0, 8, 8, &[]);
+        uc.get_data_mut().host_meta = m;
+    }
+    let cls = uc.get_data_mut().host_meta;
+    wr_u64(uc, b, obj);
+    wr_u64(uc, b + 0x18, cls);
+    b
+}
+
+fn native_dict(uc: &mut Uc, entries: &[(String, u64)]) -> u64 {
+    let n = entries.len() as u64;
+    let mut scale = 1u32;
+    while ((1u64 << scale) * 3 / 4) < n { scale += 1; }
+    let buckets = 1u64 << scale;
+    let words = (buckets + 63) / 64;
+    let keys_off = (0x40 + words * 8 + 15) & !15;
+    let vals_off = keys_off + buckets * 16;
+    let total = vals_off + buckets * 32;
+    let o = alloc(uc, total + 16, 16);
+    wr_u64(uc, o + 0x10, n);
+    wr_u64(uc, o + 0x18, buckets * 3 / 4);
+    uc.mem_write(o + 0x20, &[scale as u8, 0]).ok();
+    wr_u64(uc, o + 0x28, SEED);
+    wr_u64(uc, o + 0x30, o + keys_off);
+    wr_u64(uc, o + 0x38, o + vals_off);
+    let mut bitmap = vec![0u64; words as usize];
+    for (k, v) in entries {
+        let mut b = mix(hash_string(SEED, k), 0xf1a1) & (buckets - 1);
+        while bitmap[(b / 64) as usize] >> (b % 64) & 1 == 1 { b = (b + 1) & (buckets - 1); }
+        bitmap[(b / 64) as usize] |= 1 << (b % 64);
+        let (w0, w1) = make_swift_string(uc, k);
+        wr_u64(uc, o + keys_off + b * 16, w0);
+        wr_u64(uc, o + keys_off + b * 16 + 8, w1);
+        let a = any_box(uc, *v);
+        let mut raw = [0u8; 32];
+        uc.mem_read(a, &mut raw).ok();
+        uc.mem_write(o + vals_off + b * 32, &raw).ok();
+    }
+    for (i, w) in bitmap.iter().enumerate() { wr_u64(uc, o + 0x40 + i as u64 * 8, *w); }
+    o
+}
+
+pub fn lookup(name: &str) -> Option<Handler> {
+    Some(match name {
+        "_$s10Foundation13__DataStorageC5bytes6lengthACSVSg_Sitcfc" => |uc| {
+            let (p, n) = (x(uc, 0), x(uc, 1));
+            let mut b = vec![0u8; n.min(1 << 24) as usize];
+            if p != 0 { uc.mem_read(p, &mut b).ok(); }
+            let (_, w1) = make_data(uc, &b);
+            Action::Ret(w1 & 0x00ff_ffff_ffff_ffff)
+        },
+        "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF" => |uc| {
+            let (w0, w1) = (x(uc, 0), x(uc, 1));
+            let b = data_bytes(uc, w0, w1);
+            Action::Ret(new_obj(uc, "NSData", HObj::Data(b)))
+        },
+        "_$ss018_bridgeAnyObjectToB0yypyXlSgF" => |uc| {
+            let (obj, out) = (x(uc, 0), x(uc, 8));
+            let a = any_box(uc, obj);
+            let mut raw = [0u8; 32];
+            uc.mem_read(a, &mut raw).ok();
+            uc.mem_write(out, &raw).ok();
+            Action::Void
+        },
+        "_$ss6HasherV5_seedABSi_tcfC" => |uc| {
+            let (seed, out) = (x(uc, 0), x(uc, 8));
+            wr_u64(uc, out, seed);
+            Action::Void
+        },
+        "_$sSS4hash4intoys6HasherVz_tF" => |uc| {
+            let (h, a, b) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let s = swift_string(uc, a, b);
+            let st = rd_u64(uc, h);
+            wr_u64(uc, h, hash_string(st, &s));
+            Action::Void
+        },
+        "_$ss6HasherV9_finalizeSiyF" => |uc| {
+            let h = x(uc, 20);
+            let st = rd_u64(uc, h);
+            Action::Ret(mix(st, 0xf1a1))
+        },
+        "_$ss27_stringCompareWithSmolCheck__9expecting_Sb_s11_StringGutsV_ADs01_G16ComparisonResultOtF" => |uc| {
+            let a = swift_string(uc, x(uc, 0), x(uc, 1));
+            let b = swift_string(uc, x(uc, 2), x(uc, 3));
+            Action::Ret((a == b) as u64)
+        },
+        n if n.starts_with("_$ss27_stringCompareWithSmolCheck") => |uc| {
+            let a = swift_string(uc, x(uc, 0), x(uc, 1));
+            let b = swift_string(uc, x(uc, 2), x(uc, 3));
+            Action::Ret((a == b) as u64)
+        },
+        "_swift_dynamicCast" => |uc| {
+            let (d, s, st, dt) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
+            if std::env::var("IPART_EV").is_ok() { let sn = uc.get_data_mut().data_names.get(&st).cloned(); let dn = uc.get_data_mut().data_names.get(&dt).cloned(); eprintln!("[dyncast] src={st:#x} {sn:?} dst={dt:#x} {dn:?} inner={:#x}", rd_u64(uc, s)); }
+            let sname = uc.get_data_mut().data_names.get(&st).cloned();
+            let any = match sname { Some(n) => n.contains("sypN"), None => { let i = rd_u64(uc, s); uc.get_data_mut().objc.hobjs.contains_key(&i) } };
+            if any {
+                let inner = rd_u64(uc, s);
+                let ho = uc.get_data_mut().objc.hobjs.get(&inner).map(|h| match h {
+                    HObj::Str(t) => (0, Some(t.clone()), vec![]),
+                    HObj::Dict(v) => (1, None, v.clone()),
+                    HObj::Num(v) => (3, Some(v.to_string()), vec![]),
+                    _ => (2, None, vec![]),
+                });
+                let dname = uc.get_data_mut().data_names.get(&dt).cloned().unwrap_or_default();
+                let to_string = uc.get_data_mut().data_names.get(&dt).map_or(false, |n| n.contains("SSN"));
+                match ho {
+                    Some((0, Some(t), _)) if to_string => {
+                        let (w0, w1) = make_swift_string(uc, &t);
+                        wr_u64(uc, d, w0);
+                        wr_u64(uc, d + 8, w1);
+                        return Action::Ret(1);
+                    }
+                    Some((3, Some(t), _)) if dname.contains("SbN") => {
+                        let v: f64 = t.parse().unwrap_or(0.0);
+                        uc.mem_write(d, &[(v != 0.0) as u8]).ok();
+                        return Action::Ret(1);
+                    }
+                    Some((3, Some(t), _)) if dname.contains("SiN") || dname.contains("SuN") => {
+                        let v: f64 = t.parse().unwrap_or(0.0);
+                        wr_u64(uc, d, v as i64 as u64);
+                        return Action::Ret(1);
+                    }
+                    Some((3, Some(t), _)) if dname.contains("SdN") => {
+                        let v: f64 = t.parse().unwrap_or(0.0);
+                        wr_u64(uc, d, v.to_bits());
+                        return Action::Ret(1);
+                    }
+                    Some((1, _, items)) if !to_string && dname.is_empty() => {
+                        let mut entries = vec![];
+                        for (k, v) in items {
+                            if let Some(HObj::Str(ks)) = uc.get_data_mut().objc.hobjs.get(&k) { entries.push((ks.clone(), v)); }
+                        }
+                        let o = native_dict(uc, &entries);
+                        wr_u64(uc, d, o);
+                        return Action::Ret(1);
+                    }
+                    _ => return Action::Ret(0),
+                }
+            }
+            if st != dt { return Action::Ret(0); }
+            let sz = if st > 0x2_0000_0000 { crate::hle::size_of_meta(uc, st) } else { 8 }.min(4096);
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(s, &mut b).ok();
+            uc.mem_write(d, &b).ok();
+            Action::Ret(1)
+        },
+        _ => return None,
+    })
+}
+
+pub fn parse_json(uc: &mut Uc, bytes: &[u8]) -> u64 {
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(v) => json_to_obj(uc, &v),
+        Err(e) => { if std::env::var("IPART_EV").is_ok() { eprintln!("[json] erreur {e} sur {:?}", String::from_utf8_lossy(bytes)); } 0 }
+    }
+}
+
+#[allow(dead_code)]
+fn unused(uc: &mut Uc) { let _ = rd_u32(uc, 0); }

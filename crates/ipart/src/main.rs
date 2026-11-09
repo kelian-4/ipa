@@ -5,6 +5,7 @@ mod objc;
 mod ipa;
 mod ui;
 mod net;
+mod swiftlib;
 mod render;
 
 use macho::{fmt_version, FixupKind, MachO};

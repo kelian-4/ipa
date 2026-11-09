@@ -146,7 +146,7 @@ fn nsobject_msg(uc: &mut Uc, recv: u64, class_side: bool, sel: &str) -> Option<A
         (true, "new") => {
             let o = alloc_instance(uc, recv);
             match find_method(uc, recv, "init", false) {
-                Some(imp) => { let s = sel_ptr(uc, "init"); Action::Call { target: imp, args: [o, s, 0, 0], x8: 0, x20: 0, then: None } }
+                Some(imp) => { let s = sel_ptr(uc, "init"); Action::Call { target: imp, args: [o, s, 0, 0, 0, 0], x8: 0, x20: 0, then: None } }
                 None => Action::Ret(o),
             }
         }
@@ -184,7 +184,7 @@ pub fn alloc_init(uc: &mut Uc) -> Action {
     let c = x(uc, 0);
     let o = alloc_instance(uc, c);
     match find_method(uc, c, "init", false) {
-        Some(imp) => { let s = sel_ptr(uc, "init"); Action::Call { target: imp, args: [o, s, 0, 0], x8: 0, x20: 0, then: None } }
+        Some(imp) => { let s = sel_ptr(uc, "init"); Action::Call { target: imp, args: [o, s, 0, 0, 0, 0], x8: 0, x20: 0, then: None } }
         None => Action::Ret(o),
     }
 }
