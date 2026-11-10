@@ -62,15 +62,28 @@ fn find_node(uc: &mut Uc) -> Option<u64> {
     cands.into_iter().find(|c| h.nodes.contains_key(c))
 }
 
+fn pass_self(uc: &mut Uc) {
+    let out = uc.reg_read(R::X8).unwrap();
+    let selfp = uc.reg_read(R::X20).unwrap();
+    let m = uc.reg_read(R::X1).unwrap_or(0);
+    let sz = if m > 0x2_0000_0000 { size_of_meta(uc, m) } else { 8 }.min(65536) as usize;
+    let mut b = vec![0u8; sz];
+    uc.mem_read(selfp, &mut b).ok();
+    if std::env::var("IPART_EV").is_ok() { eprintln!("[pass_self] self={selfp:#x} out={out:#x} sz={sz} {:02x?}", &b[..b.len().min(24)]); }
+    uc.mem_write(out, &b).ok();
+}
+
 fn add_mod(uc: &mut Uc, name: &str) {
     let out = uc.reg_read(R::X8).unwrap();
     let selfp = uc.reg_read(R::X20).unwrap();
     let mut b = vec![0u8; 4096];
     uc.mem_read(selfp, &mut b).ok();
+    if std::env::var("IPART_EV").is_ok() { let m = uc.reg_read(R::X1).unwrap_or(0); let tn = if m > 0x2_0000_0000 { crate::hle::type_name(uc, m) } else { String::new() }; eprintln!("[add_mod] {name} self={selfp:#x} x1meta={tn} {:02x?}", &b[..32]); }
     let buf = alloc(uc, 4112, 16);
     uc.mem_write(buf, &b).ok();
     let p = new_node(uc, "Mod", name, vec![buf]);
     wr_u64(uc, out, p);
+    if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
 }
 
 pub fn lookup(name: &str) -> Option<Handler> {
@@ -85,6 +98,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("19HorizontalAlignmentV6center") => |_| Action::Ret(1),
         n if n.contains("9AlignmentV6center") => |_| Action::Ret2(1, 1),
+        n if n.contains("9AlignmentV10topLeading") => |_| Action::Ret2(2, 3),
+        n if n.contains("9AlignmentV11topTrailing") => |_| Action::Ret2(2, 4),
+        n if n.contains("9AlignmentV13bottomLeading") => |_| Action::Ret2(5, 3),
+        n if n.contains("9AlignmentV14bottomTrailing") => |_| Action::Ret2(5, 4),
+        n if n.contains("9AlignmentV3top") => |_| Action::Ret2(2, 1),
+        n if n.contains("9AlignmentV6bottom") => |_| Action::Ret2(5, 1),
+        n if n.contains("9AlignmentV7leading") => |_| Action::Ret2(1, 3),
+        n if n.contains("9AlignmentV8trailing") => |_| Action::Ret2(1, 4),
         n if n.contains("5ImageV10systemName") => |uc| {
             let s = swift_string(uc, x(uc, 0), x(uc, 1));
             Action::Ret(new_node(uc, "Image", &s, vec![]))
@@ -100,6 +121,11 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(p)
         },
         "_$s7SwiftUI5ColorV6orangeACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "orange", vec![])),
+        "_$s7SwiftUI5ColorV5blackACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "black", vec![])),
+        "_$s7SwiftUI5ColorV5whiteACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "white", vec![])),
+        "_$s7SwiftUI5ColorV4blueACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "blue", vec![])),
+        "_$s7SwiftUI5ColorV6yellowACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "yellow", vec![])),
+        "_$s7SwiftUI5ColorV5clearACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "clear", vec![])),
         "_$s7SwiftUI5ColorV3redACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "red", vec![])),
         "_$s7SwiftUI5ColorV5greenACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "green", vec![])),
         "_$s7SwiftUI5ColorV4grayACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "gray", vec![])),
@@ -152,6 +178,66 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
         n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
         n if n.contains("11buttonStyle") => |uc| { add_mod(uc, "buttonStyle"); Action::Void },
+        n if n.contains("18LocalizedStringKeyV0D13InterpolationV15literalCapacity") => |uc| {
+            uc.get_data_mut().interp.clear();
+            Action::Void
+        },
+        n if n.contains("18LocalizedStringKeyV0D13InterpolationV13appendLiteral") || n.contains("18LocalizedStringKeyV0D13InterpolationV06appendF0yySSF") => |uc| {
+            let s = swift_string(uc, x(uc, 0), x(uc, 1));
+            uc.get_data_mut().interp.push_str(&s);
+            Action::Void
+        },
+        n if n.contains("18LocalizedStringKeyV19stringInterpolation") => |uc| {
+            let s = uc.get_data_mut().interp.clone();
+            let (a, b) = crate::hle::make_swift_string(uc, &s);
+            uc.reg_write(R::X0, a).ok();
+            uc.reg_write(R::X1, b).ok();
+            uc.reg_write(R::X2, 0).ok();
+            Action::Void
+        },
+        n if n.contains("5StateV12wrappedValuexvg") => |uc| {
+            let (meta, selfp, out) = (x(uc, 0), uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
+            let vm = uc.get_data_mut().gargs.get(&meta).and_then(|a| a.first().copied()).unwrap_or(0);
+            let sz = if vm > 0x2_0000_0000 { size_of_meta(uc, vm) } else { 8 }.min(256) as usize;
+            let mut b = vec![0u8; sz];
+            uc.mem_read(selfp, &mut b).ok();
+            if std::env::var("IPART_EV").is_ok() { let tn = crate::hle::type_name(uc, vm); eprintln!("[state-get] meta={meta:#x} vm={vm:#x} {tn} sz={sz} self={selfp:#x} {b:02x?}"); }
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        n if n.contains("10AppStorageV12wrappedValuexvg") => |uc| {
+            let (selfp, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
+            let n = match rd_u64(uc, selfp + 0x18) { 0xA55A_0001 => 16, 0xA55A_0002 => 8, _ => 16 };
+            let mut b = vec![0u8; n];
+            uc.mem_read(selfp, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        n if n.contains("7BindingV3get3set") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let w = [x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3)];
+            for (i, v) in w.iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            Action::Void
+        },
+        "_$s7SwiftUI13GeometryProxyV4sizeSo6CGSizeVvg" => |uc| {
+            uc.reg_write(R::D0, 390f64.to_bits()).ok();
+            uc.reg_write(R::D1, 844f64.to_bits()).ok();
+            Action::Void
+        },
+        "_$s7SwiftUI13GeometryProxyV14safeAreaInsetsAA04EdgeG0Vvg" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            uc.mem_write(out, &[0u8; 32]).ok();
+            Action::Void
+        },
+        "_$s7SwiftUI3LogO013runtimeIssuesC0So9OS_os_logCvgZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI17EnvironmentValuesVACycfC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            uc.mem_write(out, &[0u8; 16]).ok();
+            Action::Void
+        },
+        n if n.contains("ViewPAAE5alert") => |uc| { add_mod(uc, "alert"); Action::Void },
+        n if n.contains("ViewPAAE9statusBar") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE24persistentSystemOverlays") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE5sheet") => |uc| { add_mod(uc, "sheet"); Action::Void },
         n if n.contains("16_FlexFrameLayoutV8minWidth") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -192,6 +278,46 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("10EdgeInsetsV4_all") => |uc| {
             let d = uc.reg_read(R::D0).unwrap_or(0);
             for r in [R::D0, R::D1, R::D2, R::D3] { uc.reg_write(r, d).ok(); }
+            Action::Void
+        },
+        n if n.contains("17VerticalAlignmentV6center") => |_| Action::Ret(1),
+        n if n.contains("19HorizontalAlignmentV8trailing") => |_| Action::Ret(3),
+        n if n.contains("19HorizontalAlignmentV7leading") => |_| Action::Ret(2),
+        n if n.contains("12_FrameLayoutV5width6height9alignment") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            for i in 0..6u32 { wr_u64(uc, out + 8 * i as u64, x(uc, i)); }
+            Action::Void
+        },
+        n if n.contains("4TextV15foregroundColor") => |uc| {
+            let c = x(uc, 0);
+            let (t, b, cc, d) = (x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4));
+            let cn = uc.get_data_mut().nodes.get(&c).map(|n| n.text.clone()).unwrap_or_default();
+            if let Some(nd) = uc.get_data_mut().nodes.get_mut(&t) { nd.mods.push(format!("couleur:{cn}")); }
+            for (r, v) in [(R::X0, t), (R::X1, b), (R::X2, cc), (R::X3, d)] { uc.reg_write(r, v).ok(); }
+            Action::Void
+        },
+        n if n.contains("4TextVyACxcSyRzlufC") => |uc| {
+            let src = x(uc, 0);
+            let (w0, w1) = (rd_u64(uc, src), rd_u64(uc, src + 8));
+            let s = swift_string(uc, w0, w1);
+            let p = new_node(uc, "Text", &s, vec![]);
+            uc.reg_write(R::X0, p).ok();
+            for r in [R::X1, R::X2, R::X3] { uc.reg_write(r, 0).ok(); }
+            Action::Void
+        },
+        n if n.contains("5ColorV7opacity") => |uc| {
+            let selfp = uc.reg_read(R::X20).unwrap();
+            let base = uc.get_data_mut().nodes.get(&selfp).map(|n| n.text.clone()).unwrap_or_default();
+            let d0 = uc.reg_read(R::D0).unwrap_or(0);
+            let o = f64::from_bits(d0);
+            Action::Ret(new_node(uc, "Color", &format!("{base}@{o:.2}"), vec![]))
+        },
+        n if n.contains("6ButtonVA2A4TextVRszrlE_6action") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let t = swift_string(uc, x(uc, 0), x(uc, 1));
+            let (af, ac) = (x(uc, 4), x(uc, 5));
+            let p = new_node(uc, "Button", &t, vec![af, ac]);
+            wr_u64(uc, out, p);
             Action::Void
         },
         _ => return None,

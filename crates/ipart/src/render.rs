@@ -217,6 +217,7 @@ impl<'a> Layout<'a> {
                         if w <= avail { (w, s2.size as f64 * 1.25) } else { (avail, s2.size as f64 * 1.25 * (w / avail).ceil()) }
                     }
                     "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
+                    "Shape" => (9.0, 9.0),
                     "TextField" => (avail, 40.0),
                     "Label" => {
                         let f = &self.fonts.regular;
@@ -284,6 +285,20 @@ impl<'a> Layout<'a> {
                         cv.text(f, &l.text, tx, y + s2.size as f64 * 1.0, s2.size, col);
                     }
                     "Image" => draw_symbol(cv, &l.text, x, y, s2.size as f64 * 1.2, if s2.accent { [0, 122, 255] } else { [0, 122, 255] }),
+                    "Shape" => {
+                        let base = l.text.split('@').next().unwrap_or("");
+                        let c = match base {
+                            "green" => [52, 199, 89],
+                            "red" => [255, 59, 48],
+                            "orange" => [255, 149, 0],
+                            "yellow" => [255, 204, 0],
+                            "blue" | "accent" => [0, 122, 255],
+                            "black" => [0, 0, 0],
+                            "white" => [255, 255, 255],
+                            _ => [142, 142, 147],
+                        };
+                        cv.rrect(x, y, 9.0, 9.0, 4.5, c, true, 1.0);
+                    }
                     "TextField" => {
                         self.hits.borrow_mut().push((false, [x, y, w, h]));
                         cv.rrect(x, y, w, h, 8.0, [200, 200, 205], false, 1.0);

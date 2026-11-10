@@ -130,13 +130,23 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(t)
         },
         "__vw_getsp" => |uc| {
-            let (p, n) = (x(uc, 0), x(uc, 1));
+            let (p, n, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            if n == 0 { return Action::Ret(0); }
+            if meta > 0x2_0000_0000 && !has_xi(uc, meta) {
+                let sz = size_of_meta(uc, meta);
+                return Action::Ret(byte_at(uc, p + sz) as u64);
+            }
             let v = rd_u64(uc, p);
-            Action::Ret(if v == 0 && n >= 1 { 1 } else { 0 })
+            Action::Ret(if v == 0 { 1 } else { 0 })
         },
         "__vw_storesp" => |uc| {
-            let (p, tag) = (x(uc, 0), x(uc, 1));
-            if tag != 0 { wr_u64(uc, p, 0); }
+            let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 3));
+            if meta > 0x2_0000_0000 && !has_xi(uc, meta) {
+                let sz = size_of_meta(uc, meta);
+                uc.mem_write(p + sz, &[tag as u8]).ok();
+            } else if tag != 0 {
+                wr_u64(uc, p, 0);
+            }
             Action::Void
         },
         "__vw_inject" => |uc| {
@@ -249,7 +259,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
                 if let Some(vm) = published_value_meta(uc, tref) {
                     if std::env::var("IPART_EV").is_ok() { let ei = enum_info(uc, vm); eprintln!("[enum-info] {} {ei:?} {}", type_name(uc, vm), enum_case_names(uc, vm)); }
                     let sz = size_of_meta(uc, vm);
-                    if sz > 0 && sz <= 256 {
+                    if sz > 0 && sz <= 65536 {
                         let mut b = vec![0u8; sz as usize];
                         let bx = rd_u64(uc, x(uc, 0) + off);
                         if bx != 0 { uc.mem_read(bx, &mut b).ok(); }
@@ -262,7 +272,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let meta = x(uc, 3);
             let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta) } else { 8 };
             if std::env::var("IPART_EV").is_ok() { let tn = type_name(uc, meta); eprintln!("[pub-get-fallback] meta={meta:#x} {tn} sz={sz} out={out:#x} kp={:#x}", x(uc, 2)); }
-            let n = sz.min(256) as usize;
+            let n = sz.min(65536) as usize;
             uc.mem_write(out, &vec![0u8; n]).ok();
             if sz == 8 {
                 let e = crate::foundation::empty_array_storage(uc);
@@ -277,7 +287,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let out = uc.reg_read(R::X8).unwrap();
             let sz = size_of_meta(uc, t).max(size_of_meta(uc, f)) + 1;
             if std::env::var("IPART_EV").is_ok() { let (a, b2) = (size_of_meta(uc, t), size_of_meta(uc, f)); let (n1, n2) = (type_name(uc, t), type_name(uc, f)); eprintln!("[cc] t={a} {n1} f={b2} {n2} out={out:#x}"); }
-            let mut b = vec![0u8; sz.min(512) as usize];
+            let mut b = vec![0u8; sz.min(65536) as usize];
             uc.mem_read(src, &mut b).ok();
             uc.mem_write(out, &b).ok();
             Action::Void
@@ -288,7 +298,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
-            let sz = size_of_meta(uc, meta).min(256);
+            let sz = size_of_meta(uc, meta).min(65536);
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(src, &mut b).ok();
             uc.mem_write(out, &b).ok();
@@ -313,7 +323,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7Combine9PublishedV12initialValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
-            let sz = size_of_meta(uc, meta).min(256);
+            let sz = size_of_meta(uc, meta).min(65536);
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(src, &mut b).ok();
             if uc.get_data_mut().trace { eprintln!("[published init] dest={out:#x} meta={meta:#x} taille={sz} valeur={b:02x?}"); }
@@ -331,7 +341,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if let Some((off, tref)) = keypath_field(uc, kp, inst) {
                 if let Some(vm) = published_value_meta(uc, tref) {
                     let sz = size_of_meta(uc, vm);
-                    if sz > 0 && sz <= 256 {
+                    if sz > 0 && sz <= 65536 {
                         let mut b = vec![0u8; sz as usize];
                         uc.mem_read(src, &mut b).ok();
                         if std::env::var("IPART_EV").is_ok() { eprintln!("[pub set] inst={inst:#x} off={off:#x} {b:02x?}"); }
@@ -373,7 +383,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let (p, meta) = (x(uc, 0), x(uc, 1));
             Action::Ret(enum_tag(uc, p, meta))
         },
-        "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySSGSS_SSSo14NSUserDefaultsCSgtcSSRszlufC" | "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufC" => |_| Action::Void,
+        "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySSGSS_SSSo14NSUserDefaultsCSgtcSSRszlufC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let (a, b) = (x(uc, 0), x(uc, 1));
+            wr_u64(uc, out, a);
+            wr_u64(uc, out + 8, b);
+            wr_u64(uc, out + 0x18, 0xA55A_0001);
+            Action::Void
+        },
+        "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let d = uc.reg_read(R::D0).unwrap_or(0);
+            wr_u64(uc, out, d);
+            wr_u64(uc, out + 0x18, 0xA55A_0002);
+            Action::Void
+        },
         "_$s10Foundation3URLV22appendingPathComponentyACSSF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(s) },
         "_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC" => |uc| { uc.reg_write(R::X21, 0).ok(); Action::Ret2(0, 0xc000_0000_0000_0000) },
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
@@ -567,6 +591,10 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if name.contains("StackLayoutVMn") { (17, 8) }
     else if name.contains("SwiftUI5ImageVMn") || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn") { (8, 8) }
     else if name.contains("SwiftUI4TextVMn") { (32, 8) }
+    else if name.contains("SwiftUI9RectangleVMn") { (0, 1) }
+    else if name.contains("SwiftUI6CircleVMn") { (24, 8) }
+    else if name.contains("SwiftUI16RoundedRectangleVMn") { (17, 8) }
+    else if let Some(sz) = real_leaf_size(name) { (sz, 8) }
     else if name.contains("EmptyViewVMn") || name.contains("TextAlignmentOMn") { (1, 1) }
     else if name.contains("RoundedBorderTextFieldStyleVMn") || name.contains("BorderedProminentButtonStyleVMn") { (0, 1) }
     else if name.contains("_FlexFrameLayoutVMn") || name.contains("_PaddingLayoutVMn") { (48, 8) }
@@ -648,6 +676,7 @@ pub fn make_meta_at(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32],
     let block = alloc(uc, 0x200, 16);
     fill_meta(uc, block, size, align, desc);
     let m = block + 0x80;
+    if desc == 0 && std::env::var("IPART_MK").is_ok() { let cn = uc.get_data_mut().cur_name.clone(); eprintln!("[mk0] {m:#x} size={size} align={align} par {cn}"); }
     for (i, o) in offs.iter().enumerate() { uc.mem_write(m + start + i as u64 * 4, &o.to_le_bytes()).ok(); }
     m
 }
@@ -704,6 +733,13 @@ pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
         uc.get_data_mut().class_metas.insert(d, m);
         return m;
     }
+    if in_app(uc, d) && rd_u32(uc, d) & 0x1f == 4 && rd_u32(uc, d) & 0x80 == 0 {
+        let name_addr = rel32(uc, d + 8);
+        let m = meta_from_mangled(uc, name_addr, 0x800);
+        if std::env::var("IPART_MFM").is_ok() { let n = type_name(uc, m); eprintln!("[opaque-app] desc={d:#x} -> {m:#x} {n}"); }
+        uc.get_data_mut().metas.insert(d, m);
+        return m;
+    }
     let ((size, align), offs) = struct_layout(uc, d);
     if uc.get_data_mut().trace { eprintln!("[meta] desc={d:#x} size={size} align={align} offs={offs:?}"); }
     let m = make_meta(uc, d, size, align, &offs);
@@ -719,6 +755,20 @@ fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
     if is_class_meta(uc, m) { return (8, 8); }
     let vwt = rd_u64(uc, m - 8);
     (rd_u64(uc, vwt + 0x40), (rd_u32(uc, vwt + 0x50) & 0xff) as u64 + 1)
+}
+
+fn real_leaf_size(name: &str) -> Option<u64> {
+    const T: &[(&str, u64)] = &[
+        ("_AspectRatioLayoutVMn", 17),
+        ("_FrameLayoutVMn", 48),
+        ("_ClipEffectVMn", 2),
+        ("_SafeAreaRegionsIgnoringLayoutVMn", 5),
+        ("_OverlayStyleModifierVMn", 17),
+        ("_OpacityEffectVMn", 8),
+        ("_AllowsHitTestingModifierVMn", 1),
+        ("_AppearanceActionModifierVMn", 32),
+    ];
+    T.iter().find(|(k, _)| name.contains(k)).map(|(_, v)| *v)
 }
 
 fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
@@ -737,6 +787,14 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (off + sa[1].0, sa[0].1.max(sa[1].1))
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
+    } else if name.contains("GeometryReaderVMn") {
+        (16u64, 8u64)
+    } else if name.contains("_ShapeViewVMn") && sa.len() == 2 {
+        (align_up(sa[0].0, sa[1].1) + sa[1].0 + 2, sa[0].1.max(sa[1].1))
+    } else if let Some(sz) = real_leaf_size(&name) {
+        (sz, 8u64)
+    } else if name.contains("SubscriptionViewVMn") && sa.len() == 2 {
+        (sa[1].0 + sa[0].0 + 48, 8)
     } else if (name.contains("7SwiftUI6VStackVMn") || name.contains("7SwiftUI6HStackVMn") || name.contains("7SwiftUI6ZStackVMn")) && sa.len() == 1 {
         (align_up(17, sa[0].1.max(1)) + sa[0].0, 8)
     } else if name.contains("TupleViewVMn") && sa.len() == 1 {
@@ -753,6 +811,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     if uc.get_data_mut().trace { eprintln!("[meta] générique {name}<{} args> size={size} align={align}", args.len()); }
     let (start, offs): (u64, Vec<u32>) = if name.contains("ModifiedContentVMn") && sa.len() == 2 {
         (0x20, vec![0, align_up(sa[0].0, sa[1].1) as u32])
+    } else if name.contains("SubscriptionViewVMn") && sa.len() == 2 {
+        { let c = sa[1].0; let q = sa[0].0; (0x20, vec![0, c as u32, (c + q) as u32, (c + q + 8) as u32, (c + q + 16) as u32, (c + q + 24) as u32, (c + q + 32) as u32]) }
     } else if name.contains("TupleViewVMn") {
         (0x18, vec![0])
     } else if name.contains("7SwiftUI6VStackVMn") || name.contains("7SwiftUI6HStackVMn") || name.contains("7SwiftUI6ZStackVMn") {
@@ -769,17 +829,24 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     m
 }
 
+pub fn has_xi(uc: &mut Uc, inner: u64) -> bool {
+    let (s, a) = meta_size_align(uc, inner);
+    let name = type_name(uc, inner);
+    is_class_meta(uc, inner)
+        || (s == 16 && a == 8 && !uc.get_data_mut().gargs.contains_key(&inner))
+        || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
+        || (s == 1 && name.contains("Sb"))
+        || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn")
+}
+
 fn optional_meta(uc: &mut Uc, inner: u64) -> u64 {
     let key = format!("opt{inner:x}");
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
     let (s, a) = meta_size_align(uc, inner);
-    let name = type_name(uc, inner);
-    let xi = is_class_meta(uc, inner)
-        || (s == 16 && a == 8 && !uc.get_data_mut().gargs.contains_key(&inner))
-        || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
-        || (s == 1 && name.contains("Sb"))
-        || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn");
+    let xi = has_xi(uc, inner);
     let m = make_meta(uc, 0, if xi { s } else { s + 1 }, a, &[]);
+    uc.get_data_mut().meta_list.push((m, "Optional".into()));
+    uc.get_data_mut().gargs.insert(m, vec![inner]);
     uc.get_data_mut().gmetas.insert(key, m);
     m
 }
@@ -882,7 +949,10 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
                         instantiate(uc, d, args, subs)
                     }
                     Some(Sub::Meta(m)) => m,
-                    None => make_meta(uc, 0, 8, 8, &[]),
+                    None => {
+                        if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, pos.saturating_sub(24), 64); eprintln!("[mangle-sans-desc] autour: {d}"); }
+                        make_meta(uc, 0, 8, 8, &[])
+                    }
                 };
                 metas.push(m);
             }
@@ -904,7 +974,11 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             }
             sm
         }
-        _ => { *pos += 1; make_meta(uc, 0, 8, 8, &[]) }
+        c => {
+            if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, pos.saturating_sub(16), 48); eprintln!("[mangle-inconnu] {:?} autour: {d}", c as char); }
+            *pos += 1;
+            make_meta(uc, 0, 8, 8, &[])
+        }
     };
     while byte_at(uc, *pos) == b'S' && byte_at(uc, *pos + 1) == b'g' {
         *pos += 2;
@@ -949,6 +1023,7 @@ pub fn tuple_meta(uc: &mut Uc, elems: &[u64]) -> u64 {
         al = al.max(a);
     }
     if uc.get_data_mut().trace { let ns: Vec<String> = elems.iter().map(|e| type_name(uc, *e)).collect(); eprintln!("[tuple] offs={offs:?} total={off} elems={ns:?}"); }
+    if std::env::var("IPART_MFM").is_ok() { let ns: Vec<String> = elems.iter().map(|e| { let n = type_name(uc, *e); format!("{e:#x}={}", if n.len() > 50 { n[..50].to_string() } else { n }) }).collect(); eprintln!("[tuple-mfm] {ns:?}"); }
     let m = make_meta_at(uc, 0, off, al, &[], 0x10);
     wr_u64(uc, m, 0x301);
     wr_u64(uc, m + 8, elems.len() as u64);
@@ -984,7 +1059,9 @@ pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
     if uc.get_data_mut().trace { let d = dump_mangled(uc, addr, len.min(1500)); eprintln!("[mangled] {addr:#x}: {d}"); }
     let mut pos = addr;
     let mut subs: Vec<Sub> = vec![];
-    parse_type(uc, &mut pos, addr + len, &mut subs)
+    let m = parse_type(uc, &mut pos, addr + len, &mut subs);
+    if std::env::var("IPART_MFM").is_ok() { let d = dump_mangled(uc, addr, len.min(400)); let n = type_name(uc, m); eprintln!("[mfm] {addr:#x} -> {m:#x} {n}: {d}"); }
+    m
 }
 
 pub fn witness_table(uc: &mut Uc, d: u64, _ty: u64) -> u64 {
@@ -1246,6 +1323,59 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
                 continue;
             }
+            if name.starts_with("Optional<") && args.len() == 1 {
+                let inner = args[0];
+                let present = if type_name(uc, inner).contains("SwiftUI4TextVMn") { rd_u64(uc, ptr) != 0 } else if has_xi(uc, inner) { rd_u64(uc, ptr) != 0 } else { let sz = size_of_meta(uc, inner); byte_at(uc, ptr + sz) == 0 };
+                uc.get_data_mut().view_log.push(format!("{pad}Optional ({})", if present { "présent" } else { "nil" }));
+                if present {
+                    uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                    uc.get_data_mut().view_stack.push((inner, ptr, depth + 1));
+                }
+                continue;
+            }
+            if dn.contains("_ShapeViewVMn") && args.len() == 2 {
+                let off = align_up(size_of_meta(uc, args[0]), 8);
+                let cp = rd_u64(uc, ptr + off);
+                let col = uc.get_data_mut().nodes.get(&cp).map(|n| n.text.clone()).unwrap_or_default();
+                let sh = type_name(uc, args[0]);
+                uc.get_data_mut().view_log.push(format!("{pad}Forme {sh} couleur={col}"));
+                let leaf = crate::ui::Node { kind: "Shape".into(), text: col, ..Default::default() };
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
+                continue;
+            }
+            if dn.contains("GeometryReaderVMn") && args.len() == 1 {
+                let (f, ctx) = (rd_u64(uc, ptr), rd_u64(uc, ptr + 8));
+                if std::env::var("IPART_EV").is_ok() { let mut d = [0u8; 48]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[geo] ptr={ptr:#x} f={f:#x} ctx={ctx:#x} {d:02x?}"); }
+                if f < 0x1_0000_0000 { continue; }
+                let sz = size_of_meta(uc, args[0]).max(16);
+                let out = alloc(uc, sz + 64, 16);
+                let proxy = alloc(uc, 128, 16);
+                uc.get_data_mut().view_log.push(format!("{pad}GeometryReader"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                uc.get_data_mut().view_stack.push((args[0], out, depth + 1));
+                uc.get_data_mut().geo_out = out;
+                return Action::Call { target: f, args: [proxy, 0, 0, 0, 0, 0], x8: out, x20: ctx, then: Some(geo_done) };
+            }
+            if dn.contains("SubscriptionViewVMn") && args.len() == 2 {
+                if std::env::var("IPART_EV").is_ok() {
+                    let persist: Vec<u64> = uc.get_data_mut().nodes.iter().filter(|(_, n)| n.kind == "Mod" && n.text == "persistentSystemOverlays").map(|(k, _)| *k).collect();
+                    for pn in persist {
+                        let mut a = 0x3_0000_0000u64;
+                        while a < 0x3_0020_0000 { if rd_u64(uc, a) == pn { eprintln!("[persist-heap] {pn:#x} en {a:#x}"); } a += 8; }
+                        let mut a = 0x16ef_f0000u64;
+                        while a < 0x16f0_00000 { if rd_u64(uc, a) == pn { eprintln!("[persist-pile] {pn:#x} en {a:#x}"); } a += 8; }
+                    }
+                }
+                if std::env::var("IPART_EV").is_ok() { for o in (0..2400u64).step_by(8) { let w = rd_u64(uc, ptr + o); if (0x1_0000_0000..0x1_0010_0000).contains(&w) { eprintln!("[sub-code] +{o} {w:#x}"); } let nd = uc.get_data_mut().nodes.get(&w).map(|n| format!("{} {}", n.kind, n.text)); if let Some(nd) = nd { eprintln!("[sub-scan] +{o} {nd}"); } } }
+                if std::env::var("IPART_EV").is_ok() { let mut d = [0u8; 96]; uc.mem_read(ptr, &mut d).ok(); let sizes: Vec<u64> = args.iter().map(|a| size_of_meta(uc, *a)).collect(); { let mut d = vec![0u8; 400]; uc.mem_read(ptr + 2160, &mut d).ok(); let ws: Vec<String> = d.chunks(8).map(|c| format!("{:#x}", u64::from_le_bytes(c.try_into().unwrap()))).collect(); eprintln!("[sub-tail] +2160: {}", ws.join(" ")); }
+                for (a, n) in [(0u64, 120u64), (1680, 140)] { let mut d = vec![0u8; n as usize]; uc.mem_read(ptr + a, &mut d).ok(); let ws: Vec<String> = d.chunks(8).map(|c| format!("{:#x}", u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))).collect(); eprintln!("[sub-w] +{a}: {}", ws.join(" ")); }
+                eprintln!("[sub] ptr={ptr:#x} sizes={sizes:?} {d:02x?}"); }
+                if std::env::var("IPART_EV").is_ok() { let mut d = [0u8; 64]; uc.mem_read(meta, &mut d).ok(); let (sz, al) = meta_size_align(uc, meta); eprintln!("[sub-meta] {meta:#x} sz={sz} al={al} gargs={:x?} {d:02x?}", uc.get_data_mut().gargs.get(&meta)); }
+                uc.get_data_mut().view_log.push(format!("{pad}SubscriptionView"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                uc.get_data_mut().view_stack.push((args[1], ptr, depth + 1));
+                continue;
+            }
             if dn.contains("_ConditionalContentVMn") && args.len() == 2 {
                 let split = size_of_meta(uc, args[0]).max(size_of_meta(uc, args[1]));
                 let mut t = [0u8; 1];
@@ -1262,7 +1392,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                 if let Ok(v) = std::env::var("IPART_SCAN") {
                     if let Ok(val) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
                         let mut a = 0x3_0000_0000u64;
-                        while a < 0x3_0004_0000 { if rd_u64(uc, a) == val { eprintln!("[scan] {val:#x} en {a:#x}"); } a += 8; }
+                        while a < 0x3_0020_0000 { if rd_u64(uc, a) == val { eprintln!("[scan] {val:#x} en {a:#x}"); } a += 8; }
                         let mut a = 0x16ef_f0000u64; while a < 0x16f0_00000 { if rd_u64(uc, a) == val { eprintln!("[scan-pile] {val:#x} en {a:#x}"); } a += 8; }
                     }
                 }
@@ -1281,6 +1411,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let short = short.split("yQr").next().unwrap_or(short);
                 let short = short.split('1').next().unwrap_or(short);
                 let w0 = rd_u64(uc, ptr);
+                if std::env::var("IPART_EV").is_ok() { let isn = uc.get_data_mut().nodes.get(&w0).map(|n| format!("{} {}", n.kind, n.text)); let mut d = [0u8; 24]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[qomq] {short} ptr={ptr:#x} w0={w0:#x} node={isn:?} {d:02x?}"); }
                 let inner = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0]));
                 let (mname, inner_ptr) = inner.unwrap_or((short.to_string(), ptr));
                 uc.get_data_mut().view_log.push(format!("{pad}modificateur {mname}"));
@@ -1368,7 +1499,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                 }
                 continue;
             }
-            let mots = [rd_u64(uc, ptr), rd_u64(uc, ptr + 8), rd_u64(uc, ptr + 16)];
+            let mots: Vec<u64> = (0..10).map(|i| rd_u64(uc, ptr + 8 * i)).collect();
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} ptr={ptr:#x} mots={mots:x?}"));
             continue;
         };
@@ -1432,6 +1563,16 @@ fn inject_environment(uc: &mut Uc, desc: u64, meta: u64, ptr: u64) {
     }
 }
 
+fn geo_done(uc: &mut Uc) -> Action {
+    if std::env::var("IPART_EV").is_ok() {
+        let out = uc.get_data_mut().geo_out;
+        let mut d = [0u8; 64];
+        uc.mem_read(out, &mut d).ok();
+        eprintln!("[geo-done] x0={:#x} x1={:#x} out={out:#x} {d:02x?}", x(uc, 0), x(uc, 1));
+    }
+    eval_next(uc)
+}
+
 fn app_after_view_body(uc: &mut Uc) -> Action {
     uc.get_data_mut().log.push("[app] le body de la vue racine a retourné".into());
     Action::Void
@@ -1443,6 +1584,7 @@ pub fn accessor(uc: &mut Uc) -> Action {
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return Action::Ret2(*m, 0); }
     let (s, a) = info_of_import(&name);
     let m = make_meta(uc, 0, s, a, &[]);
+    if std::env::var("IPART_MK").is_ok() { eprintln!("[acc] {m:#x} {name} size={s}"); }
     uc.get_data_mut().gmetas.insert(key, m);
     if name.contains("NWConnectionC5StateOMa") { uc.get_data_mut().nw_state_meta = m; }
     Action::Ret2(m, 0)

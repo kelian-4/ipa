@@ -48,6 +48,8 @@ pub struct Host {
     pub opaque_flag: bool,
     pub pending: Vec<u64>,
     pub canary: u64,
+    pub interp: String,
+    pub geo_out: u64,
     pub last_blocks: Vec<u64>,
     pub nodes: HashMap<u64, crate::ui::Node>,
     pub conformances: Vec<(u64, u64, String)>,
@@ -74,7 +76,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -234,6 +236,13 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
             }).ok();
         }
     }
+    if std::env::var("IPART_X24W").is_ok() {
+        let last = std::cell::Cell::new(0u64);
+        uc.add_code_hook(0x1_0000_0000, 0x1_0008_0000, move |uc, pc, _| {
+            let v = uc.reg_read(R::X24).unwrap_or(0);
+            if v != last.get() { if last.get() == 0x16effc540 { eprintln!("[x24w] {:#x} -> {v:#x} avant pc={pc:#x} lr={:#x}", last.get(), uc.reg_read(R::LR).unwrap_or(0)); } last.set(v); }
+        }).ok();
+    }
     if std::env::var("IPART_METAREADS").is_ok() {
         uc.add_mem_hook(unicorn_engine::unicorn_const::HookType::MEM_READ, HEAP_BASE, HEAP_BASE + 0x1000_0000, move |uc, _t, a, sz, _v| {
             let h = uc.get_data();
@@ -292,6 +301,7 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
                 }
             };
             apply(uc, act, lr);
+            if std::env::var("IPART_X24").is_ok() { eprintln!("[x24] {name} x24={:#x} sp={:#x}", uc.reg_read(R::X24).unwrap_or(0), uc.reg_read(R::SP).unwrap_or(0)); }
             if let Ok(v) = std::env::var("IPART_CANARY") {
                 if let Ok(a) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
                     let cur = hle::rd_u64(uc, a);
@@ -349,7 +359,7 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
     let mut h = std::mem::take(uc.get_data_mut());
     if let Err(e) = res {
         if h.exit.is_none() {
-            let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
+            let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22, 23, 24, 25].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
             h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={:#x} sp={:#x} {}", uc.reg_read(R::X29).unwrap_or(0), uc.reg_read(R::SP).unwrap_or(0), regs.join(" ")));
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }

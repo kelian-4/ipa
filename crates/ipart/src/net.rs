@@ -98,6 +98,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$sScA15unownedExecutorScevgTj" => |_| Action::Ret2(0, 0),
         "_$ss5ErrorP10FoundationE20localizedDescriptionSSvg" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
         "_$sScT6cancelyyF" => |_| Action::Void,
+        "_os_log_type_enabled" => |_| Action::Ret(0),
+        "_swift_getAtKeyPath" => |uc| {
+            let (dest, vm) = (x(uc, 0), x(uc, 4));
+            let sz = if vm > 0x2_0000_0000 { crate::hle::size_of_meta(uc, vm) } else { 8 }.min(256) as usize;
+            uc.mem_write(dest, &vec![0u8; sz]).ok();
+            Action::Void
+        },
+        "_$sSo13os_log_type_ta0A0E5faultABvgZ" => |_| Action::Ret(17),
         "_$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ" => |_| Action::Ret(0),
         "_$s8Dispatch0A4TimeV3nowACyFZ" => |_| Action::Ret(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)),
         "_$s8Dispatch0A4TimeV17uptimeNanosecondss6UInt64Vvg" => |uc| { let v = x(uc, 0); Action::Ret(v) },
