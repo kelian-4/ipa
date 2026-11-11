@@ -148,7 +148,7 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Un
     uc.mem_map(STUB_BASE, 0x10_0000, Prot::ALL)?;
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
-    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into(), "__vw_getsp".into(), "__vw_storesp".into()];
+    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into(), "__vw_getsp".into(), "__vw_storesp".into(), "__resume".into()];
     let mut data_next = DATA_BASE;
     let mut bind_addr: Vec<u64> = vec![];
     let mut enum_cases: Vec<(u64, u32)> = vec![];

@@ -139,6 +139,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let v = rd_u64(uc, p);
             Action::Ret(if v == 0 { 1 } else { 0 })
         },
+        "__resume" => |uc| finish_walk(uc),
         "__vw_storesp" => |uc| {
             let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 3));
             if meta > 0x2_0000_0000 && !has_xi(uc, meta) {
@@ -1331,7 +1332,7 @@ pub fn make_swift_string(uc: &mut Uc, s: &str) -> (u64, u64) {
     (b.len() as u64 | (ascii << 56), 0x8000_0000_0000_0000 | (p - 0x20))
 }
 
-fn finish_walk(uc: &mut Uc) -> Action {
+pub fn finish_walk(uc: &mut Uc) -> Action {
     if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] fin de parcours pos={} n={} items={}", h.event_pos, h.events.len(), h.ui_items.len()); }
     let h = uc.get_data_mut();
     if h.event_pos >= h.events.len() { return Action::Void; }

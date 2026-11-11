@@ -75,7 +75,13 @@ fn main() {
                 else if let Some(r) = e.strip_prefix('i') { let (k, t) = r.split_once('=')?; Some(ui::Event::Type(k.parse().ok()?, t.to_string())) }
                 else { None }
             }).collect()).unwrap_or_default();
-            let sys = emu::run(&m, trace, events).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+            let sys = if args.iter().any(|a| a == "--session") {
+                let mut uc = emu::start(&m, trace, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+                for ev in events { emu::deliver(&mut uc, ev); }
+                std::mem::take(uc.get_data_mut())
+            } else {
+                emu::run(&m, trace, events).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
+            };
             use std::io::Write;
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
