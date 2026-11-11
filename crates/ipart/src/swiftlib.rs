@@ -1,7 +1,8 @@
 use crate::foundation::{new_obj, new_str, HObj};
-use crate::hle::{alloc, make_swift_string, rd_u32, rd_u64, wr_u64, x, Action, Handler, Uc};
+use crate::hle::{align_of_meta, size_of_meta, alloc, make_swift_string, rd_u32, rd_u64, wr_u64, x, Action, Handler, Uc};
 use crate::ui::swift_string;
 use serde_json::Value;
+use unicorn_engine::RegisterARM64 as R;
 
 const SEED: u64 = 0x5eed_1234_abcd_0001;
 
@@ -105,6 +106,69 @@ fn native_dict(uc: &mut Uc, entries: &[(String, u64)]) -> u64 {
 
 pub fn lookup(name: &str) -> Option<Handler> {
     Some(match name {
+        "_swift_setDeallocating" => |_| Action::Void,
+        "_swift_initStackObject" => |uc| {
+            let (m, o) = (x(uc, 0), x(uc, 1));
+            wr_u64(uc, o, m);
+            wr_u64(uc, o + 8, 3);
+            Action::Ret(o)
+        },
+        "_swift_getForeignTypeMetadata" => |uc| {
+            let d = x(uc, 1);
+            let key = format!("foreign:{d:#x}");
+            if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return Action::Ret2(*m, 0); }
+            let m = crate::hle::make_meta(uc, 0, 16, 8, &[]);
+            uc.get_data_mut().gmetas.insert(key, m);
+            Action::Ret2(m, 0)
+        },
+        n if n.starts_with("_$sSD10FoundationE19_bridgeToObjectiveC") => |uc| {
+            let (o, km, vm) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let ks = size_of_meta(uc, km).max(1);
+            let vs = size_of_meta(uc, vm).max(1);
+            let ka = align_of_meta(uc, km).max(1);
+            let va = align_of_meta(uc, vm).max(1);
+            let kstride = (ks + ka - 1) / ka * ka;
+            let vstride = (vs + va - 1) / va * va;
+            let scale = rd_u64(uc, o + 0x20) & 0xff;
+            let buckets = 1u64 << scale;
+            let (keys, vals) = (rd_u64(uc, o + 0x30), rd_u64(uc, o + 0x38));
+            let mut pairs = vec![];
+            for b in 0..buckets {
+                let w = rd_u64(uc, o + 0x40 + (b / 64) * 8);
+                if (w >> (b % 64)) & 1 == 0 { continue; }
+                let (k0, k1) = (rd_u64(uc, keys + b * kstride), rd_u64(uc, keys + b * kstride + 8));
+                let kobj = new_str(uc, &swift_string(uc, k0, k1));
+                let vobj = rd_u64(uc, vals + b * vstride);
+                pairs.push((kobj, vobj));
+            }
+            Action::Ret(new_obj(uc, "NSDictionary", HObj::Dict(pairs)))
+        },
+        n if n.starts_with("_$ss18_DictionaryStorageC8allocate8capacity") => |uc| {
+            let cap = x(uc, 0).max(1);
+            let meta = uc.reg_read(R::X20).unwrap_or(0);
+            let (km, vm) = match uc.get_data_mut().gargs.get(&meta) { Some(a) if a.len() >= 2 => (a[0], a[1]), _ => (0, 0) };
+            let (ks, ka) = if km != 0 { (size_of_meta(uc, km), align_of_meta(uc, km)) } else { (16, 8) };
+            let (vs, va) = if vm != 0 { (size_of_meta(uc, vm), align_of_meta(uc, vm)) } else { (32, 8) };
+            let kstride = (ks + ka - 1) / ka * ka;
+            let vstride = (vs + va - 1) / va * va;
+            let min_entries = ((cap as f64 / 0.75).ceil() as u64).max(cap + 1);
+            let scale = 64 - (min_entries.max(2) - 1).leading_zeros() as u64;
+            let buckets = 1u64 << scale;
+            let words = (buckets + 63) / 64;
+            let keys_off = (0x40 + words * 8 + ka - 1) / ka * ka;
+            let vals_off = (keys_off + buckets * kstride + va - 1) / va * va;
+            let total = vals_off + buckets * vstride;
+            let o = alloc(uc, total + 16, 16);
+            wr_u64(uc, o, meta);
+            wr_u64(uc, o + 8, 2);
+            wr_u64(uc, o + 0x10, 0);
+            wr_u64(uc, o + 0x18, buckets * 3 / 4);
+            uc.mem_write(o + 0x20, &[scale as u8, 0]).ok();
+            wr_u64(uc, o + 0x28, SEED);
+            wr_u64(uc, o + 0x30, o + keys_off);
+            wr_u64(uc, o + 0x38, o + vals_off);
+            Action::Ret(o)
+        },
         "_$s10Foundation13__DataStorageC5bytes6lengthACSVSg_Sitcfc" => |uc| {
             let (p, n) = (x(uc, 0), x(uc, 1));
             let mut b = vec![0u8; n.min(1 << 24) as usize];

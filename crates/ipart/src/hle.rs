@@ -215,6 +215,31 @@ pub fn lookup(name: &str) -> Option<Handler> {
         | "_objc_retainAutorelease" | "_objc_retainAutoreleaseReturnValue" | "_objc_unsafeClaimAutoreleasedReturnValue" => |uc| Action::Ret(x(uc, 0)),
         "_objc_release" => |_| Action::Void,
         "_objc_msgSend" => crate::objc::msg_send,
+        "_objc_msgSendSuper2" => crate::objc::msg_send_super,
+        "_$s7SwiftUI5ColorV_3red5green4blue7opacityA2C13RGBColorSpaceO_S4dtcfC" => crate::uikit::color_init_rgb,
+        "_$sSo7UIColorC7SwiftUIEyAbC5ColorVcfC" => crate::uikit::uicolor_from_color,
+        "_CGRectGetMidX" => |uc| crate::uikit::cg_rect(uc, 0),
+        "_CGRectGetMidY" => |uc| crate::uikit::cg_rect(uc, 1),
+        "_CGRectGetWidth" => |uc| crate::uikit::cg_rect(uc, 2),
+        "_CGRectGetHeight" => |uc| crate::uikit::cg_rect(uc, 3),
+        "_CGRectGetMinX" => |uc| crate::uikit::cg_rect(uc, 4),
+        "_CGRectGetMinY" => |uc| crate::uikit::cg_rect(uc, 5),
+        "_CGRectGetMaxX" => |uc| crate::uikit::cg_rect(uc, 6),
+        "_CGRectGetMaxY" => |uc| crate::uikit::cg_rect(uc, 7),
+        "_swift_getObjCClassFromMetadata" => |uc| Action::Ret(x(uc, 0)),
+        "_swift_unknownObjectWeakInit" => |uc| { let (r, v) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, v); Action::Ret(r) },
+        "_swift_unknownObjectWeakAssign" => |uc| { let (r, v) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, v); Action::Ret(r) },
+        "__Block_copy" => |uc| Action::Ret(x(uc, 0)),
+        "__Block_release" => |_| Action::Void,
+        "_$sSo17OS_dispatch_queueC8DispatchE4mainABvgZ" => |uc| { let q = crate::foundation::new_obj(uc, "OS_dispatch_queue", crate::foundation::HObj::FileManager); Action::Ret(q) },
+        n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE5async") => |uc| {
+            let cands: Vec<u64> = (0..6).map(|i| x(uc, i)).collect();
+            let mut blk = 0;
+            for b in cands { if b > 0x2_0000_0000 { let f = rd_u64(uc, b + 16); if in_app(uc, f) { blk = b; break; } } }
+            if blk == 0 { return Action::Void; }
+            let f = rd_u64(uc, blk + 16);
+            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Void) }
+        },
         "_objc_alloc_init" => crate::objc::alloc_init,
         "_objc_alloc" => crate::objc::alloc_only,
         "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF" => crate::foundation::bridge_string,
@@ -294,14 +319,22 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_objc_allocWithZone" => crate::objc::alloc_only,
         "_swift_getObjCClassMetadata" => |uc| Action::Ret(x(uc, 0)),
-        "_objc_retain_x19" | "_objc_retain_x20" | "_objc_retain_x21" | "_objc_retain_x22" | "_objc_retain_x23" | "_objc_retain_x24" | "_objc_retain_x25" | "_objc_retain_x26" | "_objc_retain_x27" | "_objc_retain_x28" => |_| Action::Void,
+        n if n.starts_with("_objc_retain_x") => |uc| {
+            let name = uc.get_data_mut().cur_name.clone();
+            let r: u32 = name["_objc_retain_x".len()..].parse().unwrap_or(0);
+            let v = uc.reg_read(R::X0 as i32 + r as i32).unwrap_or(0);
+            Action::Ret(v)
+        },
         "_$s7SwiftUI5StateV12wrappedValueACyxGx_tcfC" => |uc| {
             let (src, meta) = (x(uc, 0), x(uc, 1));
             let out = uc.reg_read(R::X8).unwrap();
             let sz = size_of_meta(uc, meta).min(65536);
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(src, &mut b).ok();
-            uc.mem_write(out, &b).ok();
+            let bx = alloc(uc, sz + 16, 16);
+            uc.mem_write(bx, &b).ok();
+            wr_u64(uc, out, bx);
+            wr_u64(uc, out + 8, 0);
             Action::Void
         },
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
@@ -562,6 +595,12 @@ fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
     }
 }
 
+pub fn align_of_meta(uc: &Uc, meta: u64) -> u64 {
+    if is_class_meta(uc, meta) { return 8; }
+    let vwt = rd_u64(uc, meta.wrapping_sub(8));
+    (rd_u32(uc, vwt + 0x50) as u64 & 0xff) + 1
+}
+
 pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
     if is_class_meta(uc, meta) { return 8; }
     let vwt = rd_u64(uc, meta.wrapping_sub(8));
@@ -578,7 +617,7 @@ pub fn rd_u32(uc: &Uc, a: u64) -> u32 {
     uc.mem_read(a, &mut b).ok();
     u32::from_le_bytes(b)
 }
-fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
+pub fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
 
 fn in_app(uc: &mut Uc, a: u64) -> bool {
     let (b, l) = uc.get_data_mut().app_range;
@@ -1220,9 +1259,39 @@ pub fn type_name(uc: &mut Uc, meta: u64) -> String {
     n
 }
 
+fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
+    let fd_rel = rd_u32(uc, desc + 16) as i32 as i64;
+    let fd = (desc as i64 + 16 + fd_rel) as u64;
+    let n = rd_u32(uc, desc + 20) as u64;
+    let vo = rd_u32(uc, desc + 24) as u64;
+    if n == 0 || n > 64 || fd == 0 { return; }
+    let occ = { let h = uc.get_data_mut(); let c = h.state_occ.entry(name.to_string()).or_insert(0); *c += 1; *c };
+    for i in 0..n {
+        let rec = fd + 16 + i * 12;
+        let tn = rel32(uc, rec + 4);
+        let fm = meta_from_mangled(uc, tn, 0x200);
+        if fm == 0 { continue; }
+        let ftn = type_name(uc, fm);
+        if std::env::var("IPART_EV").is_ok() { eprintln!("[field] {name}#{i} {ftn}"); }
+        if !ftn.starts_with("SwiftUI5StateVMn") && !ftn.starts_with("7SwiftUI5StateVMn") && !ftn.contains("5StateVMn<") { continue; }
+        let Some(vm) = uc.get_data_mut().gargs.get(&fm).and_then(|a| a.first().copied()) else { continue };
+        let vsz = size_of_meta(uc, vm);
+        let foff = rd_u32(uc, meta + vo * 8 + 4 * i) as u64;
+        let cur = rd_u64(uc, ptr + foff);
+        let key = (name.to_string(), occ, i);
+        let bx = match uc.get_data_mut().state_boxes.get(&key).copied() {
+            Some(b) => b,
+            None => { uc.get_data_mut().state_boxes.insert(key, cur); cur }
+        };
+        if bx != cur && cur != 0 { wr_u64(uc, ptr + foff, bx); }
+        if std::env::var("IPART_EV").is_ok() { eprintln!("[state-attach] {name}#{i} {ftn} off={foff} box={bx:#x} (init {cur:#x}) vsz={vsz}"); }
+    }
+}
+
 fn restart_root(uc: &mut Uc) -> Action {
     let a = uc.get_data_mut().app.clone();
     let h = uc.get_data_mut();
+    h.state_occ.clear();
     h.view_log.clear();
     h.ui_items.clear();
     h.env_objs.clear();
@@ -1307,6 +1376,8 @@ fn finish_walk(uc: &mut Uc) -> Action {
         }
     }
 }
+
+pub fn resume_walk(uc: &mut Uc) -> Action { eval_next(uc) }
 
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
@@ -1456,6 +1527,15 @@ fn eval_next(uc: &mut Uc) -> Action {
                     if obj != 0 && rd_u64(uc, obj) != 0 { uc.get_data_mut().env_objs.push(obj); }
                 }
                 uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
+                if mn.contains("_AppearanceActionModifierVMn") {
+                    let mo = rd_u32(uc, meta + 0x24) as u64;
+                    let (f, c) = (rd_u64(uc, ptr + mo), rd_u64(uc, ptr + mo + 8));
+                    if std::env::var("IPART_EV").is_ok() { eprintln!("[appear] f={f:#x} c={c:#x}"); }
+                    if f > 0x1_0000_0000 && uc.get_data_mut().appeared.insert((f, 0)) {
+                        uc.get_data_mut().view_stack.clear();
+                        return Action::Call { target: f, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|uc| restart_root(uc)) };
+                    }
+                }
                 {
                     let mo = rd_u32(uc, meta + 0x24) as u64;
                     let item = if mn.contains("_PaddingLayoutVMn") {
@@ -1504,6 +1584,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             continue;
         };
         inject_environment(uc, desc, meta, ptr);
+        attach_states(uc, desc, meta, ptr, &name);
         let wt = witness_table(uc, conf, meta);
         let body = find_witness(uc, wt, "ViewP4body4BodyQzvgTq");
         let assoc = find_witness(uc, wt, "ViewPTl");
@@ -1518,6 +1599,10 @@ fn eval_next(uc: &mut Uc) -> Action {
             }
         }
         if body_name.contains("Representable") {
+            if std::env::var("IPART_UIK").is_ok() {
+                let cs: Vec<(u64, String)> = uc.get_data_mut().conformances.iter().filter(|(t, _, _)| *t == desc).map(|(_, c, p)| (*c, p.clone())).collect();
+                for (c, pn) in cs { let wt2 = witness_table(uc, c, meta); let ents = uc.get_data_mut().wtables.get(&wt2).cloned().unwrap_or_default(); eprintln!("[uik] {name} conf={c:#x} proto={pn} wt={wt2:#x} entrées={ents:x?}"); }
+            }
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIKit enveloppé : {}]", body_name.trim_start_matches("_$s7SwiftUI")));
             continue;
         }
@@ -1529,6 +1614,26 @@ fn eval_next(uc: &mut Uc) -> Action {
         let body_meta = meta_from_mangled(uc, assoc & !1, 0x800);
         let bn = type_name(uc, body_meta);
         if bn.contains("NeverOMn") || bn == "Never" {
+            if std::env::var("IPART_UIK").is_ok() {
+                let cs: Vec<(u64, String)> = uc.get_data_mut().conformances.iter().filter(|(t, _, _)| *t == desc).map(|(_, c, p)| (*c, p.clone())).collect();
+                for (c, pn) in cs { let wt2 = witness_table(uc, c, meta); let ents = uc.get_data_mut().wtables.get(&wt2).cloned().unwrap_or_default(); eprintln!("[uik] {name} conf={c:#x} proto={pn} wt={wt2:#x} entrées={ents:x?}"); }
+            }
+            if let Some(conf) = conformance_of(uc, desc, "UIViewRepresentableMp") {
+                let wt2 = witness_table(uc, conf, meta);
+                let make = find_witness(uc, wt2, "makeC07context");
+                uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIViewRepresentable]"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(crate::ui::Node { kind: "PadSurface".into(), ..Default::default() })));
+                let upd = find_witness(uc, wt2, "updateC0_7context");
+                if std::env::var("IPART_UIK").is_ok() { let d: Vec<u64> = (0..12).map(|i| rd_u64(uc, ptr + 8 * i)).collect(); eprintln!("[uik-self] {ptr:#x} {d:x?}"); }
+                { let ctx = alloc(uc, 512, 16); let u = &mut uc.get_data_mut().objc.uik; u.upd = upd; u.rep_ptr = ptr; u.ctx = ctx; }
+                if make != 0 && uc.get_data_mut().objc.uik.pad_view == 0 {
+                    let ctx = uc.get_data_mut().objc.uik.ctx;
+                    return Action::Call { target: make, args: [ctx, 0, 0, 0, 0, 0], x8: 0, x20: ptr, then: Some(crate::uikit::made) };
+                }
+                let v = uc.get_data_mut().objc.uik.pad_view;
+                if v != 0 { return crate::uikit::update_then_draw(uc, v); }
+                continue;
+            }
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [UIKit enveloppé, Body = Never]"));
             continue;
         }
@@ -1594,6 +1699,11 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
     let list: Vec<(u64, String)> = uc.get_data_mut().data_names.iter().map(|(a, n)| (*a, n.clone())).collect();
     for (addr, name) in list {
         let n = name.strip_prefix('_').unwrap_or(&name);
+        if n.starts_with("NS") && n.ends_with("AttributeName") {
+            let o = crate::foundation::new_str(uc, &n["NS".len()..n.len() - "AttributeName".len()]);
+            wr_u64(uc, addr, o);
+            continue;
+        }
         let wv = match n {
             "$sBOWV" | "$sBbWV" | "$sBoWV" | "$sBi64_WV" => Some((8u64, 8u64)),
             "$sBi16_WV" => Some((2, 2)),
@@ -1601,6 +1711,13 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
             _ => None,
         };
         if let Some((sz, al)) = wv {
+            let h = uc.get_data_mut();
+            let (copy, destroy, tag, inject) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"], h.stub_by_name["__vw_inject"]);
+            let (getsp, storesp) = (h.stub_by_name["__vw_getsp"], h.stub_by_name["__vw_storesp"]);
+            for (i, v) in [copy, destroy, copy, copy, copy, copy, getsp, storesp].iter().enumerate() { wr_u64(uc, addr + i as u64 * 8, *v); }
+            wr_u64(uc, addr + 0x58, tag);
+            wr_u64(uc, addr + 0x60, destroy);
+            wr_u64(uc, addr + 0x68, inject);
             wr_u64(uc, addr + 0x40, sz);
             wr_u64(uc, addr + 0x48, align_up(sz, al));
             uc.mem_write(addr + 0x50, &((al - 1) as u32).to_le_bytes()).ok();

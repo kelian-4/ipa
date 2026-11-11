@@ -22,6 +22,7 @@ pub struct Objc {
     pub run_loop: Option<u64>,
     pub file_manager: Option<u64>,
     pub hclasses: HashMap<String, u64>,
+    pub uik: crate::uikit::UiKit,
 }
 
 fn rd_u32(uc: &Uc, a: u64) -> u32 {
@@ -101,6 +102,9 @@ fn is_class(uc: &mut Uc, a: u64) -> bool {
     uc.get_data_mut().objc.classes.contains_key(&a) || host_class_name(uc, a).is_some()
 }
 
+pub fn sel_ptr_pub(uc: &mut Uc, name: &str) -> u64 { sel_ptr(uc, name) }
+pub fn find_method_pub(uc: &mut Uc, class: u64, sel: &str) -> Option<u64> { find_method(uc, class, sel, false) }
+
 fn sel_ptr(uc: &mut Uc, name: &str) -> u64 {
     if let Some(p) = uc.get_data_mut().objc.sels.get(name) { return *p; }
     let p = crate::hle::alloc(uc, name.len() as u64 + 1, 1);
@@ -175,8 +179,35 @@ pub fn msg_send(uc: &mut Uc) -> Action {
     if let Some(imp) = find_method(uc, class, &sel, class_side) { return Action::Tail(imp); }
     let cn = class_name(uc, class);
     if let Some(a) = crate::foundation::msg(uc, recv, &cn, class_side, &sel) { return a; }
+    let anc = host_ancestor(uc, class);
+    if std::env::var("IPART_UIK").is_ok() { eprintln!("[msg] recv={recv:#x} isa={:#x} class={class:#x} side={class_side} sel={sel} cn={cn:?} anc={anc:?} lr={:#x}", rd_u64(uc, recv), uc.reg_read(R::LR).unwrap_or(0)); }
+    if let Some(a) = crate::uikit::msg(uc, recv, &cn, &anc, class_side, &sel) { return a; }
     if let Some(a) = nsobject_msg(uc, recv, class_side, &sel) { return a; }
     uc.get_data_mut().log.push(format!("[objc] message non géré : {}[{cn} {sel}]", if class_side { "+" } else { "-" }));
+    Action::Ret(0)
+}
+
+fn host_ancestor(uc: &mut Uc, mut class: u64) -> String {
+    for _ in 0..64 {
+        if let Some(n) = host_class_name(uc, class) { return n; }
+        match uc.get_data_mut().objc.classes.get(&class) { Some(i) => class = i.superclass, None => break }
+    }
+    String::new()
+}
+
+pub fn msg_send_super(uc: &mut Uc) -> Action {
+    let (sp, selp) = (x(uc, 0), x(uc, 1));
+    let recv = rd_u64(uc, sp);
+    let cls = rd_u64(uc, sp + 8);
+    let sel = rd_cstr(uc, selp);
+    let sup = uc.get_data_mut().objc.classes.get(&cls).map(|i| i.superclass).unwrap_or(0);
+    uc.reg_write(R::X0, recv).ok();
+    if let Some(imp) = find_method(uc, sup, &sel, false) { return Action::Tail(imp); }
+    let anc = host_ancestor(uc, sup);
+    let cn = class_name(uc, cls);
+    if let Some(a) = crate::uikit::msg(uc, recv, &cn, &anc, false, &sel) { return a; }
+    if let Some(a) = nsobject_msg(uc, recv, false, &sel) { return a; }
+    uc.get_data_mut().log.push(format!("[objc] super non géré : -[{anc} {sel}]"));
     Action::Ret(0)
 }
 

@@ -135,7 +135,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s10Foundation4DateV19_bridgeToObjectiveCSo6NSDateCyF" => object,
-        "_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
+        "_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ" => |uc| {
+            let o = x(uc, 0);
+            let s = if o == 0 { String::new() } else { crate::foundation::str_of(uc, o).unwrap_or_default() };
+            let (a, b) = crate::hle::make_swift_string(uc, &s);
+            Action::Ret2(a, b)
+        },
         "_$ss23CustomStringConvertibleP11descriptionSSvgTj" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
         n if n.starts_with("_$s7Network") && !n.ends_with("Ma") && !n.ends_with("Mn") && !n.ends_with("Mc") => {
             if n.ends_with("MTj") { modify } else if n.ends_with("vsTj") { |_| Action::Void } else { object }

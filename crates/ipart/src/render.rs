@@ -127,6 +127,54 @@ impl Canvas {
             }
         }
     }
+    pub fn poly(&mut self, pts: &[(f64, f64)], c: [u8; 4]) {
+        if pts.len() < 3 || c[3] == 0 { return; }
+        let s = self.scale as f64;
+        let p: Vec<(f64, f64)> = pts.iter().map(|q| (q.0 * s, q.1 * s)).collect();
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for q in &p { x0 = x0.min(q.0); y0 = y0.min(q.1); x1 = x1.max(q.0); y1 = y1.max(q.1); }
+        let a = c[3] as f32 / 255.0;
+        for py in (y0.floor().max(0.0) as i64)..(y1.ceil().min(self.h as f64) as i64) {
+            for px in (x0.floor().max(0.0) as i64)..(x1.ceil().min(self.w as f64) as i64) {
+                let mut hit = 0;
+                for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let (fx, fy) = (px as f64 + ox, py as f64 + oy);
+                    let mut inside = false;
+                    let mut j = p.len() - 1;
+                    for i in 0..p.len() {
+                        if (p[i].1 > fy) != (p[j].1 > fy) && fx < (p[j].0 - p[i].0) * (fy - p[i].1) / (p[j].1 - p[i].1) + p[i].0 { inside = !inside; }
+                        j = i;
+                    }
+                    if inside { hit += 1; }
+                }
+                if hit > 0 { self.blend(px, py, [c[0], c[1], c[2]], a * hit as f32 / 4.0); }
+            }
+        }
+    }
+    pub fn polyline(&mut self, pts: &[(f64, f64)], c: [u8; 4], lw: f64) {
+        let s = self.scale as f64;
+        let half = (lw * s / 2.0).max(0.5);
+        let a = c[3] as f32 / 255.0;
+        let n = pts.len();
+        if n < 2 { return; }
+        let segs = if n > 2 { n } else { 1 };
+        for i in 0..segs {
+            let (p0, p1) = (pts[i], pts[(i + 1) % n]);
+            let (ax, ay, bx, by) = (p0.0 * s, p0.1 * s, p1.0 * s, p1.1 * s);
+            let (minx, maxx, miny, maxy) = (ax.min(bx) - half - 1.0, ax.max(bx) + half + 1.0, ay.min(by) - half - 1.0, ay.max(by) + half + 1.0);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = (dx * dx + dy * dy).max(1e-9);
+            for py in (miny.floor() as i64)..(maxy.ceil() as i64) {
+                for px in (minx.floor() as i64)..(maxx.ceil() as i64) {
+                    let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                    let t = (((fx - ax) * dx + (fy - ay) * dy) / l2).clamp(0.0, 1.0);
+                    let d = ((fx - ax - t * dx).powi(2) + (fy - ay - t * dy).powi(2)).sqrt();
+                    let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 { self.blend(px, py, [c[0], c[1], c[2]], a * cov as f32); }
+                }
+            }
+        }
+    }
     pub fn circle(&mut self, cx: f64, cy: f64, r: f64, c: [u8; 3], fill: bool, stroke: f64) {
         self.rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, c, fill, stroke);
     }
@@ -377,6 +425,16 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     let lay = Layout { fonts: &fonts, nodes, values, hits: Default::default() };
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
     let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
+    if let Some(pad) = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "PadSurface" => Some(n.pad.clone()), _ => None }) {
+        for p in cv.px.chunks_mut(4) { p[0] = 0; p[1] = 0; p[2] = 0; }
+        for op in &pad {
+            match op {
+                crate::uikit::Op::Fill(pts, c) => cv.poly(pts, *c),
+                crate::uikit::Op::Stroke(pts, c, lw) => cv.polyline(pts, *c, *lw),
+                crate::uikit::Op::Text(t, x, y, sz, c) => cv.text(&fonts.regular, t, *x, *y + *sz as f64, *sz as f32, [c[0], c[1], c[2]]),
+            }
+        }
+    }
     let m = lay.measure(&tree, w as f64, &st);
     let y = ((h as f64 - m.1) / 2.0).max(40.0);
     lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);

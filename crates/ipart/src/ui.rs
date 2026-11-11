@@ -1,4 +1,4 @@
-use crate::hle::{alloc, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
+use crate::hle::{align_up, alloc, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
 use unicorn_engine::RegisterARM64 as R;
 
 #[derive(Clone, Default, Debug)]
@@ -9,6 +9,7 @@ pub struct Node {
     pub aux: Vec<u64>,
     pub font: u64,
     pub mods: Vec<String>,
+    pub pad: Vec<crate::uikit::Op>,
 }
 
 #[derive(Clone, Debug)]
@@ -200,9 +201,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let vm = uc.get_data_mut().gargs.get(&meta).and_then(|a| a.first().copied()).unwrap_or(0);
             let sz = if vm > 0x2_0000_0000 { size_of_meta(uc, vm) } else { 8 }.min(256) as usize;
             let mut b = vec![0u8; sz];
-            uc.mem_read(selfp, &mut b).ok();
+            let src = rd_u64(uc, selfp);
+            uc.mem_read(src, &mut b).ok();
             if std::env::var("IPART_EV").is_ok() { let tn = crate::hle::type_name(uc, vm); eprintln!("[state-get] meta={meta:#x} vm={vm:#x} {tn} sz={sz} self={selfp:#x} {b:02x?}"); }
             uc.mem_write(out, &b).ok();
+            Action::Void
+        },
+        n if n.contains("5StateV12wrappedValuexvs") => |uc| {
+            let (newp, meta, selfp) = (x(uc, 0), x(uc, 1), uc.reg_read(R::X20).unwrap());
+            let vm = uc.get_data_mut().gargs.get(&meta).and_then(|a| a.first().copied()).unwrap_or(0);
+            let sz = if vm > 0x2_0000_0000 { size_of_meta(uc, vm) } else { 8 }.min(256) as usize;
+            let mut b = vec![0u8; sz];
+            uc.mem_read(newp, &mut b).ok();
+            let dst = rd_u64(uc, selfp);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[state-set] meta={meta:#x} sz={sz} dst={dst:#x} {b:02x?}"); }
+            uc.mem_write(dst, &b).ok();
             Action::Void
         },
         n if n.contains("10AppStorageV12wrappedValuexvg") => |uc| {

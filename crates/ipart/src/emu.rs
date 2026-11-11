@@ -49,6 +49,9 @@ pub struct Host {
     pub pending: Vec<u64>,
     pub canary: u64,
     pub interp: String,
+    pub state_occ: HashMap<String, u32>,
+    pub state_boxes: HashMap<(String, u32, u64), u64>,
+    pub appeared: std::collections::HashSet<(u64, u64)>,
     pub geo_out: u64,
     pub last_blocks: Vec<u64>,
     pub nodes: HashMap<u64, crate::ui::Node>,
@@ -76,7 +79,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -235,6 +238,26 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
                 true
             }).ok();
         }
+    }
+    if let Ok(v) = std::env::var("IPART_WATCHR") {
+        let (a, l) = v.split_once(':').unwrap();
+        let lo = u64::from_str_radix(a.trim_start_matches("0x"), 16).unwrap();
+        let len: u64 = l.parse().unwrap();
+        uc.add_mem_hook(unicorn_engine::unicorn_const::HookType::MEM_WRITE, lo, lo + len, move |uc, _t, a, sz, val| {
+            eprintln!("[watchr] +{} taille={sz} val={val:#x} pc={:#x} lr={:#x}", a - lo, uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0));
+            true
+        }).ok();
+    }
+    if let Ok(v) = std::env::var("IPART_PCDUMP") {
+        let pc0 = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+        uc.add_code_hook(pc0, pc0, move |uc, _pc, _| {
+            for r in [R::X19, R::X20, R::X26, R::X28] {
+                let a = uc.reg_read(r).unwrap_or(0);
+                let mut b = [0u8; 0x80];
+                uc.mem_read(a, &mut b).ok();
+                eprintln!("[pcdump] {r:?}={a:#x} {:02x?}", &b[..]);
+            }
+        }).ok();
     }
     if std::env::var("IPART_X24W").is_ok() {
         let last = std::cell::Cell::new(0u64);

@@ -4,6 +4,7 @@ mod hle;
 mod objc;
 mod ipa;
 mod ui;
+mod uikit;
 mod net;
 mod swiftlib;
 mod render;
@@ -84,7 +85,7 @@ fn main() {
             if let Some(pi) = args.iter().position(|a| a == "--png") {
                 if let Some(out) = args.get(pi + 1) {
                     let values = std::collections::HashMap::new();
-                    match render::render(&sys.ui_items, &sys.nodes, &values, 390, 844, 2.0) {
+                    match render::render(&sys.ui_items, &sys.nodes, &values, dims(&sys).0, dims(&sys).1, 2.0) {
                         Some(cv) => { render::save_png(&cv, out).ok(); eprintln!("[ipart] rendu écrit : {out}"); }
                         None => eprintln!("[ipart] aucune police système trouvée"),
                     }
@@ -103,6 +104,10 @@ fn main() {
     }
 }
 
+fn dims(sys: &emu::Host) -> (usize, usize) {
+    if sys.objc.uik.pad_view != 0 { (844, 390) } else { (390, 844) }
+}
+
 struct Typed(std::sync::Arc<std::sync::Mutex<Vec<char>>>);
 
 impl minifb::InputCallback for Typed {
@@ -113,7 +118,7 @@ impl minifb::InputCallback for Typed {
 
 fn gui(m: &macho::MachO, args: &[String]) {
     use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
-    let (w, h) = (390usize, 844usize);
+    let (mut w, mut h) = (390usize, 844usize);
     let mut win = Window::new("ipart — Gamepad", w, h, WindowOptions::default()).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
     win.set_target_fps(60);
     let chars = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -131,6 +136,15 @@ fn gui(m: &macho::MachO, args: &[String]) {
         if dirty {
             let sys = emu::run(m, false, events.clone()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
             let values = std::collections::HashMap::new();
+            let (nw, nh) = dims(&sys);
+            if (nw, nh) != (w, h) {
+                w = nw;
+                h = nh;
+                win = Window::new("ipart — Gamepad", w, h, WindowOptions::default()).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
+                win.set_target_fps(60);
+                win.set_input_callback(Box::new(Typed(chars.clone())));
+                buf = vec![0u32; w * h];
+            }
             if let Some((cv, hs)) = render::render_hits(&sys.ui_items, &sys.nodes, &values, w, h, 1.0) {
                 for i in 0..w * h {
                     let p = &cv.px[i * 4..i * 4 + 3];
