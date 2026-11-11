@@ -12,14 +12,16 @@ pkgs.mkShell {
     gnumake
     gcc
     python3
+    llvmPackages.clang
+    llvmPackages.libclang
   ];
 
   buildInputs = with pkgs; [
-    xorg.libX11
-    xorg.libXcursor
-    xorg.libXrandr
-    xorg.libXi
-    xorg.libxcb
+    libx11
+    libxcursor
+    libxrandr
+    libxi
+    libxcb
     libxkbcommon
     wayland
     xvfb-run
@@ -27,13 +29,17 @@ pkgs.mkShell {
   ];
 
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (with pkgs; [
-    xorg.libX11
-    xorg.libXcursor
-    xorg.libXrandr
-    xorg.libXi
+    libx11
+    libxcursor
+    libxrandr
+    libxi
     libxkbcommon
     wayland
   ]);
+
+  LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+
+  BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major (pkgs.lib.getVersion pkgs.llvmPackages.clang)}/include -isystem ${pkgs.glibc.dev}/include";
 
   RUST_BACKTRACE = "1";
 }
