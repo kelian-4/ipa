@@ -130,6 +130,11 @@ fn is_data_symbol(raw: &str) -> bool {
 }
 
 pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host, Box<dyn std::error::Error>> {
+    let mut uc = start(m, trace, events)?;
+    Ok(std::mem::take(uc.get_data_mut()))
+}
+
+pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
     let base = m.text_base();
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
@@ -377,15 +382,33 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host
     crate::objc::load(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
     let res = uc.emu_start(entry, 0x7fff_dead_0000, 20_000_000, 0);
+    log_stop(&mut uc, res);
+    Ok(uc)
+}
+
+fn log_stop(uc: &mut Unicorn<'static, Host>, res: Result<(), unicorn_engine::unicorn_const::uc_error>) {
     let pc = uc.reg_read(R::PC).unwrap_or(0);
     let lr = uc.reg_read(R::LR).unwrap_or(0);
-    let mut h = std::mem::take(uc.get_data_mut());
+    let sp = uc.reg_read(R::SP).unwrap_or(0);
+    let _ = sp;
+    let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22, 23, 24, 25].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
+    let fp = uc.reg_read(R::X29).unwrap_or(0);
+    let spv = uc.reg_read(R::SP).unwrap_or(0);
+    let h = uc.get_data_mut();
     if let Err(e) = res {
         if h.exit.is_none() {
-            let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22, 23, 24, 25].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
-            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={:#x} sp={:#x} {}", uc.reg_read(R::X29).unwrap_or(0), uc.reg_read(R::SP).unwrap_or(0), regs.join(" ")));
+            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={fp:#x} sp={spv:#x} {}", regs.join(" ")));
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
     }
-    Ok(h)
+}
+
+pub fn deliver(uc: &mut Unicorn<'static, Host>, ev: crate::ui::Event) {
+    let resume = uc.get_data_mut().stub_by_name["__resume"];
+    uc.get_data_mut().events.push(ev);
+    uc.get_data_mut().exit = None;
+    uc.reg_write(R::SP, STACK_TOP - 0x2000).ok();
+    uc.reg_write(R::LR, STUB_BASE + 16).ok();
+    let res = uc.emu_start(resume, 0x7fff_dead_0000, 20_000_000, 0);
+    log_stop(uc, res);
 }
