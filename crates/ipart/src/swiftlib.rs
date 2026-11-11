@@ -146,28 +146,80 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.starts_with("_$ss18_DictionaryStorageC8allocate8capacity") => |uc| {
             let cap = x(uc, 0).max(1);
             let meta = uc.reg_read(R::X20).unwrap_or(0);
-            let (km, vm) = match uc.get_data_mut().gargs.get(&meta) { Some(a) if a.len() >= 2 => (a[0], a[1]), _ => (0, 0) };
-            let (ks, ka) = if km != 0 { (size_of_meta(uc, km), align_of_meta(uc, km)) } else { (16, 8) };
-            let (vs, va) = if vm != 0 { (size_of_meta(uc, vm), align_of_meta(uc, vm)) } else { (32, 8) };
-            let kstride = (ks + ka - 1) / ka * ka;
-            let vstride = (vs + va - 1) / va * va;
-            let min_entries = ((cap as f64 / 0.75).ceil() as u64).max(cap + 1);
-            let scale = 64 - (min_entries.max(2) - 1).leading_zeros() as u64;
-            let buckets = 1u64 << scale;
-            let words = (buckets + 63) / 64;
-            let keys_off = (0x40 + words * 8 + ka - 1) / ka * ka;
-            let vals_off = (keys_off + buckets * kstride + va - 1) / va * va;
-            let total = vals_off + buckets * vstride;
-            let o = alloc(uc, total + 16, 16);
-            wr_u64(uc, o, meta);
-            wr_u64(uc, o + 8, 2);
-            wr_u64(uc, o + 0x10, 0);
-            wr_u64(uc, o + 0x18, buckets * 3 / 4);
-            uc.mem_write(o + 0x20, &[scale as u8, 0]).ok();
-            wr_u64(uc, o + 0x28, SEED);
-            wr_u64(uc, o + 0x30, o + keys_off);
-            wr_u64(uc, o + 0x38, o + vals_off);
+            Action::Ret(dict_alloc(uc, meta, cap))
+        },
+        n if n.starts_with("_$ss18_DictionaryStorageC6resize8original8capacity") => |uc| {
+            let (orig, cap) = (x(uc, 0), x(uc, 1).max(1));
+            let meta = uc.reg_read(R::X20).unwrap_or(0);
+            let o = dict_alloc(uc, meta, cap);
+            let count = if orig > 0x1_0000 { rd_u64(uc, orig + 0x10) } else { 0 };
+            if count > 0 {
+                let (os, ns) = (dict_scale(uc, orig), dict_scale(uc, o));
+                if os == ns {
+                    let buckets = 1u64 << ns;
+                    let words = (buckets + 63) / 64;
+                    let (ok, nk) = (rd_u64(uc, orig + 0x30), rd_u64(uc, o + 0x30));
+                    let (ov, nv) = (rd_u64(uc, orig + 0x38), rd_u64(uc, o + 0x38));
+                    let ksz = (nv - nk) / buckets;
+                    let mut kb = vec![0u8; (buckets * ksz) as usize];
+                    uc.mem_read(ok, &mut kb).ok();
+                    uc.mem_write(nk, &kb).ok();
+                    let (_, vs) = dict_strides(uc, meta);
+                    let mut vb = vec![0u8; (buckets * vs) as usize];
+                    uc.mem_read(ov, &mut vb).ok();
+                    uc.mem_write(nv, &vb).ok();
+                    for w in 0..words { let v = rd_u64(uc, orig + 0x40 + w * 8); wr_u64(uc, o + 0x40 + w * 8, v); }
+                    wr_u64(uc, o + 0x10, count);
+                } else {
+                    eprintln!("[ipart] dictionnaire: redimensionnement avec rehash non géré (échelle {os} -> {ns})");
+                }
+            }
             Action::Ret(o)
+        },
+        n if n.starts_with("_$sSh15minimumCapacityShyxGSi_tcfC") => |uc| {
+            let (cap, em) = (x(uc, 0), x(uc, 1));
+            Action::Ret(set_alloc(uc, 0, em, cap, &[]))
+        },
+        n if n.starts_with("_$ss11_SetStorageC8allocate8capacity") => |uc| {
+            let cap = x(uc, 0).max(1);
+            let meta = uc.reg_read(R::X20).unwrap_or(0);
+            let em = uc.get_data_mut().gargs.get(&meta).and_then(|a| a.first().copied()).unwrap_or(0);
+            Action::Ret(set_alloc(uc, meta, em, cap, &[]))
+        },
+        n if n.starts_with("_$ss11_SetStorageC6resize8original8capacity") => |uc| {
+            let (orig, cap) = (x(uc, 0), x(uc, 1).max(1));
+            let meta = uc.reg_read(R::X20).unwrap_or(0);
+            let em = uc.get_data_mut().gargs.get(&meta).and_then(|a| a.first().copied()).unwrap_or(0);
+            let o = set_alloc(uc, meta, em, cap, &[]);
+            let count = if orig > 0x1_0000 { rd_u64(uc, orig + 0x10) } else { 0 };
+            if count > 0 {
+                let (os, ns) = (dict_scale(uc, orig), dict_scale(uc, o));
+                if os == ns {
+                    let buckets = 1u64 << ns;
+                    let words = (buckets + 63) / 64;
+                    let (oe, ne) = (rd_u64(uc, orig + 0x30), rd_u64(uc, o + 0x30));
+                    let es = set_stride(uc, em);
+                    let mut b = vec![0u8; (buckets * es) as usize];
+                    uc.mem_read(oe, &mut b).ok();
+                    uc.mem_write(ne, &b).ok();
+                    for w in 0..words { let v = rd_u64(uc, orig + 0x38 + w * 8); wr_u64(uc, o + 0x38 + w * 8, v); }
+                    wr_u64(uc, o + 0x10, count);
+                } else {
+                    eprintln!("[ipart] set: redimensionnement avec rehash non géré (échelle {os} -> {ns})");
+                }
+            }
+            Action::Ret(o)
+        },
+        "_hypot" => |uc| {
+            let (a, b) = (f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)), f64::from_bits(uc.reg_read(R::D1).unwrap_or(0)));
+            uc.reg_write(R::D0, a.hypot(b).to_bits()).ok();
+            Action::Void
+        },
+        "_$ss6HasherV5_hash4seed_S2i_s6UInt64VtFZ" => |uc| Action::Ret(mix(mix(x(uc, 0), x(uc, 1)), 0xf1a1)),
+        n if n.starts_with("_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveC") => |uc| {
+            let src = x(uc, 0);
+            let items = match uc.get_data_mut().objc.hobjs.get(&src) { Some(HObj::Arr(v)) => v.clone(), _ => vec![] };
+            Action::Ret(set_alloc(uc, 0, 0, items.len() as u64, &items))
         },
         "_$s10Foundation13__DataStorageC5bytes6lengthACSVSg_Sitcfc" => |uc| {
             let (p, n) = (x(uc, 0), x(uc, 1));
@@ -285,3 +337,80 @@ pub fn parse_json(uc: &mut Uc, bytes: &[u8]) -> u64 {
 
 #[allow(dead_code)]
 fn unused(uc: &mut Uc) { let _ = rd_u32(uc, 0); }
+
+fn dict_strides(uc: &mut Uc, meta: u64) -> (u64, u64) {
+    let (km, vm) = match uc.get_data_mut().gargs.get(&meta) { Some(a) if a.len() >= 2 => (a[0], a[1]), _ => (0, 0) };
+    let (ks, ka) = if km != 0 { (size_of_meta(uc, km), align_of_meta(uc, km)) } else { (16, 8) };
+    let (vs, va) = if vm != 0 { (size_of_meta(uc, vm), align_of_meta(uc, vm)) } else { (32, 8) };
+    ((ks + ka - 1) / ka * ka, (vs + va - 1) / va * va)
+}
+
+fn dict_alloc(uc: &mut Uc, meta: u64, cap: u64) -> u64 {
+    let (km, vm) = match uc.get_data_mut().gargs.get(&meta) { Some(a) if a.len() >= 2 => (a[0], a[1]), _ => (0, 0) };
+    let ka = if km != 0 { align_of_meta(uc, km) } else { 8 };
+    let va = if vm != 0 { align_of_meta(uc, vm) } else { 8 };
+    let (kstride, vstride) = dict_strides(uc, meta);
+    let min_entries = ((cap as f64 / 0.75).ceil() as u64).max(cap + 1);
+    let scale = (64 - (min_entries.max(2) - 1).leading_zeros() as u64).max(8);
+    let buckets = 1u64 << scale;
+    let words = (buckets + 63) / 64;
+    let keys_off = (0x40 + words * 8 + ka - 1) / ka * ka;
+    let vals_off = (keys_off + buckets * kstride + va - 1) / va * va;
+    let total = vals_off + buckets * vstride;
+    let o = alloc(uc, total + 16, 16);
+    wr_u64(uc, o, meta);
+    wr_u64(uc, o + 8, 2);
+    wr_u64(uc, o + 0x10, 0);
+    wr_u64(uc, o + 0x18, buckets * 3 / 4);
+    uc.mem_write(o + 0x20, &[scale as u8, 0]).ok();
+    wr_u64(uc, o + 0x28, SEED);
+    wr_u64(uc, o + 0x30, o + keys_off);
+    wr_u64(uc, o + 0x38, o + vals_off);
+    o
+}
+
+fn dict_scale(uc: &mut Uc, p: u64) -> u64 {
+    let mut b = [0u8; 1];
+    uc.mem_read(p + 0x20, &mut b).ok();
+    b[0] as u64
+}
+
+fn set_stride(uc: &mut Uc, em: u64) -> u64 {
+    if em == 0 { return 8; }
+    let (s, a) = (size_of_meta(uc, em), align_of_meta(uc, em));
+    (s + a - 1) / a * a
+}
+
+fn set_alloc(uc: &mut Uc, meta: u64, em: u64, cap: u64, items: &[u64]) -> u64 {
+    let es = set_stride(uc, em);
+    let ea = if em == 0 { 8 } else { align_of_meta(uc, em) };
+    let n = items.len() as u64;
+    let cap = cap.max(n);
+    let min_entries = ((cap as f64 / 0.75).ceil() as u64).max(cap + 1);
+    let scale = (64 - (min_entries.max(2) - 1).leading_zeros() as u64).max(8);
+    let buckets = 1u64 << scale;
+    let words = (buckets + 63) / 64;
+    let elems_off = (0x38 + words * 8 + ea - 1) / ea * ea;
+    let o = alloc(uc, elems_off + buckets * es + 16, 16);
+    wr_u64(uc, o, meta);
+    wr_u64(uc, o + 8, 2);
+    wr_u64(uc, o + 0x10, n);
+    wr_u64(uc, o + 0x18, buckets * 3 / 4);
+    uc.mem_write(o + 0x20, &[scale as u8, 0]).ok();
+    wr_u64(uc, o + 0x28, SEED);
+    wr_u64(uc, o + 0x30, o + elems_off);
+    for (i, it) in items.iter().enumerate() {
+        wr_u64(uc, o + elems_off + i as u64 * es, *it);
+        let w = o + 0x38 + (i as u64 / 64) * 8;
+        let cur = rd_u64(uc, w);
+        wr_u64(uc, w, cur | (1u64 << (i % 64)));
+    }
+    o
+}
+
+pub fn fmt_double(v: f64) -> String {
+    if v.is_nan() { return "nan".into(); }
+    if v.is_infinite() { return if v > 0.0 { "inf".into() } else { "-inf".into() }; }
+    if v == v.trunc() && v.abs() < 1e16 { return format!("{v:.1}"); }
+    format!("{v}")
+}

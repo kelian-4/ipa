@@ -1,4 +1,5 @@
 use crate::hle::{alloc, rd_u32, rd_u64, wr_u64, x, Action, Handler, Uc};
+use unicorn_engine::RegisterARM64 as R;
 use crate::ui::swift_string;
 
 fn ret_stub(uc: &mut Uc) -> u64 {
@@ -107,7 +108,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$sSo13os_log_type_ta0A0E5faultABvgZ" => |_| Action::Ret(17),
         "_$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ" => |_| Action::Ret(0),
-        "_$s8Dispatch0A4TimeV3nowACyFZ" => |_| Action::Ret(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)),
+        "_$s8Dispatch0A4TimeV3nowACyFZ" => |uc| Action::Ret(uc.get_data_mut().now_ns),
         "_$s8Dispatch0A4TimeV17uptimeNanosecondss6UInt64Vvg" => |uc| { let v = x(uc, 0); Action::Ret(v) },
         "_$sSQ2eeoiySbx_xtFZTj" => |uc| {
             let (a, b, m) = (x(uc, 0), x(uc, 1), x(uc, 2));
@@ -141,7 +142,35 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let (a, b) = crate::hle::make_swift_string(uc, &s);
             Action::Ret2(a, b)
         },
-        "_$ss23CustomStringConvertibleP11descriptionSSvgTj" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
+        "_$ss23CustomStringConvertibleP11descriptionSSvgTj" => |uc| {
+            let (m, p) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X20).unwrap_or(0));
+            let name = uc.get_data_mut().data_names.get(&m).cloned().unwrap_or_default();
+            let mut raw = [0u8; 8];
+            uc.mem_read(p, &mut raw).ok();
+            let u = u64::from_le_bytes(raw);
+            let text = match name.as_str() {
+                "_$sSiN" | "_$ss5Int64VN" => (u as i64).to_string(),
+                "_$ss5Int32VN" => (u as u32 as i32).to_string(),
+                "_$ss5Int16VN" => (u as u16 as i16).to_string(),
+                "_$ss4Int8VN" => (u as u8 as i8).to_string(),
+                "_$ss4UIntVN" | "_$ss6UInt64VN" => u.to_string(),
+                "_$ss6UInt32VN" => (u as u32).to_string(),
+                "_$ss6UInt16VN" => (u as u16).to_string(),
+                "_$ss5UInt8VN" => (u as u8).to_string(),
+                "_$sSbN" => (if u & 1 != 0 { "true" } else { "false" }).to_string(),
+                "_$sSdN" => crate::swiftlib::fmt_double(f64::from_bits(u)),
+                "_$sSfN" => crate::swiftlib::fmt_double(f32::from_bits(u as u32) as f64),
+                "_$sSSN" => {
+                    let mut r = [0u8; 16];
+                    uc.mem_read(p, &mut r).ok();
+                    let (a, b) = (u64::from_le_bytes(r[..8].try_into().unwrap()), u64::from_le_bytes(r[8..].try_into().unwrap()));
+                    swift_string(uc, a, b)
+                }
+                _ => String::new(),
+            };
+            let (w0, w1) = crate::hle::make_swift_string(uc, &text);
+            Action::Ret2(w0, w1)
+        },
         n if n.starts_with("_$s7Network") && !n.ends_with("Ma") && !n.ends_with("Mn") && !n.ends_with("Mc") => {
             if n.ends_with("MTj") { modify } else if n.ends_with("vsTj") { |_| Action::Void } else { object }
         }

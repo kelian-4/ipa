@@ -28,6 +28,8 @@ pub struct UiKit {
     pub rep_ptr: u64,
     pub upd: u64,
     pub ctx: u64,
+    pub touch: HashMap<u64, (u8, f64, f64)>,
+    pub cur_touch: u64,
 }
 
 fn dreg(uc: &Uc, r: R) -> f64 { f64::from_bits(uc.reg_read(r).unwrap_or(0)) }
@@ -44,6 +46,20 @@ pub fn msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: &
     let key = format!("{}[{anc} {sel}] ({cn})", if class_side { "+" } else { "-" });
     if !uc.get_data_mut().objc.uik.seen.contains(&key) { uc.get_data_mut().objc.uik.seen.push(key.clone()); if std::env::var("IPART_UIK").is_ok() { eprintln!("[uikit] {key}"); } }
     if let Some(a) = draw_msg(uc, recv, cn, anc, class_side, sel) { return Some(a); }
+    if cn == "UITouch" && !class_side {
+        let (ph, x, y) = uc.get_data_mut().objc.uik.touch.get(&recv).copied().unwrap_or((0, 0.0, 0.0));
+        return Some(match sel {
+            "locationInView:" | "previousLocationInView:" => {
+                uc.reg_write(R::D0, x.to_bits()).ok();
+                uc.reg_write(R::D1, y.to_bits()).ok();
+                Action::Void
+            }
+            "phase" => Action::Ret(ph as u64),
+            "tapCount" => Action::Ret(1),
+            "view" => Action::Ret(uc.get_data_mut().objc.uik.pad_view),
+            _ => Action::Ret(0),
+        });
+    }
     let is_view = matches!(anc, "UIView" | "UIResponder" | "UIControl" | "UIScrollView");
     if is_view && !class_side {
         return Some(match sel {
@@ -306,6 +322,25 @@ fn draw_msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: 
         return Some(Action::Void);
     }
     None
+}
+
+pub fn touch(uc: &mut Uc, phase: u8, x: f64, y: f64) -> Action {
+    let view = uc.get_data_mut().objc.uik.pad_view;
+    if view == 0 { return crate::hle::resume_walk_root(uc); }
+    let mut t = uc.get_data_mut().objc.uik.cur_touch;
+    if phase == 0 || t == 0 { t = crate::foundation::new_obj(uc, "UITouch", crate::foundation::HObj::Num(0.0)); }
+    uc.get_data_mut().objc.uik.cur_touch = if phase == 2 { 0 } else { t };
+    uc.get_data_mut().objc.uik.touch.insert(t, (phase, x, y));
+    let set = crate::foundation::new_obj(uc, "NSSet", crate::foundation::HObj::Arr(vec![t]));
+    let name = match phase { 0 => "touchesBegan:withEvent:", 1 => "touchesMoved:withEvent:", _ => "touchesEnded:withEvent:" };
+    let class = rd_u64(uc, view) & 0x0000_7fff_ffff_fff8;
+    match crate::objc::find_method_pub(uc, class, name) {
+        Some(imp) => {
+            let sel = crate::objc::sel_ptr_pub(uc, name);
+            Action::Call { target: imp, args: [view, sel, set, 0, 0, 0], x8: 0, x20: 0, then: Some(crate::hle::resume_walk_root) }
+        }
+        None => crate::hle::resume_walk_root(uc),
+    }
 }
 
 pub fn drawn(uc: &mut Uc) -> Action {

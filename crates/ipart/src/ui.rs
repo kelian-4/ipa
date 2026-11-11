@@ -28,6 +28,8 @@ pub enum UiItem {
 pub enum Event {
     Tap(usize),
     Type(usize, String),
+    Touch(u8, f64, f64),
+    Tick(u64),
 }
 
 pub const BINDING_MAGIC: u64 = 0xB1D1_B1D1_B1D1_B1D1;

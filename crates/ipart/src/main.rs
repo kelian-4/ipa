@@ -72,6 +72,7 @@ fn main() {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
             let events: Vec<ui::Event> = args.iter().position(|a| a == "--events").and_then(|i| args.get(i + 1)).map(|v| v.split(';').filter(|e| !e.is_empty()).filter_map(|e| {
                 if let Some(r) = e.strip_prefix('t') { r.parse().ok().map(ui::Event::Tap) }
+                else if let Some(r) = e.strip_prefix(|c| matches!(c, 'b' | 'm' | 'e')) { let ph = match &e[..1] { "b" => 0u8, "m" => 1, _ => 2 }; let (a, b) = r.split_once(',')?; Some(ui::Event::Touch(ph, a.parse().ok()?, b.parse().ok()?)) }
                 else if let Some(r) = e.strip_prefix('i') { let (k, t) = r.split_once('=')?; Some(ui::Event::Type(k.parse().ok()?, t.to_string())) }
                 else { None }
             }).collect()).unwrap_or_default();
@@ -86,6 +87,7 @@ fn main() {
             std::io::stdout().write_all(&sys.stdout).ok();
             std::io::stderr().write_all(&sys.stderr).ok();
             for l in &sys.log { eprintln!("[ipart] {l}"); }
+            if std::env::var("IPART_NET").is_ok() { for m in &sys.net_out { eprintln!("[reseau] {m}"); } }
             if !sys.view_log.is_empty() { eprintln!("[arbre de vues]"); for l in &sys.view_log { eprintln!("{l}"); } }
             if std::env::var("IPART_ITEMS").is_ok() { for (d, it) in &sys.ui_items { eprintln!("{}{:?}", " ".repeat(*d), it); } }
             if let Some(pi) = args.iter().position(|a| a == "--png") {

@@ -140,6 +140,35 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(if v == 0 { 1 } else { 0 })
         },
         "__resume" => |uc| finish_walk(uc),
+        "_swift_unknownObjectWeakLoadStrong" => |uc| { let r = x(uc, 0); Action::Ret(rd_u64(uc, r)) },
+        "_$s8Dispatch1poiyAA0A4TimeVAD_SdtF" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(x(uc, 0).wrapping_add((d * 1e9) as u64))
+        },
+        "_$s8Dispatch0A8WorkItemC5flags5blockAcA0abC5FlagsV_yyXBtcfc" => |uc| {
+            let blk = x(uc, 1);
+            let o = alloc(uc, 32, 16);
+            wr_u64(uc, o + 8, 2);
+            wr_u64(uc, o + 16, blk);
+            Action::Ret(o)
+        },
+        n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE10asyncAfter8deadline7execute") => |uc| {
+            let (deadline, item) = (x(uc, 0), x(uc, 1));
+            let blk = rd_u64(uc, item + 16);
+            uc.get_data_mut().timers.push((deadline, blk));
+            Action::Void
+        },
+        "_CGRectContainsPoint" => |uc| {
+            let g = |uc: &Uc, r| f64::from_bits(uc.reg_read(r).unwrap_or(0));
+            let (x0, y0, w, h, px, py) = (g(uc, R::D0), g(uc, R::D1), g(uc, R::D2), g(uc, R::D3), g(uc, R::D4), g(uc, R::D5));
+            Action::Ret((px >= x0 && px < x0 + w && py >= y0 && py < y0 + h) as u64)
+        },
+        "_CGRectInset" => |uc| {
+            let g = |uc: &Uc, r| f64::from_bits(uc.reg_read(r).unwrap_or(0));
+            let (x0, y0, w, h, dx, dy) = (g(uc, R::D0), g(uc, R::D1), g(uc, R::D2), g(uc, R::D3), g(uc, R::D4), g(uc, R::D5));
+            for (i, v) in [x0 + dx, y0 + dy, w - 2.0 * dx, h - 2.0 * dy].iter().enumerate() { uc.reg_write(R::D0 as i32 + i as i32, v.to_bits()).ok(); }
+            Action::Void
+        },
         "__vw_storesp" => |uc| {
             let (p, tag, meta) = (x(uc, 0), x(uc, 1), x(uc, 3));
             if meta > 0x2_0000_0000 && !has_xi(uc, meta) {
@@ -1289,6 +1318,22 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
     }
 }
 
+pub fn resume_walk_root(uc: &mut Uc) -> Action { restart_root(uc) }
+
+fn fire_timers(uc: &mut Uc) -> Action {
+    let h = uc.get_data_mut();
+    let now = h.now_ns;
+    let due = h.timers.iter().position(|t| t.0 <= now);
+    match due {
+        Some(i) => {
+            let (_, blk) = h.timers.remove(i);
+            let f = rd_u64(uc, blk + 16);
+            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(fire_timers) }
+        }
+        None => restart_root(uc),
+    }
+}
+
 fn restart_root(uc: &mut Uc) -> Action {
     let a = uc.get_data_mut().app.clone();
     let h = uc.get_data_mut();
@@ -1347,6 +1392,11 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
                 }
             }
             restart_root(uc)
+        }
+        crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
+        crate::ui::Event::Tick(ms) => {
+            uc.get_data_mut().now_ns += ms * 1_000_000;
+            fire_timers(uc)
         }
         crate::ui::Event::Type(k, text) => {
             let fs = leaf_nodes(uc, "TextField");
