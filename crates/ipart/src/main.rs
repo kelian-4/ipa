@@ -73,6 +73,7 @@ fn main() {
             let events: Vec<ui::Event> = args.iter().position(|a| a == "--events").and_then(|i| args.get(i + 1)).map(|v| v.split(';').filter(|e| !e.is_empty()).filter_map(|e| {
                 if let Some(r) = e.strip_prefix('t') { r.parse().ok().map(ui::Event::Tap) }
                 else if let Some(r) = e.strip_prefix(|c| matches!(c, 'b' | 'm' | 'e')) { let ph = match &e[..1] { "b" => 0u8, "m" => 1, _ => 2 }; let (a, b) = r.split_once(',')?; Some(ui::Event::Touch(ph, a.parse().ok()?, b.parse().ok()?)) }
+                else if let Some(r) = e.strip_prefix('k') { r.parse().ok().map(ui::Event::Tick) }
                 else if let Some(r) = e.strip_prefix('i') { let (k, t) = r.split_once('=')?; Some(ui::Event::Type(k.parse().ok()?, t.to_string())) }
                 else { None }
             }).collect()).unwrap_or_default();

@@ -1,4 +1,4 @@
-use crate::hle::{align_up, alloc, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
+use crate::hle::{alloc, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
 use unicorn_engine::RegisterARM64 as R;
 
 #[derive(Clone, Default, Debug)]
@@ -21,7 +21,7 @@ pub enum UiItem {
     Mod(String),
     Leaf(Node),
     EnvFont(Node),
-    EnvColor(Node),
+    EnvColor,
 }
 
 #[derive(Clone, Debug)]

@@ -124,12 +124,7 @@ fn find_method(uc: &mut Uc, mut class: u64, sel: &str, class_side: bool) -> Opti
 }
 
 fn instance_size(uc: &mut Uc, class: u64) -> u64 {
-    let mut c = class;
-    for _ in 0..64 {
-        match uc.get_data_mut().objc.classes.get(&c) { Some(i) => return i.inst_size.max(8), None => break }
-        c = 0;
-    }
-    16
+    uc.get_data_mut().objc.classes.get(&class).map(|i| i.inst_size.max(8)).unwrap_or(16)
 }
 
 fn alloc_instance(uc: &mut Uc, class: u64) -> u64 {

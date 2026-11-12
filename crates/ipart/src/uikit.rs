@@ -23,7 +23,6 @@ pub struct UiKit {
     pub seen: Vec<String>,
     pub fonts: HashMap<u64, f64>,
     pub lw: HashMap<u64, f64>,
-    pub cur: HashMap<u64, (f64, f64)>,
     pub attr: HashMap<u64, (String, Vec<(u64, u64)>)>,
     pub rep_ptr: u64,
     pub upd: u64,
@@ -326,6 +325,7 @@ fn draw_msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: 
 
 pub fn touch(uc: &mut Uc, phase: u8, x: f64, y: f64) -> Action {
     let view = uc.get_data_mut().objc.uik.pad_view;
+    if uc.get_data_mut().trace { eprintln!("[touch-event] phase={phase} {x},{y}"); }
     if view == 0 { return crate::hle::resume_walk_root(uc); }
     let mut t = uc.get_data_mut().objc.uik.cur_touch;
     if phase == 0 || t == 0 { t = crate::foundation::new_obj(uc, "UITouch", crate::foundation::HObj::Num(0.0)); }

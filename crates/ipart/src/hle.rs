@@ -140,21 +140,32 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(if v == 0 { 1 } else { 0 })
         },
         "__resume" => |uc| finish_walk(uc),
+        n if n.contains("OS_dispatch_source") && n.contains("8Dispatch") => |uc| {
+            let g: Vec<u64> = [R::X0, R::X1, R::X2, R::X3, R::X20, R::D0, R::D1].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
+            let nm = uc.get_data_mut().cur_name.clone();
+            eprintln!("[src] {nm} {g:#x?}");
+            Action::Ret(alloc(uc, 64, 16))
+        },
         "_swift_unknownObjectWeakLoadStrong" => |uc| { let r = x(uc, 0); Action::Ret(rd_u64(uc, r)) },
         "_$s8Dispatch1poiyAA0A4TimeVAD_SdtF" => |uc| {
+            let (p, o) = (x(uc, 0), x(uc, 8));
             let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
-            Action::Ret(x(uc, 0).wrapping_add((d * 1e9) as u64))
+            let v = rd_u64(uc, p).wrapping_add((d * 1e9) as u64);
+            wr_u64(uc, o, v);
+            Action::Ret(v)
         },
         "_$s8Dispatch0A8WorkItemC5flags5blockAcA0abC5FlagsV_yyXBtcfc" => |uc| {
-            let blk = x(uc, 1);
+            let blk = heap_block(uc, x(uc, 1));
             let o = alloc(uc, 32, 16);
             wr_u64(uc, o + 8, 2);
             wr_u64(uc, o + 16, blk);
             Action::Ret(o)
         },
         n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE10asyncAfter8deadline7execute") => |uc| {
-            let (deadline, item) = (x(uc, 0), x(uc, 1));
+            let (dp, item) = (x(uc, 0), x(uc, 1));
+            let deadline = rd_u64(uc, dp);
             let blk = rd_u64(uc, item + 16);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[asyncAfter] deadline={deadline} item={item:#x} blk={blk:#x} fn={:#x} x2={:#x} x20={:#x}", rd_u64(uc, blk + 16), x(uc, 2), x(uc, 20)); }
             uc.get_data_mut().timers.push((deadline, blk));
             Action::Void
         },
@@ -259,7 +270,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_getObjCClassFromMetadata" => |uc| Action::Ret(x(uc, 0)),
         "_swift_unknownObjectWeakInit" => |uc| { let (r, v) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, v); Action::Ret(r) },
         "_swift_unknownObjectWeakAssign" => |uc| { let (r, v) = (x(uc, 0), x(uc, 1)); wr_u64(uc, r, v); Action::Ret(r) },
-        "__Block_copy" => |uc| Action::Ret(x(uc, 0)),
+        "__Block_copy" => |uc| { let b = x(uc, 0); Action::Ret(heap_block(uc, b)) },
         "__Block_release" => |_| Action::Void,
         "_$sSo17OS_dispatch_queueC8DispatchE4mainABvgZ" => |uc| { let q = crate::foundation::new_obj(uc, "OS_dispatch_queue", crate::foundation::HObj::FileManager); Action::Ret(q) },
         n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE5async") => |uc| {
@@ -307,7 +318,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7Combine9PublishedV18_enclosingInstance7wrapped7storagexqd___s24ReferenceWritableKeyPathCyqd__xGAHyqd__ACyxGGtcRld__CluigZ" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             if uc.get_data_mut().trace { eprintln!("[published] {:#x?}", (0..8).map(|i| x(uc, i)).collect::<Vec<_>>()); }
-            let meta = x(uc, 3);
             let kf = keypath_field(uc, x(uc, 2), x(uc, 0));
             if uc.get_data_mut().trace { let vm = kf.and_then(|k| published_value_meta(uc, k.1)); let tn = vm.map(|m| type_name(uc, m)); let sz = vm.map(|m| size_of_meta(uc, m)); eprintln!("[published] field {kf:x?} vm {vm:x?} nom={tn:?} taille={sz:?}"); }
             if let Some((off, tref)) = kf {
@@ -961,9 +971,9 @@ fn parse_args(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> Vec<
 }
 
 fn instantiate(uc: &mut Uc, d: u64, args: Vec<u64>, subs: &mut Vec<Sub>) -> u64 {
-    let nonGeneric = args.is_empty();
-    let m = if nonGeneric { meta_for(uc, d) } else { generic_meta(uc, d, args) };
-    if nonGeneric && matches!(subs.last(), Some(Sub::Nominal(x)) if *x == d) { subs.pop(); }
+    let non_generic = args.is_empty();
+    let m = if non_generic { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    if non_generic && matches!(subs.last(), Some(Sub::Nominal(x)) if *x == d) { subs.pop(); }
     subs.push(Sub::Meta(m));
     m
 }
@@ -1320,6 +1330,18 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
 
 pub fn resume_walk_root(uc: &mut Uc) -> Action { restart_root(uc) }
 
+fn heap_block(uc: &mut Uc, b: u64) -> u64 {
+    let sp = uc.reg_read(R::SP).unwrap_or(0);
+    if b == 0 || b < sp.saturating_sub(0x1000) || b > crate::emu::STACK_TOP { return b; }
+    let desc = rd_u64(uc, b + 24);
+    let size = if desc > 0x1_0000 { rd_u64(uc, desc + 8).clamp(32, 4096) } else { 32 };
+    let mut raw = vec![0u8; size as usize];
+    uc.mem_read(b, &mut raw).ok();
+    let n = alloc(uc, size, 16);
+    uc.mem_write(n, &raw).ok();
+    n
+}
+
 fn fire_timers(uc: &mut Uc) -> Action {
     let h = uc.get_data_mut();
     let now = h.now_ns;
@@ -1327,6 +1349,7 @@ fn fire_timers(uc: &mut Uc) -> Action {
     match due {
         Some(i) => {
             let (_, blk) = h.timers.remove(i);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[timer] tire blk={blk:#x}"); }
             let f = rd_u64(uc, blk + 16);
             Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(fire_timers) }
         }
@@ -1604,7 +1627,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                         let v = rd_u64(uc, ptr + mo + 8);
                         match uc.get_data_mut().nodes.get(&v).cloned() {
                             Some(n) if n.kind == "Font" => crate::ui::UiItem::EnvFont(n),
-                            Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor(n),
+                            Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor,
                             _ => crate::ui::UiItem::Mod(mn.clone()),
                         }
                     } else { crate::ui::UiItem::Mod(mn.clone()) };
@@ -1727,11 +1750,6 @@ fn geo_done(uc: &mut Uc) -> Action {
         eprintln!("[geo-done] x0={:#x} x1={:#x} out={out:#x} {d:02x?}", x(uc, 0), x(uc, 1));
     }
     eval_next(uc)
-}
-
-fn app_after_view_body(uc: &mut Uc) -> Action {
-    uc.get_data_mut().log.push("[app] le body de la vue racine a retourné".into());
-    Action::Void
 }
 
 pub fn accessor(uc: &mut Uc) -> Action {

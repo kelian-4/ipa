@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use unicorn_engine::{Arch, Mode, Prot, RegisterARM64 as R, Unicorn};
 
 const PAGE: u64 = 0x4000;
-const STACK_TOP: u64 = 0x1_6f00_0000;
+pub const STACK_TOP: u64 = 0x1_6f00_0000;
 const STACK_SIZE: u64 = 0x80_0000;
 const TLS_BASE: u64 = 0x1_7000_0000;
 pub const STUB_BASE: u64 = 0x2_0000_0000;
@@ -413,9 +413,4 @@ pub fn deliver(uc: &mut Unicorn<'static, Host>, ev: crate::ui::Event) {
     uc.reg_write(R::LR, STUB_BASE + 16).ok();
     let res = uc.emu_start(resume, 0x7fff_dead_0000, 20_000_000, 0);
     log_stop(uc, res);
-}
-
-pub fn next_timer(uc: &Unicorn<'static, Host>) -> Option<u64> {
-    let h = uc.get_data();
-    h.timers.iter().map(|t| t.0).min().map(|d| d.saturating_sub(h.now_ns) / 1_000_000)
 }

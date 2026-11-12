@@ -32,6 +32,31 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, slf + 8, w1);
             Action::Void
         },
+        "_$sSd5write2toyxz_ts16TextOutputStreamRzlF" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let slf = x(uc, 0);
+            let a = swift_string(uc, rd_u64(uc, slf), rd_u64(uc, slf + 8));
+            let (w0, w1) = crate::hle::make_swift_string(uc, &(a + &crate::swiftlib::fmt_double(d)));
+            wr_u64(uc, slf, w0);
+            wr_u64(uc, slf + 8, w1);
+            Action::Void
+        },
+        "_$sSS10FoundationE6format_S2Sh_s7CVarArg_pdtcfC" => |uc| {
+            let fmt = swift_string(uc, x(uc, 0), x(uc, 1));
+            let arr = x(uc, 2);
+            let count = if arr > 0x1_0000 { rd_u64(uc, arr + 16) } else { 0 };
+            let mut args: Vec<(String, u64)> = Vec::new();
+            for i in 0..count {
+                let e = arr + 32 + i * 40;
+                let w = rd_u64(uc, e);
+                let m = rd_u64(uc, e + 24);
+                let name = uc.get_data_mut().data_names.get(&m).cloned().unwrap_or_default();
+                args.push((name, w));
+            }
+            let out = c_format(&fmt, &args);
+            let (w0, w1) = crate::hle::make_swift_string(uc, &out);
+            Action::Ret2(w0, w1)
+        },
         "_swift_isUniquelyReferenced_nonNull_bridgeObject" => |_| Action::Ret(1),
         "_swift_arrayDestroy" => |_| Action::Void,
         "_$sScP8rawValues5UInt8Vvg" => |_| Action::Ret(0x19),
@@ -108,8 +133,8 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$sSo13os_log_type_ta0A0E5faultABvgZ" => |_| Action::Ret(17),
         "_$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ" => |_| Action::Ret(0),
-        "_$s8Dispatch0A4TimeV3nowACyFZ" => |uc| Action::Ret(uc.get_data_mut().now_ns),
-        "_$s8Dispatch0A4TimeV17uptimeNanosecondss6UInt64Vvg" => |uc| { let v = x(uc, 0); Action::Ret(v) },
+        "_$s8Dispatch0A4TimeV3nowACyFZ" => |uc| { let (o, n) = (x(uc, 8), uc.get_data_mut().now_ns); wr_u64(uc, o, n); Action::Ret(n) },
+        "_$s8Dispatch0A4TimeV17uptimeNanosecondss6UInt64Vvg" => |uc| { let p = x(uc, 20); Action::Ret(rd_u64(uc, p)) },
         "_$sSQ2eeoiySbx_xtFZTj" => |uc| {
             let (a, b, m) = (x(uc, 0), x(uc, 1), x(uc, 2));
             let sz = if m > 0x2_0000_0000 { crate::hle::size_of_meta(uc, m) } else { 8 }.min(256) as usize;
@@ -166,7 +191,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
                     let (a, b) = (u64::from_le_bytes(r[..8].try_into().unwrap()), u64::from_le_bytes(r[8..].try_into().unwrap()));
                     swift_string(uc, a, b)
                 }
-                _ => String::new(),
+                _ => { eprintln!("[desc] type inconnu {name} m={m:#x} val={u:#x}"); String::new() }
             };
             let (w0, w1) = crate::hle::make_swift_string(uc, &text);
             Action::Ret2(w0, w1)
@@ -176,4 +201,59 @@ pub fn lookup(name: &str) -> Option<Handler> {
         }
         _ => return None,
     })
+}
+
+fn c_format(fmt: &str, args: &[(String, u64)]) -> String {
+    let mut out = String::new();
+    let cs: Vec<char> = fmt.chars().collect();
+    let mut i = 0;
+    let mut ai = 0;
+    while i < cs.len() {
+        if cs[i] != '%' { out.push(cs[i]); i += 1; continue; }
+        i += 1;
+        if i >= cs.len() { break; }
+        if cs[i] == '%' { out.push('%'); i += 1; continue; }
+        let (mut left, mut zero, mut plus, mut space) = (false, false, false, false);
+        while i < cs.len() && matches!(cs[i], '-' | '0' | '+' | ' ' | '#') {
+            match cs[i] { '-' => left = true, '0' => zero = true, '+' => plus = true, ' ' => space = true, _ => {} }
+            i += 1;
+        }
+        let mut width = 0usize;
+        while i < cs.len() && cs[i].is_ascii_digit() { width = width * 10 + cs[i] as usize - 48; i += 1; }
+        let mut prec: Option<usize> = None;
+        if i < cs.len() && cs[i] == '.' {
+            i += 1;
+            let mut p = 0usize;
+            while i < cs.len() && cs[i].is_ascii_digit() { p = p * 10 + cs[i] as usize - 48; i += 1; }
+            prec = Some(p);
+        }
+        while i < cs.len() && matches!(cs[i], 'l' | 'h' | 'q' | 'z' | 'j' | 't' | 'L') { i += 1; }
+        if i >= cs.len() { break; }
+        let conv = cs[i];
+        i += 1;
+        let arg = args.get(ai).cloned().unwrap_or_default();
+        ai += 1;
+        let is_double = arg.0 == "_$sSdN" || arg.0 == "_$sSfN";
+        let body = match conv {
+            'd' | 'i' => (if is_double { f64::from_bits(arg.1) as i64 } else { arg.1 as i64 }).to_string(),
+            'u' => arg.1.to_string(),
+            'x' => format!("{:x}", arg.1),
+            'X' => format!("{:X}", arg.1),
+            'c' => char::from_u32(arg.1 as u32).map(|c| c.to_string()).unwrap_or_default(),
+            'f' | 'F' => format!("{:.*}", prec.unwrap_or(6), if is_double { f64::from_bits(arg.1) } else { arg.1 as i64 as f64 }),
+            'e' | 'E' => format!("{:.*e}", prec.unwrap_or(6), f64::from_bits(arg.1)),
+            'g' | 'G' => format!("{}", f64::from_bits(arg.1)),
+            _ => String::new(),
+        };
+        let signed = if (plus || space) && !body.starts_with('-') && matches!(conv, 'd' | 'i' | 'f' | 'F' | 'e' | 'g') {
+            format!("{}{}", if plus { '+' } else { ' ' }, body)
+        } else { body };
+        let pad = width.saturating_sub(signed.chars().count());
+        if left { out.push_str(&signed); out.push_str(&" ".repeat(pad)); }
+        else if zero {
+            let (sign, digits) = if signed.starts_with(['-', '+']) { signed.split_at(1) } else { ("", signed.as_str()) };
+            out.push_str(sign); out.push_str(&"0".repeat(pad)); out.push_str(digits);
+        } else { out.push_str(&" ".repeat(pad)); out.push_str(&signed); }
+    }
+    out
 }

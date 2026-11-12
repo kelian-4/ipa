@@ -57,7 +57,7 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
             UiItem::Frame(w) => N::Frame(*w, Box::new(one(ks))),
             UiItem::Mod(m) => N::Mod(m.clone(), Box::new(one(ks))),
             UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
-            UiItem::EnvColor(_) => N::Color(Box::new(one(ks))),
+            UiItem::EnvColor => N::Color(Box::new(one(ks))),
             UiItem::Leaf(n) => {
                 let mut leaf = n.clone();
                 let _ = &mut leaf;
@@ -371,10 +371,6 @@ impl<'a> Layout<'a> {
 
 fn n_key(l: &Node) -> u64 {
     l.aux.get(1).copied().unwrap_or(0) ^ l.aux.first().copied().unwrap_or(0).rotate_left(17)
-}
-
-pub fn field_key(aux: &[u64]) -> u64 {
-    aux.get(1).copied().unwrap_or(0) ^ aux.first().copied().unwrap_or(0).rotate_left(17)
 }
 
 trait MaxWith { fn max_with(self, it: impl Iterator<Item = (f64, f64)>) -> (f64, f64); }
