@@ -212,6 +212,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_hypot" => |uc| {
             let (a, b) = (f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)), f64::from_bits(uc.reg_read(R::D1).unwrap_or(0)));
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[hypot] {a} {b} -> {}", a.hypot(b)); }
             uc.reg_write(R::D0, a.hypot(b).to_bits()).ok();
             Action::Void
         },
@@ -358,6 +359,7 @@ fn dict_alloc(uc: &mut Uc, meta: u64, cap: u64) -> u64 {
     let vals_off = (keys_off + buckets * kstride + va - 1) / va * va;
     let total = vals_off + buckets * vstride;
     let o = alloc(uc, total + 16, 16);
+    if std::env::var("IPART_EV").is_ok() { eprintln!("[dict-alloc] meta={meta:#x} km={km:#x} vm={vm:#x} cap={cap} kstride={kstride} vstride={vstride} scale={scale} -> {o:#x}"); }
     wr_u64(uc, o, meta);
     wr_u64(uc, o + 8, 2);
     wr_u64(uc, o + 0x10, 0);

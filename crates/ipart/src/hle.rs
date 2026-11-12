@@ -166,7 +166,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let deadline = rd_u64(uc, dp);
             let blk = rd_u64(uc, item + 16);
             if std::env::var("IPART_EV").is_ok() { eprintln!("[asyncAfter] deadline={deadline} item={item:#x} blk={blk:#x} fn={:#x} x2={:#x} x20={:#x}", rd_u64(uc, blk + 16), x(uc, 2), x(uc, 20)); }
-            uc.get_data_mut().timers.push((deadline, blk));
+            uc.get_data_mut().timers.push((deadline, blk, 0));
             Action::Void
         },
         "_CGRectContainsPoint" => |uc| {
@@ -372,6 +372,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(src, &mut b).ok();
             let bx = alloc(uc, sz + 16, 16);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[state-init] out={out:#x} bx={bx:#x} sz={sz} meta={meta:#x}"); }
             uc.mem_write(bx, &b).ok();
             wr_u64(uc, out, bx);
             wr_u64(uc, out + 8, 0);
@@ -665,7 +666,10 @@ fn in_app(uc: &mut Uc, a: u64) -> bool {
 }
 
 fn info_of_import(name: &str) -> (u64, u64) {
-    if name.contains("StateObjectVMn") { (17, 8) }
+    if name.contains("7CGPointV") || name.contains("6CGSizeV") || name.contains("8CGVectorV") { (16, 8) }
+    else if name.contains("6CGRectV") { (32, 8) }
+    else if name.contains("7CGFloatV") { (8, 8) }
+    else if name.contains("StateObjectVMn") { (17, 8) }
     else if name.contains("ColorScheme") || name.contains("LayoutDirection") { (1, 1) }
     else if name.contains("StackLayoutVMn") { (17, 8) }
     else if name.contains("SwiftUI5ImageVMn") || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn") { (8, 8) }
@@ -820,6 +824,7 @@ pub fn meta_for(uc: &mut Uc, d: u64) -> u64 {
         return m;
     }
     let ((size, align), offs) = struct_layout(uc, d);
+    if std::env::var("IPART_MFM").is_ok() { let k = rd_u32(uc, d); eprintln!("[layout] desc={d:#x} flags={k:#x} size={size} align={align} app={}", in_app(uc, d)); }
     if uc.get_data_mut().trace { eprintln!("[meta] desc={d:#x} size={size} align={align} offs={offs:?}"); }
     let m = make_meta(uc, d, size, align, &offs);
     uc.get_data_mut().metas.insert(d, m);
@@ -1064,11 +1069,12 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
         m = optional_meta(uc, m);
         subs.push(Sub::Meta(m));
     }
-    if byte_at(uc, *pos) == b'_' && *pos < end {
+    let first_label = label_len(uc, *pos);
+    if byte_at(uc, *pos + first_label) == b'_' && *pos < end {
         let save = *pos;
         let saves = subs.len();
         let mut elems = vec![m];
-        *pos += 1;
+        *pos += first_label + 1;
         let mut ok = true;
         while *pos < end && byte_at(uc, *pos) != b't' {
             let c = byte_at(uc, *pos);
@@ -1077,6 +1083,8 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             elems.push(e);
             let extra: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
             elems.extend(extra);
+            *pos += label_len(uc, *pos);
+            if byte_at(uc, *pos) == b'_' { *pos += 1; }
         }
         if ok && byte_at(uc, *pos) == b't' {
             *pos += 1;
@@ -1086,6 +1094,13 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
         subs.truncate(saves);
     }
     m
+}
+
+fn label_len(uc: &Uc, pos: u64) -> u64 {
+    let mut p = pos;
+    let mut n = 0u64;
+    while byte_at(uc, p).is_ascii_digit() { n = n * 10 + (byte_at(uc, p) - b'0') as u64; p += 1; }
+    if p == pos { 0 } else { p - pos + n }
 }
 
 pub fn tuple_meta(uc: &mut Uc, elems: &[u64]) -> u64 {
@@ -1345,13 +1360,19 @@ fn heap_block(uc: &mut Uc, b: u64) -> u64 {
 fn fire_timers(uc: &mut Uc) -> Action {
     let h = uc.get_data_mut();
     let now = h.now_ns;
-    let due = h.timers.iter().position(|t| t.0 <= now);
+    let due = h.timers.iter().enumerate().filter(|(_, t)| t.0 <= now).min_by_key(|(_, t)| t.0).map(|(i, _)| i);
     match due {
         Some(i) => {
-            let (_, blk) = h.timers.remove(i);
-            if std::env::var("IPART_EV").is_ok() { eprintln!("[timer] tire blk={blk:#x}"); }
-            let f = rd_u64(uc, blk + 16);
-            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(fire_timers) }
+            let (_, a, b) = h.timers.remove(i);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[timer] tire {a:#x} {b:#x}"); }
+            if b == 0 {
+                let f = rd_u64(uc, a + 16);
+                Action::Call { target: f, args: [a, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(fire_timers) }
+            } else {
+                uc.reg_write(R::X22, a).ok();
+                uc.reg_write(R::X21, 0).ok();
+                Action::Call { target: b, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(fire_timers) }
+            }
         }
         None => restart_root(uc),
     }

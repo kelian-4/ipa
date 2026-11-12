@@ -54,6 +54,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
                 args.push((name, w));
             }
             let out = c_format(&fmt, &args);
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[format] {fmt:?} {args:x?} arr={arr:#x} count={count} -> {out}"); }
             let (w0, w1) = crate::hle::make_swift_string(uc, &out);
             Action::Ret2(w0, w1)
         },
@@ -66,7 +67,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_task_switch" => |uc| {
             Action::Tail(x(uc, 0))
         },
-        "_$sScTss5NeverORszABRs_rlE5sleep11nanosecondsys6UInt64V_tYaKFZ" => |_| Action::Tail(crate::emu::STUB_BASE),
+        "_$sScTss5NeverORszABRs_rlE5sleep11nanosecondsys6UInt64V_tYaKFZ" => |uc| {
+            let (ns, ctx) = (x(uc, 0), x(uc, 22));
+            let resume = rd_u64(uc, ctx + 8);
+            let h = uc.get_data_mut();
+            let deadline = h.now_ns + ns;
+            h.timers.push((deadline, ctx, resume));
+            Action::Tail(crate::emu::STUB_BASE)
+        },
         "_swift_task_create" => |uc| {
             let (afp, cl) = (x(uc, 3), x(uc, 4));
             let task = alloc(uc, 128, 16);
@@ -156,7 +164,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s10Foundation4DateVACycfC" => |uc| {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - 978_307_200.0;
+            static START: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+            let base = *START.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0));
+            let virt = uc.get_data_mut().now_ns.saturating_sub(1_000_000_000_000) as f64 / 1e9;
+            let t = base + virt - 978_307_200.0;
             uc.reg_write(unicorn_engine::RegisterARM64::D0, t.to_bits()).ok();
             Action::Void
         },

@@ -34,7 +34,7 @@ pub struct Host {
     pub view_stack: Vec<(u64, u64, usize)>,
     pub view_log: Vec<String>,
     pub events: Vec<crate::ui::Event>,
-    pub timers: Vec<(u64, u64)>,
+    pub timers: Vec<(u64, u64, u64)>,
     pub now_ns: u64,
     pub event_pos: usize,
     pub last_task: u64,
@@ -264,6 +264,43 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Un
                 uc.mem_read(a, &mut b).ok();
                 eprintln!("[pcdump] {r:?}={a:#x} {:02x?}", &b[..]);
             }
+        }).ok();
+    }
+    if let Ok(v) = std::env::var("IPART_DICT") {
+        let pc0 = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+        uc.add_code_hook(pc0, pc0, move |uc, _pc, _| {
+            let st = uc.reg_read(if std::env::var("IPART_DICTREG").is_ok() { R::X8 } else { R::X9 }).unwrap_or(0);
+            fn rd(uc: &Unicorn<'_, Host>, a: u64) -> u64 { let mut b = [0u8; 8]; uc.mem_read(a, &mut b).ok(); u64::from_le_bytes(b) }
+            let (count, cap, scale, keys, vals, bm) = (rd(uc, st + 0x10), rd(uc, st + 0x18), rd(uc, st + 0x20) & 0xff, rd(uc, st + 0x30), rd(uc, st + 0x38), rd(uc, st + 0x40));
+            eprintln!("[dict] st={st:#x} count={count} cap={cap} scale={scale} keys={keys:#x} vals={vals:#x} bm0={bm:#x}");
+            for i in 0..(1u64 << scale) {
+                let w = rd(uc, st + 0x40 + (i / 64) * 8);
+                if w >> (i % 64) & 1 == 1 {
+                    let (k0, k1, v0, v1) = (rd(uc, keys + i * 16), rd(uc, keys + i * 16 + 8), f64::from_bits(rd(uc, vals + i * 16)), f64::from_bits(rd(uc, vals + i * 16 + 8)));
+                    eprintln!("[dict]  bucket {i}: key={k0:#x},{k1:#x} val=({v0}, {v1})");
+                }
+            }
+        }).ok();
+    }
+    if let Ok(v) = std::env::var("IPART_VWT") {
+        let pc0 = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+        uc.add_code_hook(pc0, pc0, move |uc, _pc, _| {
+            let m = uc.reg_read(R::X0).unwrap_or(0);
+            let mut b = [0u8; 8];
+            uc.mem_read(m - 8, &mut b).ok();
+            let vwt = u64::from_le_bytes(b);
+            let mut t = [0u8; 0x58];
+            uc.mem_read(vwt, &mut t).ok();
+            let size = u64::from_le_bytes(t[0x40..0x48].try_into().unwrap());
+            let stride = u64::from_le_bytes(t[0x48..0x50].try_into().unwrap());
+            eprintln!("[vwt] meta={m:#x} vwt={vwt:#x} size={size} stride={stride}");
+        }).ok();
+    }
+    if let Ok(v) = std::env::var("IPART_FDUMP") {
+        let pc0 = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap();
+        uc.add_code_hook(pc0, pc0, move |uc, _pc, _| {
+            let v: Vec<f64> = [R::D8, R::D9, R::D10, R::D11, R::D12, R::D13, R::D14, R::D15, R::D0, R::D1].iter().map(|r| f64::from_bits(uc.reg_read(*r).unwrap_or(0))).collect();
+            eprintln!("[fdump] d8..d15,d0,d1 = {v:?}");
         }).ok();
     }
     if std::env::var("IPART_X24W").is_ok() {

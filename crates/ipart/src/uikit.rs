@@ -157,6 +157,7 @@ pub fn uicolor_from_color(uc: &mut Uc) -> Action {
 
 pub fn cg_rect(uc: &mut Uc, which: u32) -> Action {
     let [x, y, w, h] = rect_regs(uc);
+    if std::env::var("IPART_EV").is_ok() { eprintln!("[cgrect] {which} ({x},{y},{w},{h})"); }
     let v = match which { 0 => x + w / 2.0, 1 => y + h / 2.0, 2 => w, 3 => h, 4 => x, 5 => y, 6 => x + w, _ => y + h };
     uc.reg_write(R::D0, v.to_bits()).ok();
     Action::Void
@@ -325,7 +326,7 @@ fn draw_msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: 
 
 pub fn touch(uc: &mut Uc, phase: u8, x: f64, y: f64) -> Action {
     let view = uc.get_data_mut().objc.uik.pad_view;
-    if uc.get_data_mut().trace { eprintln!("[touch-event] phase={phase} {x},{y}"); }
+    if uc.get_data_mut().trace || std::env::var("IPART_EV").is_ok() { eprintln!("[touch-event] phase={phase} {x},{y}"); }
     if view == 0 { return crate::hle::resume_walk_root(uc); }
     let mut t = uc.get_data_mut().objc.uik.cur_touch;
     if phase == 0 || t == 0 { t = crate::foundation::new_obj(uc, "UITouch", crate::foundation::HObj::Num(0.0)); }
