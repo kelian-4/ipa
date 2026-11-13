@@ -8,6 +8,7 @@ mod uikit;
 mod net;
 mod ws;
 mod conn;
+mod host;
 mod swiftlib;
 mod render;
 
@@ -123,14 +124,6 @@ fn dims(sys: &emu::Host) -> (usize, usize) {
     if sys.objc.uik.pad_view != 0 { (844, 390) } else { (390, 844) }
 }
 
-struct Typed(std::sync::Arc<std::sync::Mutex<Vec<char>>>);
-
-impl minifb::InputCallback for Typed {
-    fn add_char(&mut self, c: u32) {
-        if let Some(ch) = char::from_u32(c) { self.0.lock().unwrap().push(ch); }
-    }
-}
-
 fn keyboard_type(items: &[(usize, ui::UiItem)], field: usize) -> u64 {
     let Some(pos) = items.iter().enumerate().filter(|(_, (_, it))| matches!(it, ui::UiItem::Leaf(n) if n.kind == "TextField")).map(|(i, _)| i).nth(field) else { return 0 };
     let mut depth = items[pos].0;
@@ -155,37 +148,30 @@ fn key_allowed(kb: u64, c: char) -> bool {
 }
 
 fn gui(m: &macho::MachO, args: &[String]) {
-    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+    use host::{Driver, Input};
     let (mut w, mut h) = (390usize, 844usize);
-    let mut win = Window::new("ipart — Gamepad", w, h, WindowOptions::default()).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
-    win.set_target_fps(60);
-    let chars = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    win.set_input_callback(Box::new(Typed(chars.clone())));
+    let mut drv = host::X11Driver::new("ipart");
+    drv.resize(w, h).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
     let mut uc = emu::start(m, false, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
     let mut texts: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut focus: Option<usize> = None;
     let mut buf = vec![0u32; w * h];
     let mut hits: Vec<(bool, [f64; 4])> = Vec::new();
     let mut dirty = true;
-    let mut was_down = false;
     let mut dragging = false;
-    let mut last_pos = (0.0f64, 0.0f64);
     let mut last_tick = std::time::Instant::now();
     let shot = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).cloned();
     let mut frames = 0u32;
-    while win.is_open() && !win.is_key_down(Key::Escape) {
+    loop {
         if dirty {
             let values = std::collections::HashMap::new();
             let (nw, nh) = dims(uc.get_data());
             if (nw, nh) != (w, h) {
                 w = nw;
                 h = nh;
-                win = Window::new("ipart — Gamepad", w, h, WindowOptions::default()).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
-                win.set_target_fps(60);
-                win.set_input_callback(Box::new(Typed(chars.clone())));
+                drv.resize(w, h).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
                 buf = vec![0u32; w * h];
             }
-            let t0 = std::time::Instant::now();
             let sys = uc.get_data();
             if let Some((cv, hs)) = render::render_hits(&sys.ui_items, &sys.nodes, &values, w, h, 1.0) {
                 for i in 0..w * h {
@@ -205,54 +191,47 @@ fn gui(m: &macho::MachO, args: &[String]) {
             } else if frames == 0 {
                 eprintln!("[ipart] aucune police .ttf trouvée (définir IPART_FONT_DIRS)");
             }
-            if std::env::var("IPART_PERF").is_ok() { eprintln!("[perf] rendu {:?}", t0.elapsed()); }
             dirty = false;
         }
-        let down = win.get_mouse_down(MouseButton::Left);
-        let pos = win.get_mouse_pos(MouseMode::Clamp).map(|(a, b)| (a as f64, b as f64));
-        if let Some((mx, my)) = pos {
-            if down && !was_down {
-                let (mut bi, mut fi) = (0usize, 0usize);
-                focus = None;
-                dirty = true;
-                let mut handled = false;
-                for (is_btn, r) in &hits {
-                    let inside = mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3];
-                    if inside {
-                        if *is_btn { emu::deliver(&mut uc, ui::Event::Tap(bi)); dirty = true; handled = true; } else { focus = Some(fi); handled = true; }
+        let Some(inputs) = drv.poll() else { break };
+        for inp in inputs {
+            match inp {
+                Input::Down(mx, my) => {
+                    let (mut bi, mut fi) = (0usize, 0usize);
+                    focus = None;
+                    dirty = true;
+                    let mut handled = false;
+                    for (is_btn, r) in &hits {
+                        if mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3] {
+                            if *is_btn { emu::deliver(&mut uc, ui::Event::Tap(bi)); } else { focus = Some(fi); }
+                            handled = true;
+                        }
+                        if *is_btn { bi += 1 } else { fi += 1 }
                     }
-                    if *is_btn { bi += 1 } else { fi += 1 }
+                    if !handled {
+                        dragging = true;
+                        emu::deliver(&mut uc, ui::Event::Touch(0, mx, my));
+                    }
                 }
-                if !handled {
-                    dragging = true;
-                    emu::deliver(&mut uc, ui::Event::Touch(0, mx, my));
+                Input::Move(mx, my) => {
+                    if dragging { emu::deliver(&mut uc, ui::Event::Touch(1, mx, my)); dirty = true; }
+                }
+                Input::Up(mx, my) => {
+                    if dragging { emu::deliver(&mut uc, ui::Event::Touch(2, mx, my)); dragging = false; dirty = true; }
+                }
+                Input::Char(c) => {
+                    let Some(f) = focus else { continue };
+                    let kb = keyboard_type(&uc.get_data().ui_items, f);
+                    if c != '\u{8}' && !key_allowed(kb, c) { continue }
+                    let t = texts.entry(f).or_default();
+                    if c == '\u{8}' { t.pop(); } else if !c.is_control() { t.push(c); } else { continue }
+                    emu::deliver(&mut uc, ui::Event::Type(f, t.clone()));
                     dirty = true;
                 }
-            } else if down && dragging && (mx, my) != last_pos {
-                emu::deliver(&mut uc, ui::Event::Touch(1, mx, my));
-                dirty = true;
-            } else if !down && was_down && dragging {
-                emu::deliver(&mut uc, ui::Event::Touch(2, mx, my));
-                dragging = false;
-                dirty = true;
-            }
-            last_pos = (mx, my);
-        }
-        was_down = down;
-        let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
-        if std::env::var("IPART_INPUT").is_ok() && !typed.is_empty() { eprintln!("[saisie] focus={focus:?} {typed:?}"); }
-        if let Some(f) = focus {
-            let kb = keyboard_type(&uc.get_data().ui_items, f);
-            for c in typed {
-                if c != '\u{8}' && !key_allowed(kb, c) { continue }
-                let t = texts.entry(f).or_default();
-                if c == '\u{8}' { t.pop(); } else if !c.is_control() { t.push(c); } else { continue }
-                emu::deliver(&mut uc, ui::Event::Type(f, t.clone()));
-                dirty = true;
             }
         }
         if emu::pump_net(&mut uc) { dirty = true; }
-        if std::env::var("IPART_NET").is_ok() { for l in std::mem::take(&mut uc.get_data_mut().net_out) { eprintln!("[réseau →] {l}"); } }
+        uc.get_data_mut().net_out.clear();
         let el = last_tick.elapsed().as_millis() as u64;
         if el >= 16 {
             last_tick = std::time::Instant::now();
@@ -261,7 +240,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
                 dirty = true;
             }
         }
-        win.update_with_buffer(&buf, w, h).ok();
+        drv.present(&buf);
         frames += 1;
         if let Some(p) = &shot { if frames == 3 { let mut cvb = Vec::new(); for v in &buf { cvb.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, *v as u8]); } std::fs::write(p, cvb).ok(); exit(0) } }
     }
