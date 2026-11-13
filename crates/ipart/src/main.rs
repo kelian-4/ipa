@@ -130,6 +130,20 @@ impl minifb::InputCallback for Typed {
     }
 }
 
+fn key_char(k: minifb::Key, shift: bool) -> Option<char> {
+    use minifb::Key::*;
+    let c = match k {
+        Key0 | NumPad0 => '0', Key1 | NumPad1 => '1', Key2 | NumPad2 => '2', Key3 | NumPad3 => '3', Key4 | NumPad4 => '4',
+        Key5 | NumPad5 => '5', Key6 | NumPad6 => '6', Key7 | NumPad7 => '7', Key8 | NumPad8 => '8', Key9 | NumPad9 => '9',
+        Period | NumPadDot | Comma => '.', Minus | NumPadMinus => '-', Space => ' ', Backspace => '\u{8}',
+        Semicolon => ':', Slash | NumPadSlash => '/',
+        A => 'a', B => 'b', C => 'c', D => 'd', E => 'e', F => 'f', G => 'g', H => 'h', I => 'i', J => 'j', K => 'k', L => 'l', M => 'm',
+        N => 'n', O => 'o', P => 'p', Q => 'q', R => 'r', S => 's', T => 't', U => 'u', V => 'v', W => 'w', X => 'x', Y => 'y', Z => 'z',
+        _ => return None,
+    };
+    Some(if shift && c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c })
+}
+
 fn gui(m: &macho::MachO, args: &[String]) {
     use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let (mut w, mut h) = (390usize, 844usize);
@@ -203,7 +217,12 @@ fn gui(m: &macho::MachO, args: &[String]) {
             last_pos = (mx, my);
         }
         was_down = down;
-        let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
+        let mut typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
+        if typed.is_empty() {
+            let shift = win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift);
+            typed = win.get_keys_pressed(minifb::KeyRepeat::Yes).into_iter().filter_map(|k| key_char(k, shift)).collect();
+        }
+        if std::env::var("IPART_INPUT").is_ok() && !typed.is_empty() { eprintln!("[saisie] focus={focus:?} {typed:?}"); }
         if let Some(f) = focus {
             for c in typed {
                 let t = texts.entry(f).or_default();
