@@ -90,6 +90,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let actor = alloc(uc, 32, 16);
             Action::Call { target: (afp as i64 + rel) as u64, args: [actor, 0, 0, 0, 0, 0], x8: 0, x20: cl, then: Some(|uc| { let t = uc.get_data_mut().last_task; let o = uc.get_data_mut().saved22.pop().unwrap_or(0); uc.reg_write(unicorn_engine::RegisterARM64::X22, o).ok(); Action::Ret2(t, 0) }) }
         },
+        "_$s7Network12NWConnectionC2to5usingAcA10NWEndpointO_AA12NWParametersCtcfc" => |uc| {
+            let ep = x(uc, 0);
+            let mut raw = [0u8; 64];
+            uc.mem_read(ep, &mut raw).ok();
+            eprintln!("[nw-endpoint] {raw:02x?}");
+            Action::Ret(x(uc, 20))
+        },
         "_$s7Network12NWConnectionC18stateUpdateHandleryAC5StateOcSgvs" => |uc| {
             let (f, c, s) = (x(uc, 0), x(uc, 1), x(uc, 20));
             uc.get_data_mut().nw_state.insert(s, (f, c));

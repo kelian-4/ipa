@@ -132,20 +132,22 @@ fn gui(m: &macho::MachO, args: &[String]) {
     win.set_target_fps(60);
     let chars = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     win.set_input_callback(Box::new(Typed(chars.clone())));
-    let mut events: Vec<ui::Event> = Vec::new();
+    let mut uc = emu::start(m, false, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
     let mut texts: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut focus: Option<usize> = None;
     let mut buf = vec![0u32; w * h];
     let mut hits: Vec<(bool, [f64; 4])> = Vec::new();
     let mut dirty = true;
     let mut was_down = false;
+    let mut dragging = false;
+    let mut last_pos = (0.0f64, 0.0f64);
+    let mut last_tick = std::time::Instant::now();
     let shot = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).cloned();
     let mut frames = 0u32;
     while win.is_open() && !win.is_key_down(Key::Escape) {
         if dirty {
-            let sys = emu::run(m, false, events.clone()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
             let values = std::collections::HashMap::new();
-            let (nw, nh) = dims(&sys);
+            let (nw, nh) = dims(uc.get_data());
             if (nw, nh) != (w, h) {
                 w = nw;
                 h = nh;
@@ -154,6 +156,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
                 win.set_input_callback(Box::new(Typed(chars.clone())));
                 buf = vec![0u32; w * h];
             }
+            let sys = uc.get_data();
             if let Some((cv, hs)) = render::render_hits(&sys.ui_items, &sys.nodes, &values, w, h, 1.0) {
                 for i in 0..w * h {
                     let p = &cv.px[i * 4..i * 4 + 3];
@@ -164,19 +167,33 @@ fn gui(m: &macho::MachO, args: &[String]) {
             dirty = false;
         }
         let down = win.get_mouse_down(MouseButton::Left);
-        if down && !was_down {
-            if let Some((mx, my)) = win.get_mouse_pos(MouseMode::Discard) {
-                let (mx, my) = (mx as f64, my as f64);
+        let pos = win.get_mouse_pos(MouseMode::Clamp).map(|(a, b)| (a as f64, b as f64));
+        if let Some((mx, my)) = pos {
+            if down && !was_down {
                 let (mut bi, mut fi) = (0usize, 0usize);
                 focus = None;
+                let mut handled = false;
                 for (is_btn, r) in &hits {
                     let inside = mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3];
                     if inside {
-                        if *is_btn { events.push(ui::Event::Tap(bi)); dirty = true; } else { focus = Some(fi); }
+                        if *is_btn { emu::deliver(&mut uc, ui::Event::Tap(bi)); dirty = true; handled = true; } else { focus = Some(fi); handled = true; }
                     }
                     if *is_btn { bi += 1 } else { fi += 1 }
                 }
+                if !handled {
+                    dragging = true;
+                    emu::deliver(&mut uc, ui::Event::Touch(0, mx, my));
+                    dirty = true;
+                }
+            } else if down && dragging && (mx, my) != last_pos {
+                emu::deliver(&mut uc, ui::Event::Touch(1, mx, my));
+                dirty = true;
+            } else if !down && was_down && dragging {
+                emu::deliver(&mut uc, ui::Event::Touch(2, mx, my));
+                dragging = false;
+                dirty = true;
             }
+            last_pos = (mx, my);
         }
         was_down = down;
         let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
@@ -184,9 +201,15 @@ fn gui(m: &macho::MachO, args: &[String]) {
             for c in typed {
                 let t = texts.entry(f).or_default();
                 if c == '\u{8}' { t.pop(); } else if !c.is_control() { t.push(c); } else { continue }
-                let nt = t.clone();
-                if let Some(ui::Event::Type(k, _)) = events.last() { if *k == f { events.pop(); } }
-                events.push(ui::Event::Type(f, nt));
+                emu::deliver(&mut uc, ui::Event::Type(f, t.clone()));
+                dirty = true;
+            }
+        }
+        let el = last_tick.elapsed().as_millis() as u64;
+        if el >= 16 {
+            last_tick = std::time::Instant::now();
+            if !uc.get_data().timers.is_empty() {
+                emu::deliver(&mut uc, ui::Event::Tick(el));
                 dirty = true;
             }
         }
