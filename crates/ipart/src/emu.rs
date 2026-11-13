@@ -452,6 +452,7 @@ pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
     if let Some(r) = res {
         let h = uc.get_data_mut();
         h.ws_pending = None;
+        if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau] connexion {}", if r.is_ok() { "établie" } else { "échouée" }); }
         let ok = match r {
             Ok(w) => { h.ws = Some(w); h.server_msgs.clear(); true }
             Err(e) => { eprintln!("[réseau] connexion impossible: {e}"); false }
@@ -461,7 +462,9 @@ pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
     }
     loop {
         let m = match uc.get_data().ws.as_ref().map(|w| w.rx.try_recv()) { Some(Ok(m)) => m, _ => break };
-        deliver(uc, crate::ui::Event::Net(String::from_utf8_lossy(&m).into_owned()));
+        let txt = String::from_utf8_lossy(&m).into_owned();
+        if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau ←] {txt}"); }
+        deliver(uc, crate::ui::Event::Net(txt));
         got = true;
     }
     got

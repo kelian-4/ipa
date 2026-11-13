@@ -251,6 +251,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
             }
         }
         if emu::pump_net(&mut uc) { dirty = true; }
+        if std::env::var("IPART_NET").is_ok() { for l in std::mem::take(&mut uc.get_data_mut().net_out) { eprintln!("[réseau →] {l}"); } }
         let el = last_tick.elapsed().as_millis() as u64;
         if el >= 16 {
             last_tick = std::time::Instant::now();
