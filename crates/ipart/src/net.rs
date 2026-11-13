@@ -72,6 +72,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let resume = rd_u64(uc, ctx + 8);
             let h = uc.get_data_mut();
             let deadline = h.now_ns + ns;
+            if std::env::var("IPART_EV").is_ok() { eprintln!("[sleep] ns={ns}"); }
             h.timers.push((deadline, ctx, resume));
             Action::Tail(crate::emu::STUB_BASE)
         },

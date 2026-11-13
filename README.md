@@ -27,3 +27,9 @@ Moteur de compatibilité indépendant : on lit ce que l'app demande (Mach-O, imp
 ## Limites connues
 - Les dispositions mémoire des types SwiftUI `@frozen` sont des estimations ; seules ModifiedContent, _EnvironmentKeyWritingModifier et _ConditionalContent sont calculées d'après leur structure, les autres types génériques reçoivent une borne supérieure.
 - Rendu approximatif (police DejaVu, symboles SF dessinés à la main) ; pas de vraie connexion réseau : `NWConnection` est un simulacre.
+
+## Gamepad en fonctionnement
+
+`ipart gui samples/Gamepad-unsigned.ipa` ouvre l'application dans une fenêtre : saisie de l'IP et du port, connexion WebSocket réelle, puis manette interactive (sticks, boutons, croix directionnelle) dont les messages JSON sont envoyés au serveur.
+
+![Gamepad](docs/gamepad-running.png)
