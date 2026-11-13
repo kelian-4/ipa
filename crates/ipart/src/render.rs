@@ -19,16 +19,44 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn load() -> Option<Fonts> {
-        let find = |names: &[&str]| -> Option<fontdue::Font> {
-            for n in names {
-                if let Ok(b) = std::fs::read(n) {
-                    if let Ok(f) = fontdue::Font::from_bytes(b, fontdue::FontSettings::default()) { return Some(f); }
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(v) = std::env::var("IPART_FONT_DIRS") { dirs.extend(v.split(':').filter(|d| !d.is_empty()).map(std::path::PathBuf::from)); }
+        if let Ok(v) = std::env::var("XDG_DATA_DIRS") {
+            for d in v.split(':').filter(|d| !d.is_empty()) {
+                dirs.push(std::path::Path::new(d).join("fonts"));
+                dirs.push(std::path::Path::new(d).join("X11/fonts"));
+            }
+        }
+        for d in ["/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts", "/run/current-system/sw/share/fonts"] { dirs.push(d.into()); }
+        if let Ok(h) = std::env::var("HOME") {
+            dirs.push(std::path::Path::new(&h).join(".nix-profile/share/fonts"));
+            dirs.push(std::path::Path::new(&h).join(".local/share/fonts"));
+        }
+        if let Ok(u) = std::env::var("USER") { dirs.push(std::path::Path::new("/etc/profiles/per-user").join(u).join("share/fonts")); }
+        fn walk(d: &std::path::Path, depth: u32, out: &mut Vec<std::path::PathBuf>) {
+            if depth > 7 { return; }
+            let Ok(rd) = std::fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, depth + 1, out); } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) { out.push(p); }
+            }
+        }
+        let mut files = Vec::new();
+        for d in &dirs { walk(d, 0, &mut files); }
+        let pick = |prefs: &[&str]| -> Option<fontdue::Font> {
+            for pref in prefs {
+                for f in &files {
+                    if f.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(pref)) {
+                        if let Ok(b) = std::fs::read(f) {
+                            if let Ok(font) = fontdue::Font::from_bytes(b, fontdue::FontSettings::default()) { return Some(font); }
+                        }
+                    }
                 }
             }
             None
         };
-        let regular = find(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"])?;
-        let bold = find(&["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]).unwrap_or_else(|| fontdue::Font::from_bytes(std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap(), fontdue::FontSettings::default()).unwrap());
+        let regular = pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"])?;
+        let bold = pick(&["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf"]).or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
         Some(Fonts { regular, bold })
     }
 }

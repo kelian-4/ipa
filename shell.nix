@@ -24,6 +24,7 @@ pkgs.mkShell {
     libxcb
     libxkbcommon
     wayland
+    dejavu_fonts
     xvfb-run
     xdotool
   ];
@@ -40,6 +41,8 @@ pkgs.mkShell {
   LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
   BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${pkgs.lib.versions.major (pkgs.lib.getVersion pkgs.llvmPackages.clang)}/include -isystem ${pkgs.glibc.dev}/include";
+
+  IPART_FONT_DIRS = "${pkgs.dejavu_fonts}/share/fonts";
 
   RUST_BACKTRACE = "1";
 }

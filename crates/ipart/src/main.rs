@@ -168,6 +168,8 @@ fn gui(m: &macho::MachO, args: &[String]) {
                     buf[i] = ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
                 }
                 hits = hs;
+            } else if frames == 0 {
+                eprintln!("[ipart] aucune police .ttf trouvée (définir IPART_FONT_DIRS)");
             }
             dirty = false;
         }
