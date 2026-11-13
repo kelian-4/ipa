@@ -203,9 +203,6 @@ impl Canvas {
             }
         }
     }
-    pub fn circle(&mut self, cx: f64, cy: f64, r: f64, c: [u8; 3], fill: bool, stroke: f64) {
-        self.rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, c, fill, stroke);
-    }
     pub fn text(&mut self, f: &fontdue::Font, s: &str, x: f64, baseline: f64, size: f32, c: [u8; 3]) {
         let sc = self.scale;
         let mut pen = x as f32 * sc;
@@ -360,7 +357,7 @@ impl<'a> Layout<'a> {
                         let tx = x + ((w - tw) / 2.0).max(0.0);
                         cv.text(f, &l.text, tx, y + s2.size as f64 * 1.0, s2.size, col);
                     }
-                    "Image" => draw_symbol(cv, &l.text, x, y, s2.size as f64 * 1.2, if s2.accent { [0, 122, 255] } else { [0, 122, 255] }),
+                    "Image" => {}
                     "Shape" => {
                         let base = l.text.split('@').next().unwrap_or("");
                         let c = match base {
@@ -383,10 +380,8 @@ impl<'a> Layout<'a> {
                         cv.text(&self.fonts.regular, &txt, x + 10.0, y + 26.0, 17.0, c);
                     }
                     "Label" => {
-                        let icon = l.mods.iter().find_map(|m| m.strip_prefix("icone:")).unwrap_or("");
                         let is = s2.size as f64 * 1.3;
                         let c2 = if s2.prominent && st.prominent { [255, 255, 255] } else { [0, 122, 255] };
-                        draw_symbol(cv, icon, x, y, is, c2);
                         cv.text(f, &l.text, x + is + 8.0, y + s2.size as f64 * 1.0, s2.size, c2);
                     }
                     _ => {}
@@ -410,32 +405,6 @@ impl MaxWith for (f64, f64) {
         for m in it { w = w.max(m.0); h += m.1; n += 1; }
         if n > 1 { h += 8.0 * (n as f64 - 1.0); }
         (w, h)
-    }
-}
-
-pub fn draw_symbol(cv: &mut Canvas, name: &str, x: f64, y: f64, s: f64, c: [u8; 3]) {
-    if name.contains("gamecontroller") {
-        cv.rrect(x + s * 0.05, y + s * 0.25, s * 0.9, s * 0.5, s * 0.25, c, true, 0.0);
-        let bg = [255, 255, 255];
-        cv.rrect(x + s * 0.2, y + s * 0.44, s * 0.22, s * 0.07, 1.0, bg, true, 0.0);
-        cv.rrect(x + s * 0.275, y + s * 0.365, s * 0.07, s * 0.22, 1.0, bg, true, 0.0);
-        cv.circle(x + s * 0.68, y + s * 0.42, s * 0.05, bg, true, 0.0);
-        cv.circle(x + s * 0.78, y + s * 0.52, s * 0.05, bg, true, 0.0);
-    } else if name.contains("wifi") {
-        for i in 1..=3 {
-            cv.circle(x + s * 0.5, y + s * 0.75, s * 0.2 * i as f64, c, false, s * 0.07);
-        }
-        cv.circle(x + s * 0.5, y + s * 0.75, s * 0.06, c, true, 0.0);
-        cv.rrect(x, y + s * 0.78, s, s * 0.3, 0.0, [255, 255, 255], true, 0.0);
-        cv.circle(x + s * 0.5, y + s * 0.75, s * 0.06, c, true, 0.0);
-    } else if name.contains("qrcode") {
-        cv.rrect(x + s * 0.1, y + s * 0.1, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
-        cv.rrect(x + s * 0.6, y + s * 0.1, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
-        cv.rrect(x + s * 0.1, y + s * 0.6, s * 0.3, s * 0.3, 2.0, c, false, s * 0.07);
-        cv.rrect(x + s * 0.6, y + s * 0.6, s * 0.12, s * 0.12, 1.0, c, true, 0.0);
-        cv.rrect(x + s * 0.78, y + s * 0.78, s * 0.12, s * 0.12, 1.0, c, true, 0.0);
-    } else {
-        cv.circle(x + s / 2.0, y + s / 2.0, s * 0.4, c, false, s * 0.08);
     }
 }
 

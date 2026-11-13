@@ -130,20 +130,6 @@ impl minifb::InputCallback for Typed {
     }
 }
 
-fn key_char(k: minifb::Key, shift: bool) -> Option<char> {
-    use minifb::Key::*;
-    let c = match k {
-        Key0 | NumPad0 => '0', Key1 | NumPad1 => '1', Key2 | NumPad2 => '2', Key3 | NumPad3 => '3', Key4 | NumPad4 => '4',
-        Key5 | NumPad5 => '5', Key6 | NumPad6 => '6', Key7 | NumPad7 => '7', Key8 | NumPad8 => '8', Key9 | NumPad9 => '9',
-        Period | NumPadDot | Comma => '.', Minus | NumPadMinus => '-', Space => ' ', Backspace => '\u{8}',
-        Semicolon => ':', Slash | NumPadSlash => '/',
-        A => 'a', B => 'b', C => 'c', D => 'd', E => 'e', F => 'f', G => 'g', H => 'h', I => 'i', J => 'j', K => 'k', L => 'l', M => 'm',
-        N => 'n', O => 'o', P => 'p', Q => 'q', R => 'r', S => 's', T => 't', U => 'u', V => 'v', W => 'w', X => 'x', Y => 'y', Z => 'z',
-        _ => return None,
-    };
-    Some(if shift && c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c })
-}
-
 fn gui(m: &macho::MachO, args: &[String]) {
     use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let (mut w, mut h) = (390usize, 844usize);
@@ -182,6 +168,15 @@ fn gui(m: &macho::MachO, args: &[String]) {
                     buf[i] = ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
                 }
                 hits = hs;
+                if let Some(f) = focus {
+                    if let Some((_, r)) = hits.iter().filter(|(b, _)| !*b).nth(f) {
+                        let (x0, y0, x1, y1) = (r[0] as i64, r[1] as i64, (r[0] + r[2]) as i64, (r[1] + r[3]) as i64);
+                        for t in 0..2i64 {
+                            for xx in x0..x1 { for yy in [y0 + t, y1 - 1 - t] { if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h { buf[yy as usize * w + xx as usize] = 0x007AFF; } } }
+                            for yy in y0..y1 { for xx in [x0 + t, x1 - 1 - t] { if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h { buf[yy as usize * w + xx as usize] = 0x007AFF; } } }
+                        }
+                    }
+                }
             } else if frames == 0 {
                 eprintln!("[ipart] aucune police .ttf trouvée (définir IPART_FONT_DIRS)");
             }
@@ -193,6 +188,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
             if down && !was_down {
                 let (mut bi, mut fi) = (0usize, 0usize);
                 focus = None;
+                dirty = true;
                 let mut handled = false;
                 for (is_btn, r) in &hits {
                     let inside = mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3];
@@ -217,11 +213,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
             last_pos = (mx, my);
         }
         was_down = down;
-        let mut typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
-        if typed.is_empty() {
-            let shift = win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift);
-            typed = win.get_keys_pressed(minifb::KeyRepeat::Yes).into_iter().filter_map(|k| key_char(k, shift)).collect();
-        }
+        let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
         if std::env::var("IPART_INPUT").is_ok() && !typed.is_empty() { eprintln!("[saisie] focus={focus:?} {typed:?}"); }
         if let Some(f) = focus {
             for c in typed {
