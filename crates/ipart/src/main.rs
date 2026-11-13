@@ -130,6 +130,29 @@ impl minifb::InputCallback for Typed {
     }
 }
 
+fn keyboard_type(items: &[(usize, ui::UiItem)], field: usize) -> u64 {
+    let Some(pos) = items.iter().enumerate().filter(|(_, (_, it))| matches!(it, ui::UiItem::Leaf(n) if n.kind == "TextField")).map(|(i, _)| i).nth(field) else { return 0 };
+    let mut depth = items[pos].0;
+    for (d, it) in items[..pos].iter().rev() {
+        if *d >= depth { continue }
+        match it {
+            ui::UiItem::Mod(n) => { if let Some(v) = n.strip_prefix("keyboardType=") { return v.parse().unwrap_or(0); } depth = *d; }
+            _ => break,
+        }
+    }
+    0
+}
+
+fn key_allowed(kb: u64, c: char) -> bool {
+    match kb {
+        4 | 11 => c.is_ascii_digit(),
+        8 => c.is_ascii_digit() || c == '.' || c == ',',
+        5 => c.is_ascii_digit() || "+*#,;/-.() ".contains(c),
+        2 => !c.is_alphabetic(),
+        _ => true,
+    }
+}
+
 fn gui(m: &macho::MachO, args: &[String]) {
     use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let (mut w, mut h) = (390usize, 844usize);
@@ -161,6 +184,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
                 win.set_input_callback(Box::new(Typed(chars.clone())));
                 buf = vec![0u32; w * h];
             }
+            let t0 = std::time::Instant::now();
             let sys = uc.get_data();
             if let Some((cv, hs)) = render::render_hits(&sys.ui_items, &sys.nodes, &values, w, h, 1.0) {
                 for i in 0..w * h {
@@ -180,6 +204,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
             } else if frames == 0 {
                 eprintln!("[ipart] aucune police .ttf trouvée (définir IPART_FONT_DIRS)");
             }
+            if std::env::var("IPART_PERF").is_ok() { eprintln!("[perf] rendu {:?}", t0.elapsed()); }
             dirty = false;
         }
         let down = win.get_mouse_down(MouseButton::Left);
@@ -216,7 +241,9 @@ fn gui(m: &macho::MachO, args: &[String]) {
         let typed: Vec<char> = std::mem::take(&mut *chars.lock().unwrap());
         if std::env::var("IPART_INPUT").is_ok() && !typed.is_empty() { eprintln!("[saisie] focus={focus:?} {typed:?}"); }
         if let Some(f) = focus {
+            let kb = keyboard_type(&uc.get_data().ui_items, f);
             for c in typed {
+                if c != '\u{8}' && !key_allowed(kb, c) { continue }
                 let t = texts.entry(f).or_default();
                 if c == '\u{8}' { t.pop(); } else if !c.is_control() { t.push(c); } else { continue }
                 emu::deliver(&mut uc, ui::Event::Type(f, t.clone()));

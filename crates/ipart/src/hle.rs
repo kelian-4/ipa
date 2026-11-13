@@ -1394,7 +1394,7 @@ fn restart_root(uc: &mut Uc) -> Action {
     eval_next(uc)
 }
 
-fn after_tap(uc: &mut Uc) -> Action {
+pub fn after_tap(uc: &mut Uc) -> Action {
     if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] after_tap recv={} msgs={}", h.nw_recv.len(), h.server_msgs.len()); }
     let h = uc.get_data_mut();
     if !h.nw_recv.is_empty() && !h.server_msgs.is_empty() {
@@ -1443,6 +1443,11 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             restart_root(uc)
         }
         crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
+        crate::ui::Event::NetState(ok) => {
+            let (f, c) = uc.get_data_mut().nw_conn;
+            if f == 0 { return Action::Void; }
+            crate::net::nw_report(uc, f, c, ok)
+        }
         crate::ui::Event::Net(m) => {
             uc.get_data_mut().server_msgs.push_back(m);
             after_tap(uc)

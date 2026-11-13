@@ -31,6 +31,7 @@ pub enum Event {
     Touch(u8, f64, f64),
     Tick(u64),
     Net(String),
+    NetState(bool),
 }
 
 pub const BINDING_MAGIC: u64 = 0xB1D1_B1D1_B1D1_B1D1;
@@ -178,7 +179,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
-        n if n.contains("12keyboardType") => |uc| { add_mod(uc, "keyboardType"); Action::Void },
+        n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
         n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
         n if n.contains("11buttonStyle") => |uc| { add_mod(uc, "buttonStyle"); Action::Void },

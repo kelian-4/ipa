@@ -20,6 +20,12 @@ fn modify(uc: &mut Uc) -> Action {
     Action::Ret2(c, a)
 }
 
+pub fn nw_report(uc: &mut Uc, f: u64, c: u64, ok: bool) -> Action {
+    let st = alloc(uc, 32, 16);
+    uc.mem_write(st, &[if ok { 4u8 } else { 1u8 }]).ok();
+    Action::Call { target: f, args: [st, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(crate::hle::after_tap) }
+}
+
 pub fn lookup(name: &str) -> Option<Handler> {
     if let Some(h) = crate::swiftlib::lookup(name) { return Some(h); }
     Some(match name {
@@ -109,14 +115,16 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if f == 0 { return Action::Void; }
             let (host, port) = { let fl = &uc.get_data_mut().fields; (fl.first().cloned().unwrap_or_default(), fl.get(1).and_then(|p| p.trim().parse::<u16>().ok())) };
             if let (false, Some(port)) = (host.is_empty(), port) {
-                match crate::ws::Ws::connect(host.trim(), port) {
-                    Ok(w) => { let h = uc.get_data_mut(); h.ws = Some(w); h.server_msgs.clear(); }
-                    Err(e) => eprintln!("[réseau] connexion {host}:{port} impossible: {e}"),
-                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let hn = host.trim().to_string();
+                std::thread::spawn(move || { tx.send(crate::ws::Ws::connect(&hn, port)).ok(); });
+                let h = uc.get_data_mut();
+                h.ws_pending = Some(rx);
+                h.server_msgs.clear();
+                h.nw_conn = (f, c);
+                return Action::Void;
             }
-            let st = alloc(uc, 32, 16);
-            uc.mem_write(st, &[4u8]).ok();
-            Action::Call { target: f, args: [st, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|_| Action::Void) }
+            nw_report(uc, f, c, true)
         },
         "_$s7Network12NWConnectionC4send7content0D7Context10isComplete10completiony10Foundation4DataVSg_AC07ContentE0CSbAC14SendCompletionOtF" => |uc| {
             let sc = x(uc, 4);

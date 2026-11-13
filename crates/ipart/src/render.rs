@@ -413,9 +413,10 @@ pub fn render(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &Ha
 }
 
 pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<(Canvas, Vec<(bool, [f64; 4])>)> {
-    let fonts = Fonts::load()?;
+    static CACHE: std::sync::OnceLock<Option<Fonts>> = std::sync::OnceLock::new();
+    let fonts = CACHE.get_or_init(Fonts::load).as_ref()?;
     let tree = build(items);
-    let lay = Layout { fonts: &fonts, nodes, values, hits: Default::default() };
+    let lay = Layout { fonts, nodes, values, hits: Default::default() };
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
     let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
     if let Some(pad) = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "PadSurface" => Some(n.pad.clone()), _ => None }) {
