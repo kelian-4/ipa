@@ -140,6 +140,11 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(if v == 0 { 1 } else { 0 })
         },
         "__resume" => |uc| finish_walk(uc),
+        "_CACurrentMediaTime" => |uc| {
+            let t = uc.get_data_mut().now_ns as f64 / 1e9;
+            uc.reg_write(R::D0, t.to_bits()).ok();
+            Action::Void
+        },
         n if n.contains("OS_dispatch_source") && n.contains("8Dispatch") => |uc| {
             let g: Vec<u64> = [R::X0, R::X1, R::X2, R::X3, R::X20, R::D0, R::D1].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
             let nm = uc.get_data_mut().cur_name.clone();
