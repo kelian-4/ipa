@@ -40,6 +40,8 @@ pub struct Host {
     pub last_task: u64,
     pub nw_recv: Vec<(u64, u64)>,
     pub net_out: Vec<String>,
+    pub ws: Option<crate::ws::Ws>,
+    pub fields: Vec<String>,
     pub server_msgs: std::collections::VecDeque<String>,
     pub nw_state_meta: u64,
     pub saved22: Vec<u64>,
@@ -81,7 +83,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], ws: None, fields: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -440,6 +442,16 @@ fn log_stop(uc: &mut Unicorn<'static, Host>, res: Result<(), unicorn_engine::uni
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
     }
+}
+
+pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
+    let mut got = false;
+    loop {
+        let m = match uc.get_data().ws.as_ref().map(|w| w.rx.try_recv()) { Some(Ok(m)) => m, _ => break };
+        deliver(uc, crate::ui::Event::Net(String::from_utf8_lossy(&m).into_owned()));
+        got = true;
+    }
+    got
 }
 
 pub fn deliver(uc: &mut Unicorn<'static, Host>, ev: crate::ui::Event) {

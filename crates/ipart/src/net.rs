@@ -106,6 +106,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let s = x(uc, 20);
             let Some((f, c)) = uc.get_data_mut().nw_state.get(&s).copied() else { return Action::Void };
             if f == 0 { return Action::Void; }
+            let (host, port) = { let fl = &uc.get_data_mut().fields; (fl.first().cloned().unwrap_or_default(), fl.get(1).and_then(|p| p.trim().parse::<u16>().ok())) };
+            if let (false, Some(port)) = (host.is_empty(), port) {
+                match crate::ws::Ws::connect(host.trim(), port) {
+                    Ok(w) => { let h = uc.get_data_mut(); h.ws = Some(w); h.server_msgs.clear(); }
+                    Err(e) => eprintln!("[réseau] connexion {host}:{port} impossible: {e}"),
+                }
+            }
             let st = alloc(uc, 32, 16);
             uc.mem_write(st, &[4u8]).ok();
             Action::Call { target: f, args: [st, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|_| Action::Void) }
@@ -116,6 +123,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let sent = crate::swiftlib::data_bytes(uc, d0, d1);
             if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau →] {}", String::from_utf8_lossy(&sent)); }
             uc.get_data_mut().net_out.push(String::from_utf8_lossy(&sent).into_owned());
+            if let Some(w) = &uc.get_data().ws { w.send_text(&sent); }
             let mut w = [0u8; 32];
             uc.mem_read(sc, &mut w).ok();
             if std::env::var("IPART_EV").is_ok() { eprintln!("[send] completion={w:02x?}"); }

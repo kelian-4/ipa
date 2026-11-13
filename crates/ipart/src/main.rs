@@ -6,6 +6,7 @@ mod ipa;
 mod ui;
 mod uikit;
 mod net;
+mod ws;
 mod swiftlib;
 mod render;
 
@@ -79,7 +80,11 @@ fn main() {
             }).collect()).unwrap_or_default();
             let sys = if args.iter().any(|a| a == "--session") {
                 let mut uc = emu::start(&m, trace, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
-                for ev in events { emu::deliver(&mut uc, ev); }
+                for ev in events {
+                    emu::deliver(&mut uc, ev);
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    emu::pump_net(&mut uc);
+                }
                 std::mem::take(uc.get_data_mut())
             } else {
                 emu::run(&m, trace, events).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
@@ -205,6 +210,7 @@ fn gui(m: &macho::MachO, args: &[String]) {
                 dirty = true;
             }
         }
+        if emu::pump_net(&mut uc) { dirty = true; }
         let el = last_tick.elapsed().as_millis() as u64;
         if el >= 16 {
             last_tick = std::time::Instant::now();

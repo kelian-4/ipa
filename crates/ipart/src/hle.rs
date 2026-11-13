@@ -1443,6 +1443,10 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             restart_root(uc)
         }
         crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
+        crate::ui::Event::Net(m) => {
+            uc.get_data_mut().server_msgs.push_back(m);
+            after_tap(uc)
+        }
         crate::ui::Event::Tick(ms) => {
             uc.get_data_mut().now_ns += ms * 1_000_000;
             fire_timers(uc)
@@ -1452,6 +1456,9 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             if let Some(f) = fs.get(k).cloned() {
                 if f.aux.len() >= 2 {
                     uc.get_data_mut().typed.insert((f.aux[0], f.text.clone()), text.clone());
+                    let fl = &mut uc.get_data_mut().fields;
+                    if fl.len() <= k { fl.resize(k + 1, String::new()); }
+                    fl[k] = text.clone();
                     let pat = rd_u64(uc, f.aux[1] + 0x10);
                     let h = rd_u32(uc, pat + 24);
                     if (h >> 24) & 0x7f == 2 && h & 0x40_0000 != 0 {
