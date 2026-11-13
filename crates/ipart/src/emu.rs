@@ -38,16 +38,13 @@ pub struct Host {
     pub now_ns: u64,
     pub event_pos: usize,
     pub last_task: u64,
-    pub nw_recv: Vec<(u64, u64)>,
     pub net_out: Vec<String>,
-    pub ws: Option<crate::ws::Ws>,
-    pub ws_pending: Option<std::sync::mpsc::Receiver<Result<crate::ws::Ws, String>>>,
-    pub nw_conn: (u64, u64),
-    pub fields: Vec<String>,
-    pub server_msgs: std::collections::VecDeque<String>,
+    pub conns: HashMap<u64, crate::conn::Conn>,
+    pub nw_params: HashMap<u64, (bool, bool)>,
+    pub nw_stacks: HashMap<u64, u64>,
     pub nw_state_meta: u64,
+    pub nw_endpoint_meta: u64,
     pub saved22: Vec<u64>,
-    pub nw_state: HashMap<u64, (u64, u64)>,
     pub ret_stub: u64,
     pub typed: std::collections::HashMap<(u64, String), String>,
     pub ui_items: Vec<(usize, crate::ui::UiItem)>,
@@ -85,7 +82,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, nw_recv: vec![], net_out: vec![], ws: None, ws_pending: None, nw_conn: (0, 0), fields: vec![], server_msgs: std::collections::VecDeque::from(vec![r#"{"type":"hello_ack","ok":true}"#.to_string()]), nw_state_meta: 0, saved22: vec![], nw_state: HashMap::new(), ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -448,24 +445,27 @@ fn log_stop(uc: &mut Unicorn<'static, Host>, res: Result<(), unicorn_engine::uni
 
 pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
     let mut got = false;
-    let res = uc.get_data().ws_pending.as_ref().and_then(|r| r.try_recv().ok());
-    if let Some(r) = res {
-        let h = uc.get_data_mut();
-        h.ws_pending = None;
-        if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau] connexion {}", if r.is_ok() { "établie" } else { "échouée" }); }
-        let ok = match r {
-            Ok(w) => { h.ws = Some(w); h.server_msgs.clear(); true }
-            Err(e) => { eprintln!("[réseau] connexion impossible: {e}"); false }
-        };
-        deliver(uc, crate::ui::Event::NetState(ok));
-        got = true;
-    }
-    loop {
-        let m = match uc.get_data().ws.as_ref().map(|w| w.rx.try_recv()) { Some(Ok(m)) => m, _ => break };
-        let txt = String::from_utf8_lossy(&m).into_owned();
-        if std::env::var("IPART_NET").is_ok() { eprintln!("[réseau ←] {txt}"); }
-        deliver(uc, crate::ui::Event::Net(txt));
-        got = true;
+    let keys: Vec<u64> = uc.get_data().conns.keys().copied().collect();
+    let log = std::env::var("IPART_NET").is_ok();
+    for k in keys {
+        let res = uc.get_data().conns.get(&k).and_then(|c| c.pending.as_ref()).and_then(|r| r.try_recv().ok());
+        if let Some(r) = res {
+            let c = uc.get_data_mut().conns.get_mut(&k).unwrap();
+            c.pending = None;
+            let ok = match r {
+                Ok(l) => { c.link = Some(l); true }
+                Err(e) => { eprintln!("[réseau] connexion {}:{} impossible: {e}", c.host, c.port); false }
+            };
+            if log && ok { eprintln!("[réseau] connexion {}{}:{} établie", if c.udp { "udp " } else if c.ws { "ws " } else { "tcp " }, c.host, c.port); }
+            deliver(uc, crate::ui::Event::NetState(k, ok));
+            got = true;
+        }
+        loop {
+            let m = match uc.get_data().conns.get(&k).and_then(|c| c.link.as_ref()).map(|l| l.rx.try_recv()) { Some(Ok(m)) => m, _ => break };
+            if log { eprintln!("[réseau ←] {}", String::from_utf8_lossy(&m)); }
+            deliver(uc, crate::ui::Event::Net(k, m));
+            got = true;
+        }
     }
     got
 }

@@ -7,6 +7,7 @@ mod ui;
 mod uikit;
 mod net;
 mod ws;
+mod conn;
 mod swiftlib;
 mod render;
 

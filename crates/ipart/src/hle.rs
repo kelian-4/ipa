@@ -609,6 +609,9 @@ fn inject_tag(uc: &mut Uc, p: u64, meta: u64, tag: u64) {
         _ if sz > 1 && sz < 4096 && is_cc_storage(uc, meta) => {
             uc.mem_write(p + sz - 1, &[tag as u8]).ok();
         }
+        _ if meta == uc.get_data_mut().nw_endpoint_meta && sz > 1 => {
+            uc.mem_write(p + sz - 1, &[tag as u8]).ok();
+        }
         _ => {
             let n = sz.min(8) as usize;
             uc.mem_write(p, &tag.to_le_bytes()[..n]).ok();
@@ -630,6 +633,11 @@ fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
             if (t[0] as u64) < np { t[0] as u64 } else { np + rd_u32(uc, p) as u64 }
         }
         _ if sz > 1 && sz < 4096 && is_cc_storage(uc, meta) => {
+            let mut t = [0u8; 1];
+            uc.mem_read(p + sz - 1, &mut t).ok();
+            t[0] as u64
+        }
+        _ if meta == uc.get_data_mut().nw_endpoint_meta && sz > 1 => {
             let mut t = [0u8; 1];
             uc.mem_read(p + sz - 1, &mut t).ok();
             t[0] as u64
@@ -673,6 +681,9 @@ fn in_app(uc: &mut Uc, a: u64) -> bool {
 fn info_of_import(name: &str) -> (u64, u64) {
     if name.contains("7CGPointV") || name.contains("6CGSizeV") || name.contains("8CGVectorV") { (16, 8) }
     else if name.contains("6CGRectV") { (32, 8) }
+    else if name.contains("NWEndpointO4HostO") { (16, 8) }
+    else if name.contains("NWEndpointO4PortV") { (2, 2) }
+    else if name.contains("NWEndpointOM") { (64, 8) }
     else if name.contains("7CGFloatV") { (8, 8) }
     else if name.contains("StateObjectVMn") { (17, 8) }
     else if name.contains("ColorScheme") || name.contains("LayoutDirection") { (1, 1) }
@@ -1395,12 +1406,10 @@ fn restart_root(uc: &mut Uc) -> Action {
 }
 
 pub fn after_tap(uc: &mut Uc) -> Action {
-    if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] after_tap recv={} msgs={}", h.nw_recv.len(), h.server_msgs.len()); }
     let h = uc.get_data_mut();
-    if !h.nw_recv.is_empty() && !h.server_msgs.is_empty() {
-        let (f, c) = h.nw_recv.remove(0);
-        let msg = h.server_msgs.pop_front().unwrap_or_default();
-        let (w0, w1) = crate::swiftlib::make_data(uc, msg.as_bytes());
+    let ready = h.conns.iter_mut().find(|(_, c)| !c.recv.is_empty() && !c.inbox.is_empty()).map(|(_, c)| (c.recv.remove(0), c.inbox.pop_front().unwrap_or_default()));
+    if let Some(((f, c), msg)) = ready {
+        let (w0, w1) = crate::swiftlib::make_data(uc, &msg);
         return Action::Call { target: f, args: [w0, w1, 0, 1, 0, 0], x8: 0, x20: c, then: Some(after_tap) };
     }
     restart_root(uc)
@@ -1443,13 +1452,13 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             restart_root(uc)
         }
         crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
-        crate::ui::Event::NetState(ok) => {
-            let (f, c) = uc.get_data_mut().nw_conn;
+        crate::ui::Event::NetState(k, ok) => {
+            let Some((f, c)) = uc.get_data_mut().conns.get(&k).map(|c| c.state) else { return Action::Void };
             if f == 0 { return Action::Void; }
             crate::net::nw_report(uc, f, c, ok)
         }
-        crate::ui::Event::Net(m) => {
-            uc.get_data_mut().server_msgs.push_back(m);
+        crate::ui::Event::Net(k, m) => {
+            if let Some(c) = uc.get_data_mut().conns.get_mut(&k) { c.inbox.push_back(m); }
             after_tap(uc)
         }
         crate::ui::Event::Tick(ms) => {
@@ -1461,9 +1470,6 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             if let Some(f) = fs.get(k).cloned() {
                 if f.aux.len() >= 2 {
                     uc.get_data_mut().typed.insert((f.aux[0], f.text.clone()), text.clone());
-                    let fl = &mut uc.get_data_mut().fields;
-                    if fl.len() <= k { fl.resize(k + 1, String::new()); }
-                    fl[k] = text.clone();
                     let pat = rd_u64(uc, f.aux[1] + 0x10);
                     let h = rd_u32(uc, pat + 24);
                     if (h >> 24) & 0x7f == 2 && h & 0x40_0000 != 0 {
@@ -1799,6 +1805,7 @@ pub fn accessor(uc: &mut Uc) -> Action {
     if std::env::var("IPART_MK").is_ok() { eprintln!("[acc] {m:#x} {name} size={s}"); }
     uc.get_data_mut().gmetas.insert(key, m);
     if name.contains("NWConnectionC5StateOMa") { uc.get_data_mut().nw_state_meta = m; }
+    if name.contains("NWEndpointOMa") { uc.get_data_mut().nw_endpoint_meta = m; }
     Action::Ret2(m, 0)
 }
 

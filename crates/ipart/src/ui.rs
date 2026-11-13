@@ -30,8 +30,8 @@ pub enum Event {
     Type(usize, String),
     Touch(u8, f64, f64),
     Tick(u64),
-    Net(String),
-    NetState(bool),
+    Net(u64, Vec<u8>),
+    NetState(u64, bool),
 }
 
 pub const BINDING_MAGIC: u64 = 0xB1D1_B1D1_B1D1_B1D1;

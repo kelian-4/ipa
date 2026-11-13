@@ -3,6 +3,11 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+pub struct Link {
+    pub rx: mpsc::Receiver<Vec<u8>>,
+    pub send: Box<dyn FnMut(&[u8]) + Send>,
+}
+
 pub struct Ws {
     stream: Arc<Mutex<TcpStream>>,
     pub rx: mpsc::Receiver<Vec<u8>>,
@@ -44,13 +49,13 @@ fn frame(op: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 impl Ws {
-    pub fn connect(host: &str, port: u16) -> Result<Ws, String> {
+    pub fn connect(host: &str, port: u16, path: &str) -> Result<Ws, String> {
         let addr = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("adresse introuvable")?;
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| e.to_string())?;
         s.set_nodelay(true).ok();
         s.set_read_timeout(Some(Duration::from_secs(3))).ok();
         let key = b64(&entropy());
-        let req = format!("GET / HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n");
         s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
         let mut head = Vec::new();
         let mut b = [0u8; 1];
@@ -89,7 +94,8 @@ impl Ws {
         Ok(Ws { stream, rx })
     }
 
-    pub fn send_text(&self, d: &[u8]) {
-        self.stream.lock().unwrap().write_all(&frame(1, d)).ok();
+    pub fn into_link(self) -> Link {
+        let s = self.stream;
+        Link { rx: self.rx, send: Box::new(move |d| { s.lock().unwrap().write_all(&frame(1, d)).ok(); }) }
     }
 }
