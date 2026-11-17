@@ -1,6 +1,163 @@
-# JOURNAL DE LECTURE (provisoire, sera remplacé par le document final) : lot E, GDI et dibdrv
+# Wine : GDI et dibdrv (lot E)
 
-Source : wine-mirror/wine, clone superficiel au commit 433ffc8. Les fichiers GDI vivent désormais dans dlls/win32u/ (gdi32 n'est plus qu'une couche d'appel et de métafiles) ; dibdrv est dans dlls/win32u/dibdrv/.
+Ce document décrit le sous-système GDI de Wine tel qu'il est organisé dans le dépôt wine-mirror/wine (clone superficiel, commit 433ffc8) : les objets GDI (DC, bitmaps, pinceaux, crayons), le protocole d'échange d'images entre pilotes (GetImage/PutImage), le moteur de rendu logiciel `dibdrv` qui dessine dans de la mémoire, et la couche « surface de fenêtre » qui relie ce rendu à l'hôte. Dans ce dépôt, le code GDI vit dans `dlls/win32u/` (appelé « côté noyau ») et `dlls/win32u/dibdrv/` ; `dlls/gdi32/` n'est plus qu'une couche d'appel et de métafichiers. La lecture a été limitée par le volume (environ 60 000 lignes de périmètre) : environ 12 400 lignes sont lues en entier, le reste est catalogué ou non lu (voir la couverture, qui est exacte). Aucun code ni commentaire n'est recopié ; les références sont de la forme `fichier:fonction`.
+
+## Couverture
+
+Chemins relatifs à `wine/dlls/`. Les en-têtes de licence (environ 19 lignes par fichier) n'ont pas été relus ; les totaux sont ceux de `wc -l`.
+
+| chemin | lignes | statut |
+|---|---|---|
+| win32u/bitblt.c | 1106 | lu en entier |
+| win32u/bitmap.c | 564 | lu en entier |
+| win32u/brush.c | 370 | lu en entier |
+| win32u/pen.c | 317 | lu en entier |
+| win32u/dc.c | 1528 | lu en entier |
+| win32u/dib.c | 1787 | lu en entier |
+| win32u/dibdrv/dibdrv.h | 291 | lu en entier |
+| win32u/dibdrv/dc.c | 1084 | lu en entier |
+| win32u/dibdrv/bitblt.c | 1494 | lu en entier |
+| win32u/dibdrv/objects.c | 2274 | lu en entier |
+| win32u/dibdrv/graphics.c | 1617 | lu en entier |
+| win32u/dibdrv/primitives.c | 8244 | catalogué (primitives par format de pixel) ; lecture partielle de ~400 lignes : solid_rects_32/24, formules d'alpha blend 32 bits, draw_glyph_8888, tables de fonctions ; non compté comme lu |
+| win32u/gdiobj.c | 1047 | non lu (table des handles GDI, objets stock) |
+| win32u/region.c | 2685 | non lu (régions : rectangles triés, opérations booléennes) |
+| win32u/path.c | 2121 | non lu (chemins, aplatissement des courbes) |
+| win32u/painting.c | 1039 | non lu (primitives de dessin GDI côté appelant) |
+| win32u/mapping.c | 470 | non lu (modes de mappage, conversion lp_to_dp) |
+| win32u/palette.c | 647 | non lu |
+| win32u/clipping.c | 513 | non lu (région de clip du DC) |
+| win32u/dce.c | 2269 | non lu (DC de fenêtre, surfaces) |
+| win32u/driver.c | 1472 | non relu ici : lu dans le lot 05 (voir `wine-05-win32u.md`) |
+| win32u/font.c | 7054 | non lu (sélection, métriques, ExtTextOut côté appelant) |
+| win32u/freetype.c | 3918 | non lu (pilote de polices FreeType) |
+| win32u/opentype.c | 772 | non lu |
+| win32u/vertical.c | 178 | non lu |
+| win32u/emfdrv.c | 580 | non lu (pilote de métafichiers étendus) |
+| win32u/ntgdi_private.h | 648 | non lu (définitions de `DC`, `gdi_dc_funcs`, `gdi_physdev`, prototypes) |
+| gdi32/dc.c, text.c, objects.c, metafile.c, metadc.c, enhmetafile.c, emfdc.c, icm.c, opengl.c, gdi_private.h, resource.h | 16474 au total | non lus (couche d'appel vers win32u et métafichiers) |
+
+Total lu en entier : 12 432 lignes (1106 + 564 + 370 + 317 + 1528 + 1787 + 291 + 1084 + 1494 + 2274 + 1617). Le périmètre du lot (win32u GDI + dibdrv + gdi32) fait environ 66 000 lignes ; la suite devra être reprise par un autre compte, en priorité : `gdiobj.c`, `region.c`, `ntgdi_private.h`, `clipping.c`, `dce.c`, `painting.c`, puis la lecture complète de `primitives.c`.
+
+## Architecture
+
+### Les acteurs
+
+- Les objets GDI sont tous des entrées d'une table de handles (`gdi_obj_header` + vtable `gdi_obj_funcs` avec GetObject, UnrealizeObject, DeleteObject) : bitmaps (`bitmap.c`, `dib.c`), pinceaux (`brush.c`), crayons (`pen.c`), DC (`dc.c`). Les pinceaux et crayons sont des instantanés : un pinceau motif copie les pixels de sa bitmap source.
+- Le DC (`DC` dans `dc.c`) = un bloc d'attributs publics `DC_ATTR` (couleurs, modes, origines, layout, position courante, `vis_rect`) alloué dans une mémoire partageable avec l'appelant, plus l'état privé : pile de « physdev », références, régions de clip, chemin, DC sauvegardés (SaveDC), indicateur « sale ».
+- La pile de pilotes (physdev) : chaque DC possède une liste chaînée de pilotes, triée par priorité (null 0, polices 100, graphiques 200, DIB 300, chemins 400). Chaque pilote implémente un sous-ensemble de `gdi_dc_funcs` ; pour une opération, on appelle le premier pilote qui l'implémente (GET_DC_PHYSDEV) et un pilote peut passer la main au suivant (GET_NEXT_PHYSDEV). Le dernier maillon est le « null driver » dont les repli se ramènent à deux primitives d'échange d'images (GetImage / PutImage).
+- `dibdrv` (priorité 300) : le moteur de rendu logiciel. Il est empilé sur tout DC mémoire (NtGdiCreateCompatibleDC) et sur tout DC de fenêtre qui a une surface. Il dessine directement dans le tampon de pixels de la bitmap sélectionnée.
+- `windrv` (priorité 310) : fine couche au-dessus de dibdrv pour les DC de fenêtre : verrouille la surface hôte autour de chaque opération et déclenche un flush si le dessin dure plus de 50 ms.
+
+### Schéma de la pile pour deux types de DC
+
+```
+DC mémoire (CreateCompatibleDC)         DC de fenêtre (avec surface)
+  dibdrv        (300)                     windrv        (310)  verrou + flush
+  pilote hérité (ex. 200)                 dibdrv        (300)  dessin dans color_bitmap
+  pilote de polices (100)                 pilote graphique éventuel (200)
+  null driver   (0)                       pilote de polices (100)
+                                          null driver   (0)
+```
+
+### Les quatre idées de conception de dibdrv
+
+1. Un seul format interne de description d'image `dib_info` avec stride signé et pointeur sur le coin haut-gauche logique : le moteur ne distingue plus images haut-bas et bas-haut.
+2. Une table de primitives par format de pixel (`primitive_funcs`) : tout le reste du moteur est écrit une seule fois, indépendamment du format. Les 256 ROP3 sont ramenés à des séquences de ROP2 binaires et chaque ROP2 à une forme unique `D = (D & and) ^ xor` : une primitive de remplissage ne connaît que ce couple de masques.
+3. Le clipping est entièrement fait en amont, en décomposant toute zone en liste de rectangles (`get_clipped_rects`) ; aucune primitive ne teste un pixel contre un clip. Les formes complexes (crayons larges, arcs, remplissages) sont d'abord converties en régions, puis peintes en rectangles.
+4. Le suivi des zones modifiées : chaque opération ajoute un rectangle à `bounds` (`add_clipped_bounds`) ; pour un DC de fenêtre, ce rectangle est la surface sale à envoyer à l'hôte au flush.
+
+### Flux principaux (vue d'ensemble)
+
+```
+application GDI -> NtGdiXxx (win32u)  -> get_dc_ptr, update_dc, conversion logique->périphérique,
+                                        calcul de visrect (clip) -> GET_DC_PHYSDEV(pXxx)
+ -> windrv (verrou) -> dibdrv_Xxx -> get_clipped_rects -> primitive du format (solid_rects, copy_rect...)
+ -> pixels écrits dans color_bitmap de la surface -> bounds mis à jour
+ -> fin d'opération : déverrouillage ; flush si > 50 ms ; sinon flush plus tard par le pompage de messages
+```
+
+## Structures de données et interfaces clés
+
+- `struct bitblt_coords` (`bitblt.c`) : log_x, log_y, log_width, log_height (logiques), x, y, width, height (périphérique, signés : un signe négatif code un retournement), `visrect` (zone effectivement visible), `layout`.
+- `struct gdi_image_bits` : ptr, is_copy, free(), param ; permet à un pilote de rendre un pointeur SANS copie dans sa mémoire (is_copy FALSE) ; l'appelant ne copie que s'il doit modifier.
+- Contrat des pilotes pour les images : `pGetImage(dev, info, bits, src)` décrit le format natif et rend les bits ; `pPutImage(dev, clip, info, bits, src, dst, rop)` écrit ; si le format annoncé ne convient pas, le pilote réécrit `info` avec le format voulu et renvoie ERROR_BAD_FORMAT (l'appelant convertit puis rappelle) ; si l'étirement n'est pas supporté, ERROR_TRANSFORM_NOT_SUPPORTED (l'appelant étire puis rappelle). Voir `bitblt.c:nulldrv_StretchBlt`, `dibdrv/bitblt.c:dibdrv_PutImage`, `matching_color_info`.
+- `dib_info` et `primitive_funcs` (`dibdrv/dibdrv.h`) : voir le journal ; les primitives sont : solid_rects, solid_line, pattern_rects, copy_rect, blend_rects, gradient_rect, mask_rect, draw_glyph, draw_subpixel_glyph, get_pixel, colorref_to_pixel, pixel_to_colorref, convert_to, create_rop_masks, create_dither_masks, stretch_row, shrink_row, halftone.
+- `dibdrv_physdev` : dib cible, `dib_brush` pour le pinceau et pour le crayon, clip du DC, `bounds`, police en cache, état de crayon (style, embouts, jointure, largeur, motif de pointillés + position, fonction `pen_lines`).
+- `dib_brush.rects` : fonction choisie à la sélection (solid_brush, pattern_brush, null_brush) ; masques and/xor précalculés pour UN rop2 et recalculés si le rop change.
+- Tables ROP : `BITBLT_Opcodes[256]` (ROP3 -> séquence d'opérations entre DST, SRC, TMP, PAT) ; `rop2_and_array`/`rop2_xor_array` (ROP2 -> and, xor).
+- `struct window_surface` (utilisée par `dibdrv/dc.c`) : verrou, `color_bitmap` (la bitmap de pixels), `bounds` (zone sale), `draw_start_ticks`, alpha_mask ; `dibdrv_set_window_surface` relie un DC à une surface.
+- `cached_font` / `cached_glyph` (`dibdrv/graphics.c`) : cache de glyphes par police (clé : LOGFONT, matrice, drapeaux AA), pages de 256 entrées.
+
+## Flux détaillés
+
+### Dessin d'un rectangle avec bordure et remplissage (Rectangle sur DC mémoire 32 bits)
+1. `Rectangle` (appelant) arrive au physdev dibdrv via la pile (`dibdrv_Rectangle`).
+2. Conversion logique -> périphérique (`get_pen_device_rect` : miroir RTL, normalisation, rétrécissement si crayon dans le cadre).
+3. Si le crayon est simple (1 px, solide) : les 4 côtés sont tracés directement (`solid_pen_lines`), le dernier pixel de chaque segment est exclu. Sinon : un contour de région est construit (`wide_pen_lines`).
+4. L'intérieur : sans région, le rectangle rétréci de la largeur du crayon est peint par le pinceau (`brush_rect` -> `get_clipped_rects` -> `brush->rects`) ; avec région, intérieur = rectangle moins contour.
+5. Le contour région est peint avec le pinceau du crayon (`pen_region`), après intersection avec le clip du DC.
+6. `add_pen_lines_bounds` met à jour la zone sale.
+
+### Blit avec ROP3 complexe (BitBlt d'un DC vers un DC)
+1. `NtGdiBitBlt` -> `NtGdiStretchBlt` : si le rop n'utilise pas la source -> PatBlt.
+2. `get_vis_rectangles` calcule les rectangles visibles et les réconcilie.
+3. `dibdrv_StretchBlt` (aucune logique propre) -> `nulldrv_StretchBlt` : GetImage sur la source, PutImage sur la destination.
+4. `dibdrv_PutImage` : rop sans motif -> `copy_rect` ; avec motif -> `execute_rop` : exécute la séquence de `BITBLT_Opcodes`, avec tampon TMP à la demande, copies de précaution de la source, passes de pinceau.
+5. `copy_rect` gère le recouvrement (source et destination dans la même image) en choisissant l'ordre de parcours des rectangles.
+
+### Affichage d'une fenêtre : du dessin à l'hôte
+1. La fenêtre a une `window_surface` (créée par le pilote hôte, voir lot F) ; `dibdrv_set_window_surface` pose windrv + dibdrv sur le DC de la fenêtre et règle `dib.rect` pour que les coordonnées DC soient relatives à la fenêtre.
+2. Chaque opération de dessin verrouille la surface, dessine dans la bitmap partagée, met à jour `bounds`, déverrouille ; si plus de 50 ms se sont écoulées depuis le début du dessin, `window_surface_flush` est appelé.
+3. Les autres flush ont lieu au pompage de messages (vu dans le lot 05 : `flush_window_surfaces` dans les boucles de messages).
+
+### Texte
+1. `dibdrv_SelectFont` : demande les drapeaux d'anti-aliasing au pilote de polices (aucun AA en <= 8 bpp) et met en cache la police.
+2. `dibdrv_ExtTextOut` : remplit le rectangle opaque, détermine les rectangles de clip, puis `render_string` : pour chaque caractère, glyphe pris en cache (sinon `cache_glyph_bitmap` -> GetGlyphOutline), dessiné dans chaque rectangle de clip (`draw_glyph` / `draw_subpixel_glyph`).
+
+### Étirement d'image
+`stretch_bits` -> `stretch_bitmapinfo` : deux appels à `calc_1d_stretch_params` (un par axe, modèle de Bresenham et clipping de ligne), puis balayage des lignes avec `stretch_row` ou `shrink_row` ; mode HALFTONE délégué à la primitive.
+
+## Cas limites, pièges, choix non évidents
+
+- Convention inversée dans `bitblt.c` : `get_vis_rectangles` renvoie VRAI s'il reste quelque chose à dessiner mais les appelants stockent `!` du résultat ; le code d'erreur « rien à faire » vaut succès.
+- Étirement des rectangles visibles : élargissement de 1 pixel volontaire pour absorber les arrondis ; le pilote doit reclipper lui-même.
+- Tous les pinceaux et crayons ne gardent pas de référence à leur bitmap source : modifier la bitmap après coup n'a aucun effet (instantané).
+- Un pinceau est matérialisé PARESSEUSEMENT et pour UN rop2 : changer le rop du DC invalide les masques ; les couleurs dépendant d'une palette ou des couleurs du DC forcent la réinitialisation après chaque usage (`needs_reselect`).
+- Dernier pixel d'un segment exclu : indispensable pour que des lignes chaînées en XOR ne s'annulent pas.
+- Hauteur de DIB : positive = bas-haut, négative = haut-bas ; toute la chaîne la traite par un stride signé.
+- Windows impose des conventions spécifiques que Wine reproduit à l'identique (destination d'un pixel => source réduite de 1 ; absence d'alpha pour un 32 bits créé en BITFIELDS dans les dégradés).
+- Les DC ne sont utilisables que par un thread à la fois (champ `thread`) ; un autre thread reçoit un échec silencieux.
+- `GetImage` sur une surface de fenêtre garde le verrou jusqu'à la libération des bits par l'appelant.
+- La mise à jour de la matrice monde -> viewport re-sélectionne la police et le crayon : leur taille réelle dépend de l'échelle.
+- ExtFloodFill est récursif ligne par ligne : risque de profondeur de pile sur des images complexes.
+
+## Leçons pour ipart
+
+Analyse personnelle à partir de la lecture ; à valider avec les lots Darling (CoreGraphics, Onyx2D).
+
+- Architecture à reproduire : une table de primitives spécialisées par format de pixel, un seul format de description d'image avec stride signé, un clipping fait en amont par liste de rectangles, un suivi de zones sales par opération. Cela correspond à ce que le rendu logiciel d'ipart doit faire pour CGContext / CGBitmapContext et pour le magasin de pixels d'une couche (CALayer).
+- Le modèle « surface de fenêtre » (tampon de pixels partagé + verrou + zone sale + flush périodique) est exactement le modèle ipart « la fenêtre hôte est une surface de pixels » : à reprendre tel quel pour la fenêtre hôte, avec un flush au rythme de la boucle de rendu (CADisplayLink / RunLoop) plutôt qu'un seuil en millisecondes.
+- Ce qui ne se transpose PAS : le rendu de dibdrv est volontairement non anti-aliasé et pixel-exact vis-à-vis de Windows (Bresenham, tables de rop, tramage de palettes 1/4/8 bits). CoreGraphics dessine des chemins anti-aliasés avec alpha prémultiplié et couverture sous-pixel ; il faudra un rastériseur par couverture (non couvert par ce lot) et un seul format principal (BGRA8 prémultiplié, comme `blend_argb` qui est déjà prémultiplié).
+- Les 256 ROP3 et les palettes sont inutiles pour iOS ; en revanche les modes de composition CoreGraphics (CGBlendMode) peuvent s'exprimer sous une forme analogue à (and, xor) pour les modes logiques ; les autres (source-over, multiply...) relèvent d'une primitive de blend comme `blend_rects_8888`.
+- La séparation GetImage / PutImage avec négociation de format (ERROR_BAD_FORMAT, ERROR_TRANSFORM_NOT_SUPPORTED) est un bon modèle pour un moteur à plusieurs backends de pixels (CGImage, CGBitmapContext, surface hôte) : un pont unique de conversion et d'étirement.
+- Texte : cache de polices + cache de glyphes par page de 256 + niveaux de gris à 17 niveaux ou sous-pixel avec rampe gamma : bon modèle pour CoreText / UILabel ; le rasteriseur de glyphes lui-même est ailleurs (FreeType, non lu).
+- Fonctionnalités iOS concernées : CGContext (fill, stroke, clip), CGBitmapContext, CGImage (copie/étirement/blend), CALayer (surface sale), UIView drawRect (clip + zones sales), UILabel / UITextField (texte), UIImageView (étirement/blend), CADisplayLink (flush).
+- À ne pas faire : copier la table des 256 ROP3 ; modéliser le DC comme un objet à état global mutable partagé (la propriété par thread de Wine est une contrainte héritée de Windows) ; mettre le dessin sous un verrou global de surface (préférer une file de rendu).
+
+## Questions ouvertes
+
+- Table des handles GDI (`gdiobj.c`), régions (`region.c`) et chemins (`path.c`) non lus : on ignore comment les régions sont représentées exactement (rectangles triés ?), alors que tout le clipping en dépend.
+- Pilote de polices (`font.c`, `freetype.c`) non lu : le contrat exact entre GetGlyphOutline et le rendu de dibdrv (niveaux de gris, sous-pixel) n'est pas vérifié côté fournisseur.
+- Primitives par format (`primitives.c`) : le détail des conversions, du tramage, de l'étirement et du halftone n'est pas lu.
+- `window_surface` (définie ailleurs, `dce.c`/`ntgdi_private.h`/`window.c`) : contrat exact de `flush` et d'`alpha_mask` non vérifié ici.
+- Comment `update_dc` et `dc->dirty` (région visible de DC de fenêtre) recalculent la visibilité : non lu (`dce.c`).
+
+---
+
+# Annexe : journal de lecture par fichier
+
+Les sections ci-dessous sont le journal pris au fil de la lecture, fichier par fichier ; elles servent de référence détaillée.
 
 ## win32u/bitblt.c (1106 l, lu en entier)
 - Rôle : points d'entrée NtGdiPatBlt, NtGdiBitBlt, NtGdiStretchBlt, NtGdiMaskBlt, NtGdiTransparentBlt, NtGdiAlphaBlend, NtGdiPlgBlt, plus les implémentations de repli du « null driver » (nulldrv_StretchBlt, nulldrv_AlphaBlend, nulldrv_BlendImage, nulldrv_GradientFill, nulldrv_GetPixel) qui ramènent toute opération complexe à deux primitives : GetImage (lire des pixels du DC source) et PutImage (écrire des pixels dans le DC destination).
@@ -106,3 +263,38 @@ Source : wine-mirror/wine, clone superficiel au commit 433ffc8. Les fichiers GDI
   * dibdrv_BlendImage : n'accepte que 32 bits BGRA ; autrement renvoie le format voulu.
   * dibdrv_StretchBlt et dibdrv_AlphaBlend : PAS de code propre ; ils retombent sur les replis du null driver (GetImage de la source + PutImage/stretch_bits/BlendImage vers la destination). Le seul ajustement : destination d'1 pixel => source réduite de 1 pour reproduire Windows.
 - Étirement : calc_1d_stretch_params applique un modèle de Bresenham à un axe : l'axe destination et l'axe source sont vus comme une ligne de pente dst/src ; le clipping de ligne (clip_line) délimite la partie visible ET calcule l'erreur initiale (3dy - 2dx + corrections de début de ligne) ; deux cas : agrandissement (x_major : une source -> plusieurs destinations) ou réduction. stretch_bitmapinfo parcourt les lignes : en agrandissement vertical chaque nouvelle ligne source est étirée par stretch_row puis dupliquée par copy_rect pour les lignes destination suivantes ; en réduction verticale les lignes sont fusionnées selon le mode (STRETCH_DELETESCANS ne garde que la première, autres modes combinent ET/OU/moyenne via keep_dst). Mode HALFTONE délégué à la primitive halftone. Après étirement, le rectangle est restocké en (0,0) comme pour convert_bitmapinfo.
+
+## win32u/dibdrv/objects.c (2274 l, lu en entier : 20-2274)
+- Décomposition ROP2 : les 16 opérations binaires dessin (R2_*) s'écrivent toutes D = (D AND A) XOR X où A et X ne dépendent que de la couleur du motif P. Deux tables de 16 entrées donnent pour chaque rop2 comment obtenir A et X à partir de P (A = (P AND a1) XOR a2, X = (P AND x1) XOR x2, avec a1/a2/x1/x2 valant 0 ou ~0). get_rop_codes les expose ; calc_and_xor_masks produit le couple (and, xor) pour une couleur de pixel donnée. Toute primitive de dessin uni reçoit donc simplement (and, xor) : remplissage = dest = (dest & and) ^ xor. R2_COPYPEN donne and = 0, xor = couleur ; R2_XORPEN donne and = ~0, xor = couleur ; R2_NOP donne and = ~0, xor = 0.
+- Conversion de couleurs : make_rgb_colorref résout PALETTEINDEX (bit 24, palette du DC, repli sur l'entrée 0), DIBINDEX (0x10ff en haut : index direct dans la table de la DIB, le « pixel » est connu d'avance) ou RGB ; get_pixel_color la convertit en valeur de pixel via colorref_to_pixel de la primitive. Pour 1 bit par pixel, règle spéciale : si le premier plan correspond exactement à l'une des deux entrées de la table, on la prend ; sinon l'arrière-plan du DC est mappé à l'entrée la plus proche et le premier plan prend l'autre.
+- get_color_masks : masques (and, xor) du premier plan ET de l'arrière-plan (mode OPAQUE : couleur de fond du DC ; TRANSPARENT : masque neutre and = ~0, xor = 0) ; sert aux hachures et pointillés (les trous du pointillé sont dessinés avec la couleur de fond sauf crayon étendu ou mode transparent).
+- Lignes : chaque ligne est décrite par les paramètres de Bresenham : octant (huit octants numérotés depuis l'axe x positif dans le sens horaire, masques de propriété : x majeur, pente positive, x croissant, y croissant), biais (octants 3, 5, 6, 8 ont un biais de 1 pour que le tracé soit identique quel que soit le sens, comme Windows), erreurs err_start/err_add_1/err_add_2. clip_line (long commentaire de démonstration dans la source) clippe un segment sur un rectangle en conservant EXACTEMENT les pixels que le tracé non clippé aurait allumés : il calcule, pour chaque bord franchi, le point d'entrée par division entière avec plafond ou plancher selon l'octant, en 64 bits ; retourne 0 (rejet), 1 (clippé), 2 (non clippé). Coordonnées démesurées ramenées par division par 8 (crop_coords).
+- Crayon uni 1 pixel (solid_pen_lines/solid_pen_line) : horizontale et verticale => un rectangle solid_rects clippé ; oblique => pour chaque rectangle du clip, clip_line puis solid_line de la primitive avec l'erreur de départ recalculée (m, n = décalage par le clipping) ; le dernier pixel du segment n'est PAS tracé (convention Windows : la ligne exclut sa fin), ce qui permet de chaîner des segments sans double tracé en rop XOR. Variante « région » (solid_pen_line_region) : produit une région au lieu de dessiner, utilisée pour les chemins et crayons larges.
+- Pointillés : dash_pattern/dash_pos : état de position dans le motif conservé ENTRE les segments d'une polyligne (reset_dash_origin à chaque début d'objet). skip_dash avance dans le motif (modulo total_len) en alternant marque/vide ; dashed_pen_line traite horizontale, verticale et oblique (callback pixel par pixel via bres_line_with_bias), toujours dans le sens de tracé : en tracé inversé le motif est parcouru depuis l'autre extrémité. Motifs cosmétiques (longueurs 18/6, 3/3, 9/6/3/6, 9/3/3/3/3/3) et géométriques (3/1, 1/1, ...) ; scale_dash_pattern les multiplie par la largeur du crayon et raccourcit les tirets pour laisser la place des embouts non plats. PS_USERSTYLE copie les 1 à 16 entrées de l'utilisateur ; un nombre impair d'entrées double la longueur totale ; cosmétique x3 en pixels.
+- Crayons larges ou géométriques : tout est construit comme une RÉGION (jamais de remplissage direct) : wide_line_segment construit pour chaque segment un rectangle (horizontal/vertical) ou un parallélogramme (oblique : demi-largeurs arrondies de façon asymétrique « narrow/wide » pour respecter les arrondis de Windows), avec prolongement pour les embouts carrés ; add_cap (embout rond = région elliptique translatée sur l'extrémité ; plat et carré déjà traités) ; add_join (jointure ronde = même disque ; biseau = quadrilatère ; onglet = pentagone d'intersection des deux bords, calculé par résolution d'un système 2x2, refusé et converti en biseau si la distance dépasse miter_limit x largeur / 2). wide_line_segments enchaîne segments, jointures et embouts ; dashed_wide_pen_lines coupe la polyligne en tirets selon la longueur euclidienne (hypot) puis appelle le même assemblage pour chaque tiret, en reliant le dernier tiret au premier pour une figure fermée.
+- Largeur du crayon : get_pen_device_width transforme la largeur logique en pixels (distance euclidienne du vecteur (largeur, 0) transformé, minimum 1) ; largeur 0 => 1.
+- dibdrv_SelectPen : lit le crayon via ExtGetObject (LOGPEN ou EXTLOGPEN) ; choisit `pen_lines` : null_pen_lines (PS_NULL), solid_pen_lines (largeur 1) ou wide_pen_lines, dashed_pen_lines ou dashed_wide_pen_lines ; `pen_uses_region` = géométrique ou largeur > 1 ; le pinceau du crayon est un dib_brush distinct (pen_brush) qui permet des crayons à motif ; PS_INSIDEFRAME traité comme solide ici (le décalage est fait par les formes). Un crayon cosmétique étendu a toujours largeur 1. Les crayons stock DC_PEN suivent pen_color du DC (dibdrv_SetDCPenColor).
+- Pinceaux : trois stratégies selon le style, choisies à la sélection (select_brush) dans le champ `rects` :
+  * solid_brush : couleur unie -> fill_with_pixel (solid_rects).
+  * pattern_brush : toute autre chose (motif DIB, hachures, uni qui demande un tramage). Matérialisation PARESSEUSE : la première utilisation (et à chaque changement de rop2, car les masques sont pré-calculés POUR UN ROP) construit les masques and/xor du pinceau ; si le rop est COPYPEN les bits du motif sont utilisés directement. needs_reselect : si la couleur dépend d'une palette ou des couleurs du DC (PALETTEINDEX, texte/fond pour un motif monochrome), le pinceau matérialisé est jeté après usage pour être recalculé au prochain dessin.
+  * null_brush : BS_NULL, ne fait rien.
+- Hachures : six motifs 8x8 bits (horizontal, vertical, diagonales avant/arrière, croix, croix diagonale) ; create_hatch_brush_bits calcule les masques premier plan/arrière-plan et les fait écrire par la primitive du format (create_rop_masks) sur un motif 8x8 de la profondeur de la destination.
+- Tramage de couleur unie : sur une DIB 1, 4 ou 8 bits SANS table de couleurs propre, une couleur absente de la palette par défaut est tramée par motif 8x8 (brush_needs_dithering, create_dither_masks).
+- Motifs DIB : select_pattern_brush convertit le motif (DIB_PAL_COLORS résolu via la palette du DC ; bitmap monochrome « DDB » colorée par texte/fond du DC) vers le format de la destination (convert_to avec dither si un des deux côtés est 1 bit) ou l'utilise tel quel si le format correspond (matching_pattern_format).
+- dibdrv_SetDCBrushColor : réinstalle un pinceau solide si le pinceau courant est DC_BRUSH.
+
+## win32u/dibdrv/graphics.c (1617 l, lu en entier : 20-1617)
+- Motif commun à TOUTES les formes (Rectangle, RoundRect, Ellipse, Arc, Chord, Pie, PolyPolygon, FillPath, StrokeAndFillPath) : 1) convertir en coordonnées périphérique (lp_to_dp ; en mode RTL un décalage de 1 pixel est appliqué avant le miroir) ; 2) construire le contour comme liste de points ; 3) si le crayon est « à région » (géométrique ou largeur > 1) : le contour devient une REGION `outline` (via pen_lines avec région) ; sinon il est tracé directement pixel par pixel ; 4) l'intérieur est une région `interior` (polygone rempli par create_polypolygon_region avec règle ALTERNATE ou WINDING, ou région de rectangle arrondi) ; 5) si crayon à région : interior = interior MOINS outline (le crayon est dessiné par-dessus, jamais de double application, important pour les rops XOR et le tramage) ; sinon l'intérieur est peint AVANT le contour pour que le contour le recouvre ; 6) peinture finale par pen_region / brush_region = intersection avec le clip du DC puis brush->rects sur les rectangles de la région (aucun pixel n'est écrit hors de solid_rects / pattern_rects / copy_rect...). 7) add_pen_lines_bounds met à jour la boîte englobante modifiée avec une heuristique de marge dépendant de largeur, jointure (onglet : x5) et embout, plus l'étendue réelle de la région.
+- Ellipse : algorithme de Zingl (une seule passe par quadrant avec erreur 64 bits) : ellipse_first_quadrant renvoie les points du premier quadrant ; RoundRect applique miroirs horizontal et vertical sur ces points (en évitant de dupliquer le point central selon la parité) en tenant compte du sens (arc_direction) ; Ellipse = RoundRect avec ellipse_width/height = taille complète ; si ellipse_width ou height <= 2 retombe sur Rectangle. Arcs : get_arc_points mappe les angles de début/fin (donnés par des points, pas des angles) en positions sur le quadrant par produit en croix (find_intersection), parcourt les quadrants dans le sens horaire ou antihoraire ; extra_lines : -1 ArcTo (part de la position courante), 0 Arc, 1 Chord (ferme par la corde), 2 Pie (passe par le centre).
+- Rectangle : crayon dans le cadre (PS_INSIDEFRAME) rétrécit le rectangle de demi-largeur ; sens horaire/antihoraire change le point de départ (important pour pointillés) ; sans région, l'intérieur est le rectangle rétréci de la largeur du crayon ; en GM_ADVANCED passe par PolyPolygon (transformation arbitraire).
+- PatBlt : rop2 équivalent calculé en ignorant la source (get_rop2_from_rop) ; cas noir/blanc/inversion sans pinceau via solid_rects ; sinon pinceau avec le rop2 et l'origine du pinceau du DC. PaintRgn : chaque rectangle de la région converti en coordonnées périphérique puis peint par le pinceau. SetPixel : un pixel via fill_with_pixel (pas de tramage 1 bit comme les autres couleurs de premier plan). GetPixel : lecture et conversion pixel -> COLORREF, CLR_INVALID hors clip. LineTo : tracé depuis la position courante avec dash reset.
+- ExtFloodFill : remplissage par balayage de lignes : fill_row étend la ligne vers la gauche et la droite tant que les pixels sont « intérieurs » (égaux à la couleur de départ en FLOODFILLSURFACE, différents de la couleur de bordure en FLOODFILLBORDER, ET dans le clip du DC), ajoute la ligne à une REGION résultat et rappelle récursivement pour les lignes voisines (ne retraite pas une ligne déjà dans la région) ; la région finale est peinte avec le pinceau. Algorithme récursif en profondeur potentiellement coûteux en pile.
+- Texte : dibdrv ne rasterise pas les glyphes lui-même : il demande à la couche police (GetGlyphOutline avec les drapeaux d'anti-aliasing GGO_BITMAP, GRAY2/4/8, GRAY16 Wine, ou sous-pixel HRGB/HBGR/VRGB/VBGR) puis compose. cache de polices `cached_font` (liste globale protégée par mutex, comptée en références, clé = LOGFONT sans le nom + nom insensible à la casse + matrice du DC (sans translation) + drapeaux AA ; 5 polices inutilisées conservées au minimum) contenant un cache de glyphes en pages de 256 (deux types : indices de glyphes et caractères) rempli par comparaison-échange atomique (accès sans verrou en lecture) ; cache_glyph_bitmap convertit les glyphes non anti-aliasés 1 bit en 8 bits (0 ou 0x10, soit niveaux 0 et 16 de l'échelle à 17 niveaux), essaie l'indice demandé puis, si absent, l'indice 0 puis l'espace 0x20. Rampe d'intensité à 17 niveaux (ramp[17], loi de puissance ~0,43) : pour chaque composante de la couleur de texte et chaque niveau de glyphe, get_range calcule min/max de l'intensité destination (interpolation vers l'arrière-plan 0 ou 0xff) puis la primitive interpole entre ces bornes selon l'intensité de l'arrière-plan réel ; pour le sous-pixel, rampe gamma du DC (font_gamma_ramp). render_string place chaque glyphe (origine, black box), avance par gmCellInc ou par le tableau dx (ETO_PDY : paires dx, dy), et dessine par rectangle de clip via draw_glyph / draw_subpixel_glyph.
+- dibdrv_ExtTextOut : ETO_OPAQUE remplit d'abord le rectangle avec la couleur de fond (masque and = 0, xor = couleur ; pour 1 bit, inversé si texte != fond), ETO_CLIPPED restreint au rectangle, bounds mis à jour ; ne fait RIEN si aucune police n'est sélectionnée. dibdrv_SelectFont force GGO_BITMAP (pas d'AA) en <= 8 bits, délègue au pilote inférieur (la couche police) puis met à jour le cache. render_aa_text_bitmapinfo : même rendu mais vers une image arbitraire (utilisé pour le texte AA sur autre chose qu'un DC dibdrv, > 8 bpp seulement).
+
+## win32u/dibdrv/primitives.c (8244 l, CATALOGUÉ ; lecture partielle : l.255-330, 4600-4730, 6120-6200, 8048-8092 seulement)
+- Rôle : implémentations des `primitive_funcs` pour chaque format de pixel (1, 4, 8, 16 [masques], 555, 24, 32 [masques], 8888), plus la version nulle. Nomenclature : solid_rects_N, solid_line_N, pattern_rects_N, copy_rect_N, blend_rects_N, gradient_rect_N, mask_rect_N, draw_glyph_N, draw_subpixel_glyph_N, get_pixel_N, colorref_to_pixel_*, pixel_to_colorref_*, convert_to_N, create_rop_masks_N, create_dither_masks_N, stretch_row_N, shrink_row_N, halftone_N. Les tables funcs_8888, funcs_32, funcs_24, etc. sont en fin de fichier (l.8048 et suivantes).
+- Lu : solid_rects_32 : pour chaque rectangle non vide, si and != 0 applique dest = (dest & and) ^ xor pixel par pixel, sinon remplit chaque ligne par un memset 32 bits de xor (cas COPYPEN, le plus fréquent). Le pas de ligne est stride/4 avec stride éventuellement négatif. solid_rects_24 : trois masques de 32 bits décalés pour écrire par triplets de pixels alignés sur 4 octets, cas particulier des lignes tenant dans un même triplet.
+- Lu : formules d'alpha blend 32 bits (BGRA, alpha PRÉMULTIPLIÉ) : avec alpha source par pixel : résultat = src + dst x (255 - alpha) / 255 (arrondi +127), canal par canal, alpha compris ; avec en plus un alpha constant : la source est d'abord multipliée par l'alpha constant (arrondi +127 sur /255) puis même formule ; sans alpha par pixel (AC_SRC_ALPHA absent) : interpolation (src x a + dst x (255 - a) + 127) / 255, et alpha de destination mis à 255 si la source est BITFIELDS (pas d'alpha). blend_rects_8888 choisit le cas selon AlphaFormat, SourceConstantAlpha et la compression de la source.
+- Lu : draw_glyph_8888 : le glyphe est à 8 bits à 17 niveaux (0..16) ; niveau <= 1 : pixel ignoré, niveau >= 16 : pixel remplacé par la couleur de texte, sinon composition par aa_rgb avec la table min/max d'intensité calculée dans graphics.c (interpolation vers min ou max selon la luminosité du fond, de sorte que texte = fond donne fond).
+- Non lu : toutes les autres primitives (copie avec recouvrement et alignements de bits en 1 bpp, conversions de format et tramage, étirement/réduction de lignes, halftone, dégradés, lignes de Bresenham par format, masques de motifs, glyphes sous-pixel, tramages 1/4/8 bits).
