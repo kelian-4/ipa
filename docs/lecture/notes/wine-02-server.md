@@ -465,3 +465,435 @@ Licence : LGPL Wine + licences MIT-style (X Consortium, Digital) héritées du c
 - Opérations : intersection (rapide si extents disjointes → vide), soustraction (copie si extents disjointes), union (cas dégénérés : identique, un vide, un seul rectangle englobant l'autre), xor (= deux soustractions puis union), offset, miroir (inversion de l'ordre à l'intérieur de chaque bande + miroir de chaque rect), mise à l'échelle DPI, copie, égalité (comparaison rect par rect), point_in_region (parcours linéaire avec sorties anticipées), rect_in_region (intersection partielle non vide).
 - Entrée client : `create_region_from_req_data` valide strictement les rectangles reçus (non vides, ordonnés, même bande = même extension verticale et x strictement croissants) sinon INVALID_PARAMETER ; une région vide s'écrit par un seul rectangle tout à zéro. Sortie : `get_region_data[_and_free]` renvoie un tableau de rectangles ; région vide = un seul rectangle nul ; BUFFER_OVERFLOW avec `total_size` si le client n'a pas prévu assez.
 - Utilisation : exclusivement window.c (update regions, visible regions, régions de forme). Tout est en entiers 32 bits ; pas de gestion d'antialiasing ni de courbes : seulement des rectangles.
+
+## BRUT : mutex.c (297 l.), semaphore.c (259 l.), inproc_sync.c (290 l.) — lus en entier
+
+### Principe commun : objet « façade » + objet de synchronisation interne
+- Chaque événement/mutex/sémaphore visible par l'application est en réalité DEUX objets serveur : une façade (`struct mutex`, `struct semaphore`) qui porte le nom, le type NT, les droits et la table de handles, et un objet `*_sync` (non nommé, type `no_type`) qui porte l'état d'attente. La façade n'a pas de file d'attente propre : son `get_sync` renvoie (avec grab) le sync, et c'est ce sync que `wait_on_handles` (thread.c) enregistre dans la `wait_queue`. Raison : pouvoir remplacer l'implémentation d'attente (ici : implémentation « serveur » ou implémentation noyau `/dev/ntsync`) sans toucher aux handles ni aux noms.
+- `create_mutex_sync` / `create_semaphore_sync` testent `get_inproc_device_fd() >= 0` : si le noyau Linux expose le périphérique ntsync, le sync est créé comme `inproc_sync` (un fd de périphérique) et le serveur ne fait plus l'attente lui-même ; sinon on utilise le sync purement serveur.
+- Les opérations `signal` des façades n'existent que pour la voie serveur (assert « jamais appelé avec un sync inproc ») ; les handlers `release_mutex`, `release_semaphore`, `query_*` assertent la même chose : en mode inproc, le client agit directement sur le fd ntsync et ne passe plus par ces requêtes.
+
+### mutex.c
+- Type NT « Mutant », droits : lecture = QUERY_STATE ; écriture = droits standard d'écriture ; exécution = SYNCHRONIZE.
+- `mutex_sync` : propriétaire (thread), compteur de récursion `count`, drapeau `abandoned`, maillon dans la liste `mutex_list` du thread propriétaire.
+- Sémantique : `signaled` = vrai si count nul OU si le thread qui attend est déjà propriétaire (récursivité) ; `satisfied` = `do_grab` pour le thread de l'entrée d'attente, puis, si abandonné, marque l'attente comme « abandonnée » (`make_wait_abandoned` → STATUS_ABANDONED_WAIT_0) et efface le drapeau. `do_grab` : premier acquis → grab de l'objet (le propriétaire tient une référence), pose owner, ajoute en tête de la liste du thread. `do_release(count)` : STATUS_MUTANT_NOT_OWNED si non propriétaire ; quand le compteur atteint 0 : retire de la liste, owner nul, `wake_up(…, 0)` (0 = pas de limite de réveils... en pratique un seul acquéreur le prendra car satisfied change l'état), release de la référence.
+- `abandon_mutexes(thread)` (appelé à la mort du thread, thread.c:kill_thread) : pour chaque mutex possédé, abandoned=1 puis libération complète (count entier) ; ensuite appelle aussi `abandon_inproc_mutexes` pour les mutex ntsync.
+- Requêtes : `create_mutex` (champ `owned` : propriétaire initial = thread courant), `open_mutex`, `release_mutex` (renvoie prev_count, ne vérifie pas d'accès particulier : droit 0), `query_mutex` (count, owned = « le thread courant est propriétaire », abandoned). Le signal générique (`signal_and_wait`) via `mutex_signal` exige SYNCHRONIZE (curieusement) et relâche d'une unité.
+- Dépassement du compteur de récursion : FIXME dans le code (non géré).
+
+### semaphore.c
+- Type « Semaphore », droits QUERY_STATE / MODIFY_STATE.
+- `semaphore_sync` : count, max. `signaled` = count > 0 ; `satisfied` décrémente. `release_semaphore(count)` : renvoie l'ancienne valeur ; STATUS_SEMAPHORE_LIMIT_EXCEEDED en cas de dépassement de max OU de débordement arithmétique ; si le compteur était 0, réveille jusqu'à `count` threads ; s'il était > 0, aucun thread ne peut attendre donc on ajoute simplement (invariant : file d'attente non vide ⇒ count == 0).
+- `create_semaphore` : initial ≤ max et max ≠ 0 sinon INVALID_PARAMETER. `release_semaphore` exige MODIFY_STATE ; le signal générique aussi.
+
+### inproc_sync.c (synchronisation « en processus » basée sur le noyau Linux ntsync)
+- Conditionné par la présence des définitions ntsync à la compilation ; sinon toutes les fonctions sont des coquilles vides (retour -1/NULL) et `get_inproc_sync_fd` répond STATUS_NOT_IMPLEMENTED. Le périphérique `/dev/ntsync` est ouvert paresseusement une seule fois (valeur sentinelle -2 = pas encore tenté).
+- `inproc_sync` : type (INTERNAL, EVENT, MUTEX, SEMAPHORE), fd du noyau, maillon dans la liste globale des mutex inproc. Création par ioctl dédiés (event avec manual/signaled, mutex avec owner/count, sémaphore avec count/max) ; échec ⇒ STATUS_TOO_MANY_OPENED_FILES. `INTERNAL` = sync des objets process/thread/startup_info etc. (jamais exposé comme type d'event).
+- Pour événements : `signal_inproc_sync` / `reset_inproc_sync` par ioctl SET/RESET ; ce sont les seules opérations serveur (le signal générique n'est appelé qu'avec 0 ou 1 pour ce type d'objet).
+- Mutex : à la mort d'un thread, le serveur ioctl `MUTEX_KILL` sur TOUS les mutex inproc avec le tid (parcours de la liste globale) : le noyau marque abandonnés ceux qui appartiennent à ce tid.
+- Requête `get_inproc_sync_fd` : résout le handle (droit 0, tout type), renvoie le masque d'accès du handle et le type, puis envoie le fd ntsync au client par SCM_RIGHTS (`send_client_fd`) ; le client attend alors directement sur ce fd sans aller-retour serveur. Objets sans sync inproc → NOT_IMPLEMENTED (le client doit retomber sur `select`).
+
+## BRUT : main.c (271 l.) et signal.c (302 l.) — lus en entier
+
+### main.c
+- Options : -d[n] (niveau de debug), -f (avant-plan), -h, -k[n] (tue le serveur courant avec signal optionnel), -p[n] (mode persistant : délai du master socket en secondes ou infini ; défaut 3 s), -v, -w (attendre la fin du serveur). L'analyse des options est faite à la main (préfixe unique des options longues accepté, arguments optionnels collés).
+- Variables globales : `debug_level`, `foreground`, `master_socket_timeout` (négatif = relatif, en 100 ns).
+- Séquence de démarrage de `main` : stderr en ligne-tamponné ; SIGPIPE ignoré (les écritures vers pipes morts doivent renvoyer EPIPE) ; handlers temporaires HUP/INT/QUIT/TERM/ABRT qui font `exit(1)` pour que les atexit (nettoyage du socket) s'exécutent ; `init_limits` (relève RLIMIT_NOFILE au maximum, repli macOS via sysctl maxfilesperproc) ; `sock_init` (détection du comportement poll de demi-fermeture) ; `open_master_socket` (request.c) ; `set_current_time` ; `init_signals` ; `init_memory` (mémoire partagée de session) ; `init_directories` (arbre d'espaces de noms, avec table d'internationalisation chargée par `load_intl_file`) ; `init_threading` ; `init_registry` ; `main_loop` (fd.c : poll central + timers). Il ne retourne qu'après `exit`.
+
+### signal.c : signaux transformés en événements de la boucle poll
+- Technique « self-pipe » : pour chaque signal géré (HUP, TERM/QUIT, INT, CHLD, IO) un objet `handler` contient un pipe ; le gestionnaire de signal Unix n'écrit qu'un octet (une seule fois tant que `pending` ; indicateur volatile) ; la boucle poll lit l'octet et appelle le callback dans le contexte normal du serveur (donc sans réentrance). Les handlers sont permanents.
+- Callbacks : SIGHUP → dump des objets (build debug) ; SIGTERM/SIGQUIT → `flush_registry` puis exit(1) ; SIGINT → `shutdown_master_socket` (arrêt propre : le serveur cesse d'accepter) ; SIGCHLD → `sigchld_callback` (process.c/ptrace : surveille enfants) ; SIGIO → `sigio_callback` + appel direct `do_change_notify(si_fd)` dans le gestionnaire lui-même quand l'infos si_fd est disponible (c'est le mécanisme des notifications de répertoire via F_NOTIFY, voir change.c). SIGALRM positionne seulement un drapeau `watchdog` ; `start_watchdog/stop_watchdog` arment alarm(3) : un watchdog de 3 s utilisé autour d'opérations potentiellement bloquantes (ex. ptrace/get_inode) pour détecter le blocage.
+- Les signaux gérés bloquent mutuellement (sa_mask) la même famille ; le signal pthread-cancel de linuxthreads traité comme SIGCHLD. SIGXFSZ ignoré. SIGSEGV : handler qui n'est installé que si les core dumps sont désactivés (message conseillant d'activer les coredumps puis abort()).
+- Erreur de poll sur le pipe d'un handler : message et release de l'objet (« ne devrait pas arriver »).
+
+## BRUT : symlink.c (233 l.) — lu en entier
+- Objet `symlink` : cible textuelle (UTF-16) + longueur. Type NT « SymbolicLink », droit QUERY. Un « root symlink » (cible vide) pointe sur la racine globale du namespace (`get_root_directory`).
+- `lookup_name` du symlink : quand un chemin traverse un lien, la cible est résolue depuis la racine (chemin absolu) via `lookup_named_object` ; si un suffixe reste non résolu après la cible → STATUS_OBJECT_PATH_NOT_FOUND ; flag OBJ_OPENLINK avec nom restant vide = ne pas suivre (ouvrir le lien lui-même) ; un lien qui est la racine de la recherche n'est pas suivi (évite la boucle). La récursion globale est bornée à 32 (object.c).
+- Constructeurs internes : `create_root_symlink`, `create_symlink(root, nom, cible)` (cible non vide), `create_obj_symlink` (cible = nom complet d'un objet existant, obtenu par `get_full_name` ou le défaut).
+- Requêtes : `create_symlink` (la cible suit les attributs dans le VARARG, tronquée à un nombre pair d'octets ; OBJ_OPENLINK forcé ; si création réussie sur un objet déjà existant le statut informatif est effacé), `open_symlink`, `query_symlink` (renvoie la taille totale ; BUFFER_TOO_SMALL si le tampon client est trop petit, sans écrire).
+
+## BRUT : directory.c (670 l.) — lu en entier
+
+### Espace de noms NT
+- Deux types d'objets : `object_type` (une entrée par type dans `\ObjectTypes`, sans état) et `directory` (un `struct namespace` = table de hachage de listes de noms, taille 7 par défaut, 37 pour `BaseNamedObjects` des sessions > 0 car elle accueille beaucoup d'objets).
+- `directory_lookup_name` : prend le premier élément du chemin (jusqu'à l'antislash), cherche dans la table (sensibilité à la casse selon OBJ_CASE_INSENSITIVE) ; si trouvé, consomme l'élément et le séparateur ; si non trouvé : double antislash → OBJECT_NAME_INVALID ; il reste des éléments → OBJECT_PATH_NOT_FOUND ; dernier élément absent → renvoie simplement NULL (création possible). Nom nul = ouvrir le répertoire lui-même.
+- `directory_link_name` : lie un objet dans la table d'un répertoire parent (type mismatch si le parent n'est pas un répertoire) et garde une référence sur le parent.
+- Statut de la racine : `root_directory` (nom vide) ; `get_root_directory` (grab), `get_directory_obj` (handle de répertoire sans droit requis, utilisé pour les racines de lookup).
+
+### Arborescence créée par `init_directories` (au démarrage)
+- Sous la racine : `\Driver`, `\Device`, `\ObjectTypes`, `\KernelObjects`, `\??` (« global DosDevices »), `\NLS`, `\Sessions`, `\BaseNamedObjects` (global, session 0), `\Windows` (session 0).
+- Devices : NamedPipe, MailSlot, Null (périphérique unix sur /dev/null), ConDrv (console), Afd (sockets).
+- `create_session(id)` : crée `\Sessions\<id>` avec `DosDevices`, et `BaseNamedObjects` + `Windows\WindowStations` ; pour la session 0 ces répertoires sont à la racine et la session contient des liens symboliques vers eux ; dans `BaseNamedObjects` : liens `Global` (vers le BNO global), `Local` (vers lui-même), `Session` (vers `\Sessions\BNOLINKS`) ; `BNOLINKS\<id>` pointe sur le BNO de la session. La session par défaut (`default_session_id`) est créée aussi.
+- Liens symboliques dans `\??` : `GLOBALROOT` (racine), `Global`, `NUL`, `PIPE`, `MAILSLOT`, `CONIN$`, `CONOUT$`, `CON` (vers `\Device\ConDrv\...`) ; `DosDevices` à la racine vers `\??`.
+- Objets noyau pré-créés dans `\KernelObjects` : six événements de condition mémoire (Low*/High* pour mémoire, paged pool, non-paged pool, manual-reset ; les « High » initialement signalés), un keyed event de manque de mémoire de section critique, mappings `__wine_user_shared_data`, `__wine_session` (mémoire partagée de session), et `NlsSectionLANG_INTL` dans `\NLS` (depuis le fichier de table intl). Création des tables d'atomes global et utilisateur.
+- Tous ces objets sont permanents (OBJ_PERMANENT).
+- Les types déclarés (liste dans `types[]`) reçoivent un index stable (position dans le tableau) exposé par `get_object_type(s)`.
+
+### Requêtes
+- `create_directory`, `open_directory` ; `get_directory_entries` : énumère par index (curseur = index linéaire dans la table de hachage, `find_object_index`) jusqu'à max_count ou débordement du tampon (alors STATUS_MORE_ENTRIES), renvoie pour chaque entrée un en-tête + nom + nom de type, chaque entrée alignée sur 4, plus la longueur totale. `get_object_type` (un objet) et `get_object_types` (tous) renvoient les infos du `type_descr` : nom, index, compteurs d'objets/handles (courants et maxima), accès valides, mapping générique ; BUFFER_OVERFLOW si le tampon est trop petit.
+
+## BRUT : file.c (689 l.) — lu en entier
+
+- `struct file` : fd serveur, masque d'accès, mode Unix (stat), uid, liste de « kernel objects ». Type NT « File » (droits génériques FILE_GENERIC_*). Sa vtable d'objet délègue : `get_sync` = celui du fd (`default_fd_get_sync`), nom complet = celui du fd, `lookup_name` ne résout que « soi-même » (tout sous-chemin → PATH_NOT_FOUND), `open_file` rouvre le même fichier par son nom Unix avec FILE_OPEN. Vtable fd : tout est « par défaut » (file info, ioctl, queue_async).
+- Création : `create_file_for_fd(fd)` (fstat, `allow_fd_caching` : le client peut conserver l'fd), `create_file_for_fd_obj` (duplication d'un objet fd), `create_file_obj` (enveloppe un fd déjà ouvert par `open_fd`).
+- `create_file` (cœur de NtCreateFile) : valide la cohérence chemin Unix / nom NT (`(nom Unix commence par / ) XOR (pas de racine)` : sans racine, chemin Unix absolu et nom NT commençant par `\` ; avec racine, relatifs), sinon OBJECT_PATH_SYNTAX_BAD. Calcule le mode Unix de création : depuis le SD si fourni (`sd_to_mode`), sinon 0666/0777 (0444/0555 si attribut read-only) ; les fichiers .exe/.com reçoivent les bits d'exécution là où la lecture est permise. Le droit d'accès est converti en droits spécifiques par le mapping, puis `open_fd` (fd.c) applique disposition (FILE_OPEN, CREATE, OVERWRITE...), partage et options ; selon le mode obtenu on fabrique un objet `dir` (répertoire), un `serial` (caractère + test série) ou un `file`.
+- Mapping sécurité NT ↔ permissions Unix : `mode_to_sd` fabrique un SD synthétique (DACL) à partir du mode : ACE Local System tout accès (toujours), ACE propriétaire (lecture/exécution/écriture selon bits user + WRITE_DAC|WRITE_OWNER), ACE de REFUS pour le propriétaire si groupe/autres ont un droit que l'utilisateur n'a pas (précaution d'appartenance à un groupe ; jamais de refus des droits standard), ACE Everyone selon bits « other ». Les répertoires reçoivent des drapeaux d'héritage. `sd_to_mode` fait l'inverse en parcourant la DACL (ordre : un refus retire des bits « disponibles », un autorisé les ajoute, par type de principal : Everyone → ugo, propriétaire+groupe du token → ug, propriétaire seul → u ; pas d'ACL = tout permis). `file_get_sd` régénère le SD seulement si mode ou uid ont changé depuis la dernière fois ; `file_set_sd` ne gère que DACL (→ fchmod, en préservant setuid/setgid/sticky) ; owner : fchown non implémenté (FIXME) ; group et SACL ignorés.
+- `file_set_error` : table errno → NTSTATUS (ETXTBSY/EAGAIN → SHARING_VIOLATION, EACCES/EPERM/EROFS/ESRCH → ACCESS_DENIED, ENOENT → NO_SUCH_FILE, EEXIST → NAME_COLLISION, ENOSPC → DISK_FULL, EBUSY → FILE_LOCK_CONFLICT, ENOTEMPTY → DIRECTORY_NOT_EMPTY, EXDEV → NOT_SAME_DEVICE, ELOOP → REPARSE_POINT_NOT_RESOLVED, EIO → ACCESS_VIOLATION...) ; erreur inconnue → UNSUCCESSFUL avec message.
+- Requêtes : `create_file` (disposition hors plage → INVALID_PARAMETER ; racine éventuelle = un handle de répertoire dont on prend l'fd ; le nom Unix arrive dans le VARARG après les attributs ; le handle est alloué avec l'accès demandé), `alloc_file_handle` (le client a ouvert lui-même un fd Unix et le passe en vol : le serveur crée l'objet fichier avec partage READ|WRITE), `lock_file` (verrou d'intervalle, éventuellement bloquant : renvoie un handle d'attente + indicateur overlapped), `unlock_file`.
+
+## BRUT : mapping.c (1866 l.) — lu en entier
+
+### Rôle
+Objets « section » NT (type `Section`) et leurs vues dans l'espace d'adressage client. Le serveur NE mappe PAS dans le client : le client fait lui-même mmap ; le serveur tient la comptabilité (qui a mappé quoi, où), valide les plages, décide des adresses de base d'images PE, analyse les en-têtes PE et héberge la mémoire partagée de session.
+
+### Structures
+- `mapping` : taille, drapeaux SEC_* (FILE, IMAGE, COMMIT, RESERVE...), fd du fichier ou d'un fichier temporaire anonyme, `pe_image_info` (pour images), liste de plages « committed » (objet `ranges` : tableau trié de [début,fin[, fusion des plages adjacentes), `shared_map` (fichier temporaire contenant les sections PE « shared+writable »), nom d'export et ressource version (pour DLL).
+- `memory_view` (par processus, liste `process->views`) : base client, taille, offset de départ dans le mapping, fd, plages committed (référence partagée), shared, info image, nom (pour builtins « .so » sans fd). La vue de l'exécutable principal est mise en TÊTE de liste (`get_exe_view`).
+- `shared_map` : liste globale ; recherche d'un partage existant par identité de fichier (`is_same_file_fd`) afin que tous les processus qui chargent la même DLL partagent les sections partagées.
+- `addr_range` ×2 (32 et 64 bits) : listes triées de plages libres pour attribuer des adresses de base aux DLL (réserve initiale 0x60000000.. avec décalage aléatoire, et 0x600000000000.. en 64 bits) ; `free_map_addr` fusionne avec les voisins. Les exe reçoivent une adresse aléatoire dans des fenêtres fixes (selon que la base préférée est 32 bits, entre 256 Mo et 512 Mo, ou 64 bits dans 0x7ff6.. ) alignée sur la granularité 64 Kio.
+
+### Création d'un mapping (`mapping_init`)
+- `get_mapping_flags` : valide les combinaisons SEC_IMAGE (exige un handle fichier), SEC_COMMIT/RESERVE, refus des grandes pages.
+- Avec fichier : l'fd est obtenu via un droit d'accès « magique » (FILE_MAPPING_ACCESS / IMAGE / WRITE) pour que le partage de fichier suive les règles spéciales des mappings ; taille nulle → taille du fichier (fichier vide → MAPPED_FILE_SIZE_ZERO) ; taille demandée > fichier → agrandit le fichier (grow_file) seulement si droit d'écriture, sinon SECTION_TOO_BIG ; limite 2^54.
+- Anonyme : taille obligatoire, arrondie à la page, fichier temporaire créé par `memfd_create` (Linux) ou fichier dans le répertoire du serveur / de config (test que le répertoire autorise l'exécution mmap, sinon bascule), aussitôt unlinké ; si SEC_RESERVE : liste de plages committed vide (tout non commité au départ).
+- `grow_file` : étend en écrivant un octet puis tronque, pour contourner les ftruncate incapables d'agrandir.
+
+### Analyse d'image PE (`get_image_params`)
+Valide en suivant une cascade d'erreurs NT précises : fichier vide → INVALID_FILE_FOR_SECTION ; pas de signature MZ → INVALID_IMAGE_NOT_MZ ; offset PE hors limite ou lecture courte → INVALID_IMAGE_PROTECT ; signature NE/OS2 distinguée (win16 → INVALID_IMAGE_WIN_16, autre → NE_FORMAT) ; magic optionnel 32/64 bits, machine supportée (`is_machine_supported`, 32/64), contraintes plus strictes hors x86 (alignement de section multiple de page, NX_COMPAT et DYNAMIC_BASE requis). Remplit : base, entrée, taille image, alignement, piles reserve/commit, sous-système et versions, caractéristiques DLL, contient du code, taille des en-têtes, checksum, offsets debug, machine, signatures « Wine builtin / placeholder DLL » (dans les 32 octets suivant l'en-tête DOS), drapeaux image (mappé à plat si alignement non page, relocation dynamique si DYNAMIC_BASE sans RELOCS_STRIPPED et (reloc ou code) et pas CLR, ComPlus IL-only/native-ready/prefer32 selon le CLR header, hybride ARM64X/CHPE via le LOAD_CONFIG). Lit les en-têtes de sections, calcule `header_map_size`, exige que les en-têtes de sections tiennent dans l'image. Pour builtin/fakedll : charge le nom d'export (dans le répertoire d'export) ; sinon charge la ressource VERSION (parcours manuel du répertoire de ressources : type RT_VERSION, id 1, langue préférée 0x0409 puis neutre puis première). `build_shared_mapping` : somme des sections IMAGE_SCN_MEM_SHARED|WRITE, copie leurs octets de fichier dans un temp file (tolère un secteur partiel en fin de fichier).
+- `load_data_dir` : lit un morceau d'un répertoire de données PE en le localisant par RVA dans la bonne section (en bornant taille à la section et au fichier).
+
+### Vues et requêtes
+- `map_view` : `is_valid_view_addr` (taille non nulle, adresse alignée page client, pas d'overflow, pas de chevauchement avec une vue existante) ; la section ne doit pas être image ; offset+taille dans les bornes du mapping (arrondi page). Crée la vue ; l'fd n'est gardé que si le fichier n'est pas sur support amovible.
+- `map_image_view` : section image obligatoire, taille ≤ image ; la vue exe principale fixe le point d'entrée du thread (base + entrée), et la machine du processus (CLR native-ready → machine native 64 bits ou native ; sinon machine annoncée par le client) ; si la base réelle ≠ base prévue (map_addr assigné sinon base préférée + offset) → STATUS_IMAGE_NOT_AT_BASE (statut informatif/erreur : le client relocalise) ; machine incompatible → IMAGE_MACHINE_TYPE_MISMATCH (sauf cas 32 bits sur hôte 64).
+- `map_builtin_view` : enregistre une vue pour une DLL builtin chargée par le client sans section (nom dans le VARARG).
+- `unmap_view` (génère l'événement debug UNLOAD_DLL), `get_image_view_info`, `get_mapping_filename` (taille requise renvoyée, BUFFER_OVERFLOW / FILE_INVALID / INVALID_ADDRESS), `is_same_mapping` (deux vues image sur le même fichier, sinon NOT_SAME_DEVICE), `get_mapping_committed_range` / `add_mapping_committed_range` (pour VirtualAlloc/Query sur sections réservées ; alignement page, fusion des plages).
+- `get_mapping_info` : renvoie taille/flags ; pour images, `pe_image_info` suivi de la ressource version, du nom NT et du nom d'export, avec dégradation selon la place disponible dans le tampon client (`total` dit la taille complète) ; si l'accès demandé inclut MAP_READ/MAP_WRITE et qu'il y a un shared_map, retourne en plus un handle sur le fichier des sections partagées.
+- `get_image_map_address` : n'existe que pour les images relogées dynamiquement ; attribue (et mémorise dans le fd, pour que tous les processus reçoivent la même adresse) une adresse de base ; sinon INVALID_PARAMETER.
+- Événements debug au démarrage (`generate_startup_debug_events`) : CREATE_PROCESS (vue exe), LOAD_DLL du premier module image après (ntdll), puis CREATE_THREAD des autres threads, puis LOAD_DLL des autres vues image dans l'ordre de chargement.
+
+### Mémoire partagée de session (cache lecture seule des clients)
+- `create_session_mapping` : mapping anonyme nommé `__wine_session` ≥ 64 Kio ; `set_session_mapping` le mmap RW côté serveur (`shared_session`). Alloué par blocs : si plus de place, `grow_session_mapping` agrandit le fichier (×1,5 ou +64 Kio min) et mappe seulement la nouvelle queue (les anciens blocs ne bougent pas : les pointeurs restent valables).
+- `alloc_shared_object(taille)` : réutilise un emplacement libre de taille compatible sinon alloue à la suite ; assigne un identifiant d'objet partagé croissant `last_object_id` (jamais réutilisé). Écriture protégée par le protocole seqlock (SHARED_WRITE_BEGIN/END). `free_shared_object` : met l'id à 0 et marque la zone inaccessible (debug). `invalidate_shared_object` : donne un NOUVEL id (les clients qui avaient l'ancien locator détectent la péremption). `get_shared_object_locator` : (offset, id) que les requêtes renvoient aux clients.
+- `create_user_data_mapping` : mapping nommé `__wine_user_shared_data` (taille de la structure KUSER_SHARED_DATA) mmappé aussi côté serveur (`user_shared_data`) ; lieu des compteurs système partagés.
+
+## BRUT : device.c (1126 l.) — lu en entier
+
+### Principe : pilotes noyau hébergés dans un processus client
+Un processus client (le « gestionnaire de pilotes », wineserver côté NT = ntoskrnl émulé) crée un `device_manager`, y enregistre des `device` nommés dans le namespace, et reçoit les opérations d'E/S sous forme d'IRP à traiter dans une boucle. Le serveur ne fait que router : ouverture, lecture, écriture, ioctl, flush, set_info, volume, close, cancel arrivent comme `irp_call` mis en file ; le résultat est renvoyé au serveur qui complète l'async du demandeur.
+
+### Objets
+- `device` : gestionnaire (NULL si supprimé), chemin Unix optionnel (périphérique « passerelle » vers un fichier Unix, ex. `\Device\Null` → /dev/null), liste de kernel objects, liste de fichiers ouverts. Type NT « Device ».
+- `device_file` (objet fichier ouvert sur le device, type affiché « File ») : fd serveur (vrai fd Unix si device Unix, sinon pseudo-fd), file des IRP en cours de ce fichier, drapeau `closed`. `device_open_file` crée ce fichier : avec chemin Unix, ouvre réellement (FILE_OPEN) ; sinon `alloc_pseudo_fd`. fd cachable.
+- `irp_call` : maillon dans la file du fichier (`dev_entry`) ET dans la file du gestionnaire (`mgr_entry`), fichier, thread émetteur, async en attente, union de paramètres (CREATE, CLOSE, READ, WRITE, SET_INFO, FLUSH, IOCTL, VOLUME, FREE, CANCEL), iosb partagé avec l'async, drapeau canceled, pointeur utilisateur (côté pilote).
+- `device_manager` : sync interne (manuel, signalé quand la file de requêtes devient non vide → le thread pilote attend dessus), liste de devices, file `requests` globale, `current_call` (l'IRP actuellement en exécution côté client, un seul à la fois), arbre rouge-noir `kernel_objects` clé = pointeur client.
+- `kernel_object` : association (manager, pointeur client opaque ↔ objet serveur), drapeau `owned` (le serveur tient une référence tant que le pilote en a une). Chaque objet qui expose `get_kernel_obj_list` (device, device_file, file, thread, process…) garde la liste de ses associations ; à la destruction de l'objet `free_kernel_objects` envoie un IRP FREE par association pour que le pilote libère son pointeur.
+
+### Flux IRP
+1. Opération client (NtDeviceIoControlFile, etc.) → fd_ops du device_file → `queue_irp` : crée l'IRP avec l'iosb de l'async, met l'async en file de type WAIT sur le fd, l'IRP en fin de file fichier + fin de file gestionnaire ; si la file gestionnaire était vide, signale le sync du manager ; l'async passe en « statut inconnu » (le pilote décidera si c'est synchrone).
+2. Le thread pilote appelle `get_next_device_request` (requête fusionnée : résultat de l'IRP précédent + demande du suivant) : d'abord traite `current_call` : enregistre le pointeur utilisateur de l'IRP, pose le statut initial de l'async et, soit termine l'IRP si le pilote a déjà fini (`prev` non nul : résultat dans le VARARG, handle précédent fermé immédiatement pour économiser un aller-retour), soit réveille l'objet async (pilote a répondu PENDING) et, si une annulation est arrivée entre-temps, émet maintenant l'IRP CANCEL ; puis prend la tête de file : renvoie les infos du thread émetteur (pointeur noyau et tid), la taille d'entrée (BUFFER_OVERFLOW si le tampon du pilote est trop petit), un handle (sans vérification d'accès) sur l'IRP, les paramètres (pour CREATE un handle de fichier est alloué dans le processus pilote ; les pointeurs de fichier sont traduits en pointeurs noyau) et transfère les données d'entrée par cession de buffer. Retire l'IRP de la file manager ; si plus aucune requête, remet le sync à zéro. File vide → STATUS_PENDING (le pilote attend sur le sync du manager).
+3. `set_irp_result` : le pilote complète plus tard un IRP async (handle d'IRP) ; limitation de la taille de sortie à celle de l'iosb ; ferme le handle d'IRP en même temps.
+- Annulation : `device_file_cancel_async` cherche l'IRP correspondant, marque canceled, et, si le pilote connaît déjà l'IRP (user_ptr non nul), met en file un IRP CANCEL portant le pointeur.
+- Fermeture : au dernier handle d'un device_file (handle_count == 1 dans `close_handle`), un IRP CLOSE est émis (si le device existe encore). `delete_device` (par le pilote ou par destruction du manager) : termine tous les IRP en attente de tous les fichiers avec STATUS_FILE_DELETED, retire le nom du namespace ; ensuite toute nouvelle opération sur un fichier dont le device est supprimé échoue en FILE_DELETED.
+- Requêtes de gestion des « kernel pointers » : `create_device(_manager)`, `delete_device`, `get/set_kernel_object_ptr`, `grab_kernel_object` (le serveur prend une référence), `release_kernel_object`, `get_kernel_object_handle` (handle à partir du pointeur).
+- Pas de nom → il n'y a pas de device sans manager sauf ceux créés par le serveur lui-même (`create_unix_device`).
+
+## BRUT : change.c (1288 l.) — lu en entier
+
+### Objet `dir` (répertoire ouvert, type NT « File », fd type DIR)
+Créé par `file.c:create_file` quand le chemin est un répertoire (`create_dir_obj`). Porte : fd, mode/uid (même régénération de SD que file.c), filtre de notification (masque FILE_NOTIFY_CHANGE_*), indicateur `subtree`, `want_data` (le client veut les noms des fichiers modifiés), file `change_records`, compteur `notified` (modifié depuis le handler de signal), lien vers un `inode` surveillé, et l'entrée de cache client (`client_process`/`client_entry`).
+
+### Cache de répertoires côté client
+Le client ntdll garde un cache de lecture de répertoire indexé par un petit entier. Le serveur alloue ces indices par processus (table `dir_cache` doublant à partir de 256, états FREE/INUSE/RELEASED). `get_directory_cache_entry` : alloue l'index pour (dir, processus courant) ; si le répertoire est déjà associé à un autre processus → SHARING_VIOLATION ; la réponse ajoute en VARARG la liste des indices RELEASED (dont le dernier handle serveur est fermé : `dir_close_handle` au dernier handle) que le client peut maintenant purger — invalidation différée portée par la prochaine requête.
+
+### Surveillance : inotify (principal) et dnotify (repli)
+- Un seul fd inotify global (créé paresseusement, détruit quand plus aucune surveillance). Structure `inode` (dev, ino, wd inotify, nom de base, parent, enfants, liste des `dir` qui le regardent), deux tables de hachage (taille 31) : par (dev,ino) et par wd. Les inodes forment un arbre reflétant la hiérarchie surveillée pour les observations récursives (subtree).
+- `read_directory_changes` (WatchDirectory) : refuse filtre nul ; crée un async de type WAIT (sans timeout) sur le fd du dir ; au premier appel, enregistre filtre/subtree/want_data (immuables ensuite : « assign it once ») et insère dans `change_list` ; s'il y a déjà des événements en file, réveille aussitôt l'async ; arme la surveillance (`inotify_adjust_changes`, sinon repli `dnotify_adjust_changes` : F_SETSIG/F_NOTIFY avec SIGIO) ; renvoie PENDING.
+- Événements inotify (`inotify_poll_event` : lit un tampon de 4 Kio, parcourt les enregistrements de longueur variable) → `inotify_notify_all` : retrouve l'inode par wd ; convertit le masque en filtre NT (rename/delete/create → FILE_NAME ou DIR_NAME selon IN_ISDIR ; modify → SIZE|LAST_WRITE|LAST_ACCESS ; attrib → ATTRIBUTES|SECURITY ; create → CREATION) et en action NT (ADDED, REMOVED, RENAMED_OLD/NEW_NAME, MODIFIED) ; si un sous-répertoire est créé et que quelqu'un surveille récursivement, `inode_check_dir` ajoute un nouveau watch pour lui ; remonte la chaîne des parents en préfixant le chemin relatif et notifie chaque `dir` dont le filtre correspond (et qui est l'inode même ou observe le sous-arbre) via `inotify_do_change_notify` (enregistre un `change_record` si want_data, puis réveille l'async avec STATUS_ALERTED) ; sur IN_DELETE libère l'inode enfant.
+- `read_change` : appelé par le client après le réveil : détache toute la file d'événements, NO_DATA_DETECTED si vide, BUFFER_TOO_SMALL si le tampon du client est trop petit (les événements sont alors perdus puisque la liste est déjà détachée et libérée à la fin) ; sérialise les enregistrements alignés sur 4 octets. Reconstruction des renommages : OLD_NAME suivi d'un NEW_NAME de même `cookie` conservés tels quels (le cookie du NEW est remis à 0 pour marquer l'appariement) ; OLD sans partenaire → REMOVED ; NEW dont le cookie n'a pas été apparié → ADDED. FIXME avoué : certains renommages apparaissent comme delete/create.
+- `dir_add_to_existing_notify` : quand on ouvre un répertoire qui est un sous-dossier d'un parent déjà surveillé récursivement, on l'ajoute à l'arbre (le chemin du fd est obtenu par /proc/self/fd/N sous Linux ou F_GETPATH sur macOS ; `get_basename` via readlink avec tampon doublant).
+- Signal-safety : `insert_change/remove_change` bloquent SIGIO pendant la modification de `change_list` car `do_change_notify` (voir signal.c) parcourt cette liste depuis le gestionnaire de signal pour marquer `notified`; `sigio_callback` (dans la boucle principale) réveille ensuite les async des dirs marqués.
+- Sans inotify à la compilation : stubs (retour 0), repli dnotify seulement.
+- `dir_get_poll_events` = 0 : le fd répertoire n'est jamais pollé directement.
+
+## BRUT : named_pipe.c (1648 l.) — lu en entier
+
+### Modèle objet (le meilleur exemple de canal bidirectionnel à messages dans le serveur)
+- Hiérarchie : `named_pipe_device` (le périphérique `\Device\NamedPipe` ; porte un namespace de pipes propre, table de hachage de 7 listes) → `named_pipe` (un NOM de pipe : paramètres partagés par toutes ses instances : mode message ou octets, partage, max d'instances, tailles in/out, timeout par défaut, nombre d'instances courant, liste des serveurs en écoute `listeners`, file `waiters` des clients qui attendent qu'un serveur écoute) → `pipe_server` (une instance côté serveur, étend `pipe_end`, avec `listen_q`) et `pipe_end` côté client. Le type NT affiché pour les deux extrémités est « File ».
+- Pseudo-objets : `named_pipe_device_file` (ouverture du device lui-même, sert à émettre des FSCTL comme PIPE_WAIT) et `named_pipe_dir` (ouverture de la « racine » du device avec nom vide : proto-objet transformé en vrai fichier à l'open_file).
+- `pipe_end` : fd pseudo (sans fd Unix : tout est en mémoire serveur), état (LISTENING, CONNECTED, DISCONNECTED, CLOSING), flags (lecture en mode message, non bloquant), lien `connection` vers l'extrémité opposée, pids client/serveur, `buffer_size` (quota qui détermine quand une écriture reste « en attente »), file de messages entrants, files async read_q/write_q.
+- Aucun octet n'est dans un tampon noyau : chaque écriture devient un `pipe_message` qui référence le bloc iosb (données d'entrée) de l'async d'écriture et est empilée dans la `message_queue` de l'extrémité OPPOSÉE. Une lecture en attente consomme depuis cette file.
+
+### Flux de données
+1. Écriture (`pipe_end_write`) : vérifie l'état (DISCONNECTED/LISTENING/CLOSING → erreurs dédiées) ; écriture de 0 octet ignorée en mode octets ; crée un message sur l'extrémité distante avec référence à l'async ; l'async d'écriture est mis en file write_q ; `reselect_read_queue(distant,1)` ; renvoie PENDING.
+2. `reselect_read_queue(extrémité)` : tant qu'il y a des messages ET une lecture en attente : `message_queue_read` complète la lecture. Mode message : une lecture ne lit qu'un message (reste → STATUS_BUFFER_OVERFLOW, la lecture suivante poursuit) ; mode octets : agrège plusieurs messages jusqu'à la taille demandée. Chemin rapide : message complet de même taille → on cède directement son buffer sans copie. Chaque message entièrement consommé réveille l'async d'écriture (résultat = taille écrite) puis est libéré. Ensuite, si la file est vide, l'extrémité opposée reçoit un réveil WAIT (utile à flush) ; sinon on re-balaye ses écritures.
+3. `reselect_write_queue(extrémité)` : examine les messages en file chez le lecteur : un message dont l'async a déjà été terminé est libéré ; un message dont le cumul d'octets non lus tient dans le quota du lecteur (ou de taille 0) complète immédiatement l'écriture (comportement « écriture asynchrone avec tampon »), sinon l'écriture reste PENDING (backpressure) ; en mode non bloquant l'écriture est terminée avec le nombre d'octets déjà passés (`read_pos`) et le message retiré.
+4. Une variable globale `ignore_reselect` évite la récursion : `async_terminate` rappelle `reselect_async` du fd ; ces rappels sont ignorés pendant les boucles.
+- Lecture (`pipe_end_read`) : non bloquant et file vide → PIPE_EMPTY ; état DISCONNECTED/LISTENING/CLOSING (sans données restantes → BROKEN) ; sinon met la lecture en file et lance `reselect_read_queue`.
+
+### Connexion et déconnexion
+- `create_named_pipe` : valide (partage non nul et dans READ|WRITE ; flag « lecture en message » sans « écriture en message » refusé ; accès non nul) ; un pipe sans nom exige un handle de répertoire racine ; dispositions : FILE_OPEN (ouvre un nom existant → nouvelle instance), FILE_CREATE/OPEN_IF (création, avec OBJ_OPENIF : si le nom existe, `created = 0`) ; pour une instance supplémentaire : respect de `maxinstances` (INSTANCE_NOT_AVAILABLE), même partage exigé et FILE_CREATE refusé (ACCESS_DENIED). Crée un `pipe_server` en état LISTENING, ajouté aux `listeners`, fd signalé (« prêt »), réveille les clients qui attendent ; le handle est alloué avec l'accès demandé ; `instances++`. Le nom est dé-lié du namespace quand la dernière instance disparaît.
+- Client = `NtCreateFile` sur `\Device\NamedPipe\nom` → `named_pipe_open_file` : si aucun listener → PIPE_NOT_AVAILABLE (le client peut alors faire FSCTL_PIPE_WAIT) ; contrôle d'accès demandé vs partage du pipe ; crée le `pipe_end` client CONNECTED, réveille la `listen_q` du premier serveur en écoute (celui-ci passe CONNECTED et est retiré de `listeners`), relie les deux `connection`, copie les pids. Les tailles de quota : client `outsize` du pipe, serveur `insize`.
+- FSCTL côté serveur : LISTEN (DISCONNECTED → LISTENING ; si déjà CONNECTED → PIPE_CONNECTED ; en mode non bloquant renvoie PIPE_LISTENING sans attendre ; sinon async dans `listen_q`, et réveille les waiters), DISCONNECT (coupe la connexion, perd les données ; le côté client voit `pipe = NULL`), IMPERSONATE (duplique le token du processus comme token de thread : le vrai token client est un FIXME), PEEK (copie sans consommer, avec taille du premier message en mode message), TRANSCEIVE (écriture + lecture atomiques, exige mode lecture message, interdit si des données sont déjà bufferisées → PIPE_BUSY), GET_CONNECTION_ATTRIBUTE (ClientProcessId/ServerProcessId). FSCTL_PIPE_WAIT (sur le répertoire du device) : si aucun listener, met l'async dans `waiters` avec timeout (celui demandé ou celui par défaut du pipe), expiré → IO_TIMEOUT.
+- Infos fichier : FileNameInformation (nom avec « \\ » préfixe), FilePipeInformation (modes), FilePipeLocalInformation (type, configuration déduite du partage, instances, quotas, octets disponibles, état, extrémité serveur/client), FileStandardInformation (taille de tampon, EOF = octets disponibles) ; set FilePipeInformation (modifie mode lecture/complétion ; lecture en mode message interdite sur pipe en octets).
+- `pipe_end_disconnect(statut)` : annule le lien ; passe en DISCONNECTED (si statut PIPE_DISCONNECTED) ou CLOSING (sinon, p.ex. quand l'autre côté ferme) ; réveille les asyncs avec le statut ; libère ou termine les messages (en CLOSING les messages non encore lus restent lisibles : la lecture drainera avant de signaler BROKEN) ; s'applique récursivement à l'autre extrémité. `pipe_end_destroy` : déconnecte avec PIPE_BROKEN.
+- `pipe_end_flush` : reste PENDING tant que l'autre extrémité a des messages non lus.
+- Sécurité : le SD d'une extrémité est celui du `named_pipe` ; extrémité détachée → PIPE_DISCONNECTED.
+- FIXME notables : nombre de messages non calculé dans PEEK, quota d'écriture non réduit des données non lues, renommé « NumberOfLinks » codé en dur.
+
+## BRUT : console.c (1563 l.) — lu en entier
+
+### Principe : « conhost » hors serveur, le serveur n'est que le routeur
+Les consoles NT ne sont pas implémentées dans le serveur : un processus hôte (conhost) enregistre un objet `console_server` ; le serveur relaie vers lui, sous forme de file d'ioctls, toutes les opérations des clients (lecture, écriture, requêtes d'état). Même schéma que device.c mais spécialisé.
+
+### Objets (tous du type NT « File » ou « Device », accessibles par `\Device\ConDrv\<nom>`)
+- `console_device` : résout par lookup des noms spéciaux : `Server` (crée un `console_server`), `Connection` (crée une connexion, interdit si le processus a déjà une console → ACCESS_DENIED), `Input` / `Output` (créent des objets fichier liés à la console du processus appelant), `ScreenBuffer` (crée un buffer d'écran), `CurrentIn` / `CurrentOut` (renvoient directement la console ou le buffer actif du processus), `Console`. `open_file` direct : écriture seule → buffer actif ; lecture → console ; lecture+écriture → INVALID_PARAMETER ; pas de console attachée → INVALID_HANDLE.
+- `console` (entrée console) : sync interne (manuel, non signalé = pas d'entrée disponible), thread « renderer » (le premier thread qui interroge), buffer actif, serveur courant, compteur d'ids de buffers, listes des buffers/inputs/outputs, files async `ioctl_q` et `read_q`.
+- `console_server` : sync (signalé quand des ioctls attendent), file `queue` d'ioctls à exécuter par l'hôte, `read_queue` (au plus une lecture bloquante exécutée à la fois), drapeau `busy`, `once_input` (l'entrée terminal n'est demandée qu'au premier wait), `term_fd` Unix + termios d'origine (mode « terminal brut » quand l'hôte configure l'entrée via un fd tty : suppression de l'écho, canonique, signaux, etc., restauré à la déconnexion).
+- `screen_buffer` (id, ses asyncs, partage le sync de la console), `console_input` / `console_output` (objets légers qui délèguent à la console/au buffer actif du processus courant, pas au processus créateur), `console_connection` (sert à rattacher le processus : `IOCTL_CONDRV_BIND_PID` copie la console d'un autre processus, ou du parent avec la valeur spéciale ATTACH_PARENT_PROCESS ; la fermeture du handle de connexion détache la console du processus).
+- Les waits sur une console (`get_sync`) passent par le sync de la console ; la première attente déclenche une requête PEEK pour démarrer le fil d'entrée côté hôte (sauf mode terminal).
+
+### Flux
+1. Client appelle ioctl/lecture/écriture sur un handle console → `queue_host_ioctl` : copie code + id de sortie, met l'async en file, ajoute l'ioctl à `server->queue`, signale le sync serveur, renvoie PENDING.
+2. L'hôte boucle sur `get_next_console_request` : pose d'abord le résultat de l'ioctl précédent (selon `read` : résultat d'une lecture bloquante, sinon de l'ioctl occupé) → `async_request_complete_alloc` avec données et statut (PENDING interdit → INVALID_PARAMETER ; pour WRITE_FILE le résultat est la taille d'entrée) ; gère l'ordonnancement : les lectures bloquantes (READ_INPUT, READ_CONSOLE, READ_CONSOLE_CONTROL, READ_FILE) sont déplacées dans `read_queue` pour ne jamais bloquer les autres ioctls (écritures) derrière elles ; renvoie l'ioctl suivant (code, buffer d'entrée cédé sans copie, taille de sortie) ; BUFFER_OVERFLOW si l'hôte a un tampon trop petit ; PENDING si rien ; remet le sync à zéro si la file est vide. Le paramètre `signal` de la requête fixe l'état du sync de la console (entrée disponible ou non).
+3. Créations : `create_screen_buffer` demande INIT_OUTPUT à l'hôte (l'id croît, jamais réutilisé), le premier devient actif (ACTIVATE). Destruction : CLOSE_OUTPUT. Le déconnecteur annule (CANCELLED) toutes les requêtes en attente.
+- Gestion de signaux console : `IOCTL_CONDRV_CTRL_EVENT` (Ctrl-C → SIGINT, Ctrl-Break → SIGQUIT envoyés à un thread de chaque processus de la console/groupe ; autres événements NOT_IMPLEMENTED) ; `GET_PROCESS_LIST` (deux passes : taille puis liste des pids rattachés).
+- Fichiers console : `FileFsDeviceInformation` = type console ; tout autre info fichier → INVALID_DEVICE_REQUEST.
+
+## BRUT : fichiers catalogués seulement (non lus, rôle en une ligne)
+
+- registry.c (2430 l.) : arbre de clés/valeurs du registre Windows, chargement/sauvegarde de fichiers .reg-like (hives), notifications de changement, vidage périodique ; non lu.
+- token.c (1645 l.) : jetons de sécurité (SID, groupes, privilèges, DACL par défaut, imitation, duplication/filtrage, tokens liés), contrôle d'accès DACL ; non lu.
+- trace.c (1741 l.) : décodage lisible des requêtes/réponses pour le débogage (`-d`), tables de noms d'énumérations ; non lu.
+- ptrace.c (857 l.) : accès mémoire/registres des processus clients via ptrace (read/write_process_memory, contexte, points d'arrêt matériels) ; non lu.
+- mach.c (548 l.) : équivalent macOS de ptrace.c avec primitives Mach (task_for_pid, threads) ; non lu.
+- procfs.c (193 l.) : équivalent Solaris de ptrace.c via /proc ; non lu.
+- unicode.c (371 l.) / unicode.h (36 l.) : conversions et comparaisons Unicode simples (casse, ASCII↔UTF-16, tables NLS) pour les noms d'objets ; non lus.
+- serial.c (335 l.) : objet port série (termios, timeouts, événements de ligne, ioctls COMM) ; non lu.
+- d3dkmt.c (828 l.) : objets GPU partagés D3DKMT (adaptateurs, devices, mutex à clé, fences, ressources partagées) ; non lu.
+- debugger.c (674 l.) : objets de débogage NT (debug_obj, file d'événements debug, continue/attach) ; non lu.
+- mailslot.c (629 l.) : périphérique mailslot (messages datagrammes locaux, un lecteur/n écrivains) ; non lu.
+- alpc.c (143 l.) : début d'implémentation des ports ALPC (création de port seulement) ; non lu.
+- request_trace.h (4676 l.), request_handlers.h (2399 l.) : fichiers GÉNÉRÉS depuis protocol.def (trace par requête / table de dispatch `req_handlers`) ; non lus.
+- security.h (185 l.) : déclarations des structures SID/ACL/ACE/SD, tokens et API de sécurité ; non lu.
+- Makefile.in (57 l.), wineserver.man.in + traductions de.UTF-8 / fr.UTF-8 (107+101+106 l.) : build et pages de manuel ; non lus.
+
+## Couverture
+
+| chemin (server/) | lignes | statut |
+|---|---|---|
+| sock.c | 4395 | lu en entier |
+| protocol.def | 4357 | lu en entier |
+| queue.c | 4202 | lu en entier |
+| window.c | 3329 | lu en entier |
+| fd.c | 3315 | lu en entier |
+| thread.c | 2404 | lu en entier |
+| process.c | 2056 | lu en entier |
+| mapping.c | 1866 | lu en entier |
+| named_pipe.c | 1648 | lu en entier |
+| console.c | 1563 | lu en entier |
+| change.c | 1288 | lu en entier |
+| device.c | 1126 | lu en entier |
+| winstation.c | 995 | lu en entier |
+| async.c | 985 | lu en entier |
+| handle.c | 951 | lu en entier |
+| request.c | 910 | lu en entier |
+| region.c | 888 | lu en entier |
+| object.c | 860 | lu en entier |
+| file.c | 689 | lu en entier |
+| directory.c | 670 | lu en entier |
+| clipboard.c | 619 | lu en entier |
+| hook.c | 573 | lu en entier |
+| atom.c | 419 | lu en entier |
+| class.c | 414 | lu en entier |
+| event.c | 412 | lu en entier |
+| completion.c | 406 | lu en entier |
+| object.h | 395 | lu en entier |
+| user.h | 316 | lu en entier |
+| signal.c | 302 | lu en entier |
+| file.h | 295 | lu en entier |
+| mutex.c | 297 | lu en entier |
+| inproc_sync.c | 290 | lu en entier |
+| main.c | 271 | lu en entier |
+| timer.c | 262 | lu en entier |
+| semaphore.c | 259 | lu en entier |
+| user.c | 237 | lu en entier |
+| symlink.c | 233 | lu en entier |
+| process.h | 158 | lu en entier |
+| thread.h | 157 | lu en entier |
+| request.h | 116 | lu en entier |
+| handle.h | 61 | lu en entier |
+| registry.c | 2430 | catalogué (arbre du registre ; non lu) |
+| token.c | 1645 | catalogué (jetons de sécurité ; non lu) |
+| trace.c | 1741 | catalogué (trace de debug ; non lu) |
+| ptrace.c | 857 | catalogué (accès mémoire/contexte via ptrace ; non lu) |
+| mach.c | 548 | catalogué (variante macOS de ptrace ; non lu) |
+| procfs.c | 193 | catalogué (variante Solaris ; non lu) |
+| unicode.c | 371 | catalogué (utilitaires Unicode ; non lu) |
+| unicode.h | 36 | catalogué (non lu) |
+| serial.c | 335 | catalogué (port série ; non lu) |
+| d3dkmt.c | 828 | catalogué (objets GPU partagés ; non lu) |
+| debugger.c | 674 | catalogué (objets debug ; non lu) |
+| mailslot.c | 629 | catalogué (mailslots ; non lu) |
+| alpc.c | 143 | catalogué (ports ALPC embryonnaires ; non lu) |
+| request_trace.h | 4676 | catalogué (généré ; non lu) |
+| request_handlers.h | 2399 | catalogué (généré ; non lu) |
+| security.h | 185 | catalogué (déclarations sécurité ; non lu) |
+| Makefile.in, wineserver*.man.in (×3) | 478 | non lu |
+
+Total des lignes lues en entier : 44 989 (41 fichiers). Total catalogué (non lu) : 17 690 lignes (16 fichiers .c/.h) + 478 lignes hors code (build, man). Le total des fichiers C/H/def de server/ est 62 679 lignes (44 989 + 17 690). Aucun fichier exclu pour licence Apple (aucune mention Apple dans server/ ; licence LGPL 2.1+).
+
+## Architecture
+
+### Vue d'ensemble
+Le wineserver est un démon mono-thread, mono-boucle, qui détient l'état « noyau » NT d'un préfixe : objets nommés, tables de handles par processus, processus/threads, attentes, I/O asynchrone, files de messages et fenêtres, registre, atomes. Les clients (processus Wine) y accèdent par un protocole de requêtes strictement synchrone par thread. Tout est sérialisé par construction : aucune requête n'est préemptée, donc aucune structure du serveur n'a besoin de verrou (seule exception : le handler SIGIO de change.c, protégé par blocage de signal).
+
+```
+ processus client A (thread T1)                         wineserver (1 thread, poll())
+   request_fd  ──(en-tête + VARARG)────────────────►  read_request → handler[req] (current=T1)
+   reply_fd    ◄──(erreur + données)───────────────  send_reply
+   wait_fd     ◄──(cookie + statut, attentes)──────  wake_up_reply (select/WaitFor*)
+   msg_fd (par processus) ◄──► échange de fds (SCM_RIGHTS)
+   mémoire partagée de session (lecture seule, seqlock) ◄── écrite par le serveur (états fenêtres/entrées)
+   fds Unix cachés (fichiers, sockets) : le client fait lui-même read/write/recv/send
+```
+
+### Acteurs et couches
+1. Transport : request.c (protocole, flux, horloges, socket maître), signal.c (self-pipe), main.c (boot, options).
+2. Noyau d'objets : object.c/h (refcount, vtable, noms, namespace hiérarchique), handle.c/h (table de handles, droits, héritage), directory.c/symlink.c (arbre `\`, sessions, DosDevices, liens), type_descr (22+ types NT).
+3. Exécution : process.c, thread.c (cycle de vie, attente `select`, APC, suspension, contextes, jobs).
+4. Synchronisation : event.c, mutex.c, semaphore.c, timer.c, completion.c, inproc_sync.c (variante noyau ntsync), motif façade+sync.
+5. E/S : fd.c (poll central, verrous, partage de fichiers, tables d'async), async.c, file.c, change.c, mapping.c, device.c (pilotes IRP), named_pipe.c, console.c, sock.c (AFD) ; mailslot/serial non lus.
+6. Sous-système graphique « win32u » côté serveur : queue.c (files de messages, entrée matérielle, timers, hooks bas niveau), window.c, class.c, winstation.c (stations/bureaux), hook.c, clipboard.c, atom.c, region.c, user.c (handles utilisateur) ; mémoire partagée de session pour lire l'état sans aller-retour.
+
+### Invariants majeurs
+- Un thread client a au plus une requête en cours ; sa réponse précède toute autre. Le serveur ne lit plus ses requêtes tant que la réponse n'est pas entièrement écrite.
+- `current` est le thread demandeur pendant un handler ; tout objet obtenu par `get_handle_obj` doit être relâché (grab/release).
+- Un objet détruit n'a plus de handle ni de waiter (asserts). Le nom est dé-lié à la destruction.
+- Données volumineuses : jamais dans le serveur quand un fd Unix existe (le client lit/écrit lui-même) ; le serveur ne gère que l'état, les droits et la coordination (sauf named pipes, console, devices : données en mémoire serveur ou relayées).
+- Les attentes sont toujours résolues vers un objet de synchronisation (`get_sync`), jamais vers la façade.
+
+### Cycle de vie principal
+démarrage (main.c) → socket maître → accept → `create_process` + thread fantôme → `init_first_thread` / `init_process_done` → requêtes → fermeture du pipe ou terminaison → `kill_thread` → `process_killed` → timer SIGKILL → sync signalé → dernier processus parti → délai (3 s) → arrêt (flush du registre).
+
+## Structures de données et interfaces clés
+
+- `struct object` + `object_ops` (vtable de 20 entrées : dump, init, add_queue/remove_queue, signaled, satisfied, signal, get_fd, get_sync, map_access, get_sd/set_sd, get_full_name, lookup_name, link_name/unlink_name, open_file, get_kernel_obj_list, close_handle, destroy) ; `type_descr` (nom NT, accès valides, mapping générique, compteurs) ; `object_params` (ops, racine, nom, attributs, SD, init_data, accès) ; `namespace` (table de hachage de listes) ; `create_named_object`, `open_named_object`, `lookup_named_object`, `get_object_name`, `default_get_full_name`.
+- `handle_table` par processus (index<<2 + attributs INHERIT/PROTECT dans l'accès), table globale, pseudo-handles (-1, -2, ...), `alloc_handle`, `get_handle_obj`, `duplicate_handle`, `close_handle`.
+- `struct process` / `struct thread` : handles, threads, sync, queue de messages, deux files d'APC, 3 fds de transport, 16 fds en vol, pile d'attentes (`thread_wait`), contexte, jobs, console, desktop.
+- `thread_wait` + `wait_queue_entry` : attente multi-objets (WAIT, WAIT_ALL, SIGNAL_AND_WAIT, keyed events), cookie, timeout, flags ALERTABLE/INTERRUPTIBLE. API : `wake_up(obj, max)`, `check_wait`, `end_wait`, `send_thread_wakeup`.
+- `struct fd` + `fd_ops` (get_poll_events, poll_event, read, write, flush, ioctl, queue_async, reselect_async, cancel_async...) ; `struct async`, `async_queue`, `struct iosb` (bloc d'E/S in/out, statut), complétions (`completion` + `add_completion`) ; fonctions : `create_async`, `queue_async`, `async_set_result`, `async_terminate`, `fd_async_wake_up`, `set_fd_signaled`.
+- Sync interne : `create_internal_sync`, `signal_sync`, `reset_sync` ; façades event/mutex/semaphore/timer ; `inproc_sync` (fd ntsync).
+- Fichiers : `struct file`, `struct dir` (change notifications), `mapping`/`memory_view`/`pe_image_info`, `shared_session` + `shared_object_t` (seqlock), `obj_locator`.
+- Pilotes : `device_manager`, `device`, `device_file`, `irp_call` (+ `kernel_object` liant pointeur client et objet serveur).
+- Réseau : `sock` (états, événements AFD 9 bits, mask/pending/reported, 6 files async, rb-tree des adresses liées), `poll_req` (AFD_POLL).
+- Pipes : `named_pipe`, `pipe_server`, `pipe_end`, `pipe_message`.
+- Console : `console`, `console_server`, `screen_buffer`, `console_host_ioctl`.
+- Protocole (protocol.def, ~430 requêtes) : en-tête (code, taille variable, taille max de réponse), partie fixe (≤ 16 entiers alignés 8), VARARG ; `wake_up_reply` ; `send_fd` ; `async_data` ; `select_op`.
+
+## Flux détaillés
+
+### Connexion d'un nouveau processus client
+1. Le client connecte le socket Unix du serveur ; `master_socket` : accept, crée un `process` sans parent et un thread fantôme avec ce fd comme fd de requête (le client reçoit la version de protocole comme premier échange).
+2. Le client appelle `init_first_thread` en passant reply_fd et wait_fd par SCM_RIGHTS (fds en vol) + pid/tid Unix, page size, TEB ; le serveur répond pid/tid/temps/session/machines supportées.
+3. Le client récupère `get_startup_info`, charge ses modules (`map_view`/`map_image_view`), puis `init_process_done`.
+4. Le parent (qui l'a créé par `new_process`) attend le sync du `startup_info`, signalé à la fin de l'init ou à la mort.
+
+### Création d'un objet nommé puis ouverture
+`create_*` → `get_req_object_attributes` (valide racine/nom/SD) → `create_named_obj_handle` → `create_named_object` : lookup par le namespace (parents `lookup_name` successifs ; symlinks suivis jusqu'à 32 niveaux) ; si l'objet existe : COLLISION, ou succès avec STATUS_OBJECT_NAME_EXISTS si OBJ_OPENIF et même type ; sinon alloue, applique SD par défaut du token, `link_name`, `init`, alloue le handle (accès non vérifié à la création, vérifié via DACL à l'ouverture).
+
+### Attente sur plusieurs objets (WaitForMultipleObjects)
+1. Client : requête `select` (op WAIT, liste de handles, timeout absolu, flags).
+2. Serveur : résout les handles (droit SYNCHRONIZE), `get_sync` de chacun, crée un `thread_wait` empilé, enregistre une entrée dans chaque `wait_queue`, programme un timer pour le timeout.
+3. `check_wait` : si déjà satisfaite → réponse immédiate (statut WAIT_n / TIMEOUT / APC) ; sinon STATUS_PENDING, le client lit `wait_fd`.
+4. Un signal (ex. `set_event`) → `wake_up` → `check_wait` → `end_wait` (applique `satisfied`, calcule le statut, dépile) → `send_thread_wakeup` (cookie + statut).
+5. Priorité : objets avant APC utilisateur avant timeout ; APC système exécutés dès que le thread est interruptible.
+
+### Lecture/écriture de fichier (asynchrone)
+`read`/`write` avec `async_data` → `fd_ops.read` du type de fd → `create_async` + `queue_async` ; le client tente d'abord l'E/S Unix lui-même sur l'fd mis en cache ; si EAGAIN il demande `register_async` ; la boucle poll (fd.c) déclenche `poll_event`/`reselect_async` quand le fd est prêt ; `async_set_result`/`async_terminate` remplit l'iosb côté client par APC système (ASYNC_IO) puis signale l'événement et/ou poste une complétion.
+
+### Socket TCP non bloquant (sock.c)
+`socket()` → ouvrir `\Device\Afd` + `IOCTL_AFD_WINE_CREATE` ; `connect` → ioctl, EINPROGRESS → état CONNECTING, polling POLLOUT ; à POLLOUT → CONNECTED, bit AFD CONNECT posté (événement + message de fenêtre éventuel) ; `recv` → requête `recv_socket` renvoyant ALERTED (« essaie en synchrone ») ou PENDING (attends) ; les données passent directement sur le fd Unix ; chaque recv/send réarme l'événement correspondant.
+
+### Fermeture d'un processus
+Fermeture du pipe de requête → `kill_thread` (termine attentes, abandonne mutex, signale sync thread, `cleanup_thread`) → dernier thread : `process_killed` (annule asyncs, ferme handles, détruit fenêtres/classes/vues/verrous, libère job, signale sync du processus) → timer SIGKILL en doublant jusqu'à disparition réelle (`process_died`).
+
+### Pilote en espace client (IRP)
+Création du `device_manager` ; `create_device` ; un thread boucle `get_next_device_request` : reçoit CREATE/READ/WRITE/IOCTL/CLOSE/CANCEL/FREE, répond via la même requête (résultat précédent) ou `set_irp_result` pour les complétions différées.
+
+## Cas limites, pièges, choix non évidents
+
+- Mono-thread absolu : un handler lent bloque tout le préfixe ; d'où les astuces pour éviter les allers-retours (fds cachés, `reply->handle` fermés dans la requête suivante, résultat d'APC renvoyé dans le `select` suivant, requêtes fusionnées `get_next_device_request`, `get_next_console_request`).
+- Mort d'un processus : les waiters sont réveillés AVANT que le processus Unix ait disparu (sync signalé tant que le processus agonise) ; SIGKILL retardé avec délai doublant ; un thread dont le pipe se ferme est « mort normale » alors qu'une lecture partielle est « erreur de protocole ».
+- Ids : pid et tid partagent une table ; réutilisation retardée (≥ 256 ids libres) pour éviter l'ambiguïté d'ids recyclés.
+- Handles : index<<2, accès caché dans le même mot que les attributs ; copie d'héritage conservant les valeurs numériques ; `DuplicateHandle(CLOSE_SOURCE)` ferme la source même en cas d'échec ; le créateur d'un objet nommé n'est pas soumis à la DACL (mais un ouvreur oui).
+- Noms : comparaison insensible à la casse selon l'attribut ; une collision de nom avec OBJ_OPENIF renvoie un SUCCÈS informatif (STATUS_OBJECT_NAME_EXISTS) que le client doit lire comme « existait déjà ». `find_object_index` linéaire (énumération de répertoire en O(n²)).
+- Façade/sync : les `signal` des façades n'ont de sens que dans la voie serveur ; avec ntsync le client signale directement le fd, donc plus de requête serveur pour event/mutex/sem.
+- Sémaphore : débordement arithmétique et dépassement du max donnent la même erreur ; la file d'attente non vide implique `count == 0`.
+- Mutex : abandon à la mort du thread (parcours de la liste du thread + ioctl ntsync sur tous les mutex inproc) ; compteur de récursion non protégé contre le wrap (FIXME).
+- Sockets : nombreuses émulations de sémantique Windows sur Unix (SO_REUSEADDR ↔ EXCLUSIVEADDRUSE par arbre de ports, IPV6_V6ONLY par défaut, DONTFRAG, ICMP sans privilège, adresse magique 127.12.34.56, retry sur ECONNABORTED, SO_RCVBUF forcé ≥ 64 Kio) ; événements « edge » avec `reported_events` : un événement non consommé n'est pas ré-annoncé ; shutdown(SD_SEND) différé tant que des envois sont en file ; STREAM non connecté jamais pollé (Linux annonce HUP|OUT à tort) ; caching du fd client interdit pour STREAM avant listen/connect (AcceptEx change l'fd sous-jacent).
+- Named pipes : récursion de `reselect` coupée par un drapeau global (`ignore_reselect`) ; en mode CLOSING les messages restants restent lisibles ; renommages de répertoire parfois vus comme delete/create (change.c).
+- Mappings : `STATUS_IMAGE_NOT_AT_BASE` est un statut d'erreur renvoyé par `map_image_view` mais attendu (le client réloge) ; adresses de base choisies avec aléa pour exe, allocation en bloc pour DLL ; un seul objet partagé par fichier pour les sections PE partagées ; fichier de mapping anonyme `memfd` sinon dans un répertoire exécutable testé.
+- Mémoire partagée de session : écriture en seqlock (seq impair = écriture en cours), identifiants jamais réutilisés pour invalider les caches clients ; les blocs ne se déplacent jamais (grow par nouvelle région).
+- Signaux : le serveur convertit tout signal en octet sur pipe pour traiter dans la boucle ; SIGIO appelé directement pour marquer un répertoire (change.c) avec blocage de signal autour des listes.
+- Console et devices : l'ordre des ioctls bloquants est préservé en les déplaçant ensemble dans `read_queue` ; une fois le device supprimé tout IRP échoue FILE_DELETED.
+- Table de statuts : errno→NTSTATUS et errno→WSAE tabulés séparément (file.c, sock.c) ; les mappages divergent légèrement.
+
+## Leçons pour ipart
+
+Contexte : ipart est mono-processus (un seul espace d'adressage guest iOS, un seul hôte Rust). Le serveur de Wine existe parce que plusieurs processus Windows doivent partager un « noyau ». ipart n'a pas ce besoin, mais les STRUCTURES et les SÉMANTIQUES observées sont directement réutilisables comme modèle interne.
+
+### Ce qu'il faut reproduire (architecture)
+1. **Table d'objets + handles/descripteurs opaques** : un registre unique d'objets hôtes (connexions, navigateurs, files, timers, sources de run loop) référencés depuis le guest par des identifiants entiers (jamais des pointeurs), avec comptage de références et distinction « références internes » / « handles guest » (modèle `handle_count` vs `refcount`) pour déclencher la fermeture/abandon au dernier handle. Valider type et droits à chaque accès (`get_handle_obj`).
+2. **Séparation façade/état d'attente** (event/mutex/sem : façade + sync) : pour dispatch (DispatchSemaphore, DispatchGroup, barrières), garder un objet de synchronisation indépendant du handle exposé, afin de pouvoir changer l'implémentation sans toucher aux handles.
+3. **Boucle d'événements unique, déterministe, sans verrous** (poll central + timers + files) : toute opération du « noyau » ipart (réseau, timers, dispatch, entrée) traitée sur le thread du moteur ; équivalent d'une run loop mono-thread. Les signaux/IO hôtes sont convertis en messages dans une file (self-pipe) plutôt qu'exécutés dans un contexte asynchrone.
+4. **Modèle d'attente à priorités** (objets > APC utilisateur > timeout ; pile d'attentes imbriquées pendant l'exécution d'APC/messages) pour les attentes bloquantes du guest (semaphore_wait, dispatch_group_wait, CFRunLoopRunInMode) et un « cookie » par attente pour associer le réveil.
+5. **Mémoire partagée en lecture seule avec seqlock** pour exposer l'état d'entrée/fenêtre au guest sans appel système : ex. position et phase des touches (UITouch), état clavier, métriques d'écran ; identifiants jamais réutilisés pour invalider les caches.
+6. **Journalisation/trace structurée par requête** (comme trace.c) pour déboguer le protocole guest↔hôte.
+
+### Réseau : NWConnection et NWBrowser
+- Modéliser NWConnection comme une machine à états à états explicites (préparation, en attente, prête, échec, annulée) calquée sur `connection_state` de sock.c : un connect non bloquant en cours ne doit jamais être considéré connecté avant POLLOUT + SO_ERROR nul ; distinguer erreur de connexion (CONNECT_ERR) et erreur de session (HUP).
+- Adopter le principe **mask / pending / reported** : le guest déclare quels événements l'intéressent (équivalent des handlers de NWConnection : stateUpdateHandler, viabilityUpdateHandler, betterPathUpdateHandler), l'hôte accumule des événements en attente, mais n'en ré-annonce un qu'après que l'opération « de consommation » (receive complété) l'a ré-armé : évite les tempêtes de callbacks.
+- Ne pas faire transiter les données par le cœur ipart : laisser la couche réseau hôte (sockets non bloquants du système) faire le recv/send et ne coordonner que l'état et les complétions (le serveur ne décide que du « mode » : ALERTED = tentative synchrone immédiate, PENDING = attendre).
+- Le mode non bloquant tente toujours d'abord l'opération synchrone sans poller ; ne compter que sur l'événement quand elle échoue en EAGAIN.
+- shutdown écriture différé tant que des envois sont en file (équivalent d'un `send` final avec isComplete) ; reset TCP et EOF distincts (`.posix(ECONNRESET)` vs fin de flux).
+- Timeouts de connexion/lecture : implémenter côté moteur (timeout sur l'async), pas via options socket hôte.
+- Limites de tampon : forcer un minimum (64 Kio) et garder la valeur « annoncée » séparée de la valeur réelle.
+- Résolution et listage : NWBrowser (Bonjour) n'a pas d'équivalent dans server/ ; seul `ADDRESS_LIST_CHANGE` (netlink) montre comment réveiller tous les attendeurs quand la liste d'adresses change : modèle pour `pathUpdateHandler`/changement d'interface.
+- Énumération des connexions (get_tcp_connections) = parcourir la table d'objets typés : gardez la possibilité d'itérer les connexions ouvertes pour diagnostics.
+
+### Run loop et dispatch
+- Une run loop = une boucle d'attente multi-sources avec timeout, qui reprend sur un réveil nommé : s'inspirer de `check_wait` pour décider du résultat (source signalée → timer → timeout) et de `wake_up(obj, max)` pour réveiller N attendeurs (sémaphore) vs tous (événement manuel).
+- Les files de messages par thread (queue.c) avec masque de réveil et bits de statut (`wake_mask`, `changed_bits`, post/send) sont le bon modèle de « sources » d'une run loop : timers, entrées, blocs dispatch_async sur la file principale ; la distinction message posté / message envoyé (réponse attendue) correspond à dispatch_async / dispatch_sync.
+- Éviter la préemption interne : traiter chaque requête du guest de bout en bout ; pour les opérations longues, utiliser des asyncs complétés par la boucle.
+- Timers : file triée par échéance absolue (monotone), callback unique (`add_timeout_user`) ; deux horloges (relative/absolue négative = monotone) à reprendre pour DispatchTime vs wall time.
+- Ne pas copier : la gestion des signaux Unix (le moteur ipart n'a pas à émuler des processus) ni la mort de processus par SIGKILL retardé.
+
+### UITouch et entrée
+- L'entrée matérielle (hôte) → file `send_hardware_message` → association à la fenêtre cible par position (équivalent hit-test) → message envoyé au bon thread ; pour ipart : une file d'événements d'entrée par « scène », avec capture (touch suivi jusqu'à fin), état de curseur/touch maintenu dans la mémoire partagée de session, historique court des positions (le serveur garde 64 positions de curseur : utile pour `coalescedTouches`/`predictedTouches`).
+- Séparer événements logiques (phases Began/Moved/Ended/Cancelled) de l'état brut ; suivre le focus/capture comme les requêtes `set_capture_window` (flags menu/déplacement) : capture implicite d'un touch sur sa vue d'origine.
+- Fenêtre hôte = simple surface : ne pas porter les ordres z/region complexes ; conserver seulement la hiérarchie et la visibilité logiques (window.c), éventuellement la notion de « région de mise à jour » pour limiter les redessins (region.c).
+
+### Ce qu'il ne faut PAS faire
+- Ne pas reproduire le protocole requête/réponse à 3 canaux ni la multiplication des processus : coûteux et inutile dans un seul processus.
+- Ne pas répliquer l'émulation de permissions (mode_to_sd/sd_to_mode), tokens, registre, ALPC, d3dkmt, debugger : hors périmètre iOS.
+- Ne pas stocker un état d'attente dans l'objet exposé au guest (voir façade/sync).
+- Ne pas poller les sockets non connectés (comportement Linux trompeur).
+- Ne pas laisser les statuts d'erreur hôtes (errno) fuiter vers le guest : table de conversion explicite vers les codes de Network.framework (NWError.posix / .dns / .tls).
+
+### Fonctionnalités iOS concernées (cartographie)
+- NWConnection / NWListener → sock.c (AFD), async.c, fd.c (poll central), named_pipe.c (modèle de canal à messages).
+- NWBrowser / NWPathMonitor → `ifchange` de sock.c (changement d'adresses) ; pas d'équivalent de découverte de services.
+- CFRunLoop / NSRunLoop / DispatchQueue / DispatchSemaphore / DispatchGroup → thread.c (select/attente), queue.c (files de messages), event/semaphore/mutex/timer, completion.c (ports de complétion ~ files de travail).
+- UITouch / UIEvent / UIResponder → queue.c (hardware messages, capture), user.c/window.c (handles utilisateur, hiérarchie), mémoire partagée de session (mapping.c).
+- UIView / CALayer (hiérarchie, z-order, visibilité) → window.c (arbres parent/enfant, z-order, set_window_pos), region.c.
+- UITextField (focus, caret, clavier) → window.c (focus/caret), queue.c (keystate), clipboard.c (UIPasteboard).
+- Mach-O / dyld → mapping.c (modèle de sections image, adresses de base aléatoires, sections partagées, `STATUS_IMAGE_NOT_AT_BASE`) : analogue pour mapper un Mach-O arm64 émulé.
+
+## Questions ouvertes
+
+- Comment le client Wine (ntdll/win32u, hors périmètre) décide-t-il du caching d'fd et de la bascule synchrone/asynchrone (ALERTED vs PENDING) ? Le serveur n'en montre que la moitié.
+- Détails exacts de la voie ntsync côté client (attente directe sur fds) non visibles dans server/.
+- Implémentations non lues : registry.c (persistance, notifications), token.c (décisions d'accès DACL), debugger.c (protocole debug), mailslot.c, serial.c, d3dkmt.c, alpc.c, ptrace.c/mach.c/procfs.c (accès mémoire inter-processus) : comportements supposés d'après leurs interfaces dans protocol.def.
+- Ordre exact et cadence des mises à jour de la mémoire partagée de session pour les curseurs/touches : lu dans queue.c et window.c (notes précédentes) mais la lecture côté client (win32u) n'est pas dans ce périmètre.
+- request_handlers.h / request_trace.h générés non lus : table complète de dispatch non vérifiée ligne à ligne ; l'inventaire des requêtes vient de protocol.def.
+- Comportement de FSCTL/ioctl AFD non couverts par sock.c (ex. options QoS/WSAIoctl exotiques) : à vérifier si ipart en a besoin (probablement non).
