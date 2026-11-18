@@ -262,3 +262,132 @@ Source : wine/src/dlls/user32 (lecture seule). Paraphrase uniquement, référenc
 - Bitmaps (BITMAP_Load, LoadBitmap, LoadImage IMAGE_BITMAP) : ressource RT_BITMAP ou fichier .bmp (signature 'BM', décalage des bits) ; DIB_FixColorsToLoadflags : LR_LOADTRANSPARENT remplace la couleur du pixel (0,0) par COLOR_WINDOW (ou BTNFACE si MAP3DCOLORS), LR_LOADMAP3DCOLORS remplace les gris 128/192/223 de la palette par les couleurs système 3DSHADOW/3DFACE/3DLIGHT (palettes <= 8 bits uniquement) ; redimensionnement à la taille demandée (HALFTONE si > 1 bit) ; LR_CREATEDIBSECTION conserve un DIB, sinon bitmap compatible écran ou monochrome. LoadImageW : LR_LOADFROMFILE cherche le chemin via SearchPath et retire LR_SHARED ; profondeur d'icône = profondeur écran ou 1. LoadImageA convertit le nom (protégé contre les fautes de page).
 - CopyImage : bitmaps (taille 0 = taille source, négative refusée ; DIB section : recopie des attributs ; sinon DDB mono si source mono ou LR_MONOCHROME ; copie des pixels seulement si format compatible écran ; LR_COPYDELETEORG supprime l'original ; LR_COPYFROMRESOURCE non implémenté pour les bitmaps) ; icônes/curseurs : avec LR_COPYFROMRESOURCE et un module connu, recharge depuis la ressource à la taille demandée (meilleure qualité qu'un étirement), sinon étire les bitmaps couleur et masque ; LR_DEFAULTSIZE = métriques système ; même taille = CreateIconIndirect direct.
 - LoadCursor/LoadIcon (A/W) = LoadImage(LR_SHARED|LR_DEFAULTSIZE) ; LoadCursorFromFile = LoadImage(LR_LOADFROMFILE|LR_DEFAULTSIZE). get_display_bpp et create_color_bitmap passent par le DC « DISPLAY » global (get_display_dc). Les 93 fichiers de resources/ (curseurs .cur et .svg, icônes .ico, bitmaps obm_*) sont la source des images intégrées liées dans user32.res.
+
+## BRUT clipboard.c (1342 l, lu en entier)
+- Côté client, user32 ne détient pas le presse-papiers : l'état (propriétaire, formats, numéro de séquence) vit dans win32u/serveur (NtUserOpenClipboard, NtUserSetClipboardData, NtUserGetClipboardData, NtUserGetClipboardFormatName). user32 ajoute la conversion des données et un cache local protégé par une section critique.
+- Enregistrement des formats : RegisterClipboardFormatA/W passent par NtUserRegisterWindowMessage (les formats personnalisés partagent l'espace d'atomes des messages) ; GetClipboardFormatNameA refuse les identifiants hors de l'intervalle des atomes chaîne et renvoie ERROR_MORE_DATA si le tampon est trop petit.
+- Sérialisation (marshal_data) au SetClipboardData : bitmap = structure BITMAP + bits bruts ; palette = LOGPALETTE v0x300 ; métafichier amélioré = octets du métafichier ; métafichier classique = en-tête (mm, xExt, yExt) + octets ; texte Unicode = tampon dont le dernier caractère est forcé à zéro (alignement ignoré), texte ANSI/OEM idem sur le dernier octet ; autres formats = bloc global tel quel. Taille limitée à 32 bits.
+- Désérialisation (unmarshal_data) au GetClipboardData : opération inverse ; les bitmaps de type DIB section ne passent pas d'un processus à l'autre ; CF_DSPBITMAP non supporté entre processus. free_cached_data libère selon le type (DeleteObject, DeleteEnhMetaFile, GlobalFree).
+- GetClipboardData : boucle qui demande les données au noyau avec un tampon initial de 1024 octets ; si le noyau signale qu'il faut convertir, user32 désérialise puis réinscrit le résultat en cache en indiquant le numéro de séquence ; si la séquence a changé entre-temps, la donnée est jetée et la demande recommence. Le cache est donc validé par numéro de séquence.
+- Formats synthétisés (render_synthesized_format) : quand un format est demandé mais que seul un format voisin est présent, user32 le fabrique puis l'ajoute au presse-papiers : texte ANSI/OEM <-> Unicode (codepage tirée du CF_LOCALE stocké, sinon locale utilisateur ; passage obligé par Unicode quand on convertit entre deux pages), bitmap <- DIB, DIB/DIBV5 <- bitmap ou DIB (en-tête V5 ou info, masques de bits 3 entrées si BI_BITFIELDS), métafichier <-> métafichier amélioré. La conversion de couleurs d'un profil DIBv5 n'est pas faite.
+- Glisser-déposer (partie OLE-lite, fonctions drag_drop_enter/leave/drag/drop/post) : l'hôte (pilote X11 notamment) fournit une liste de couples (format, taille, données) alignés sur 8 octets ; user32 en fait un objet IDataObject minimal (seule la direction « get », seul le support HGLOBAL, formats énumérés dans l'ordre) stocké dans une variable globale unique protégée par la section critique. drag_drop_drag retrouve la fenêtre sous le point en descendant les enfants (ignorant désactivés et invisibles, mais sans écarter les statiques ni les transparentes), remonte les parents pour trouver une cible de dépôt enregistrée (propriété de fenêtre contenant un flux marshallé, dupliqué depuis le processus de la fenêtre), appelle DragEnter/DragOver/DragLeave et renvoie l'effet ; sans cible OLE, repli : première fenêtre ancêtre avec WS_EX_ACCEPTFILES et présence de CF_HDROP => effet copie. drag_drop_drop appelle Drop ; si l'application refuse ou n'a pas de cible OLE, WM_DROPFILES est posté (jamais les deux, pour éviter les doublons) avec un bloc DROPFILES dont le point est converti en coordonnées client et le drapeau fNC indique un dépôt hors zone cliente. drag_drop_post (dépôt déjà préparé par le noyau) copie le bloc et poste WM_DROPFILES.
+
+## Couverture
+Source : wine/src/dlls/user32 (43 181 lignes de C/H). Les contrôles button, edit, static, listbox, combo, scroll, menu, dialog sont directement à la racine de dlls/user32 (il n'existe pas de sous-dossier controls/ dans cette version de Wine).
+
+| chemin | lignes | statut |
+|---|---|---|
+| edit.c | 5168 | lu en entier |
+| listbox.c | 3280 | lu en entier |
+| combo.c | 2100 | lu en entier |
+| button.c | 1100 | lu en entier |
+| static.c | 831 | lu en entier |
+| scroll.c | 458 | lu en entier |
+| controls.h | 157 | lu en entier |
+| dialog.c | 1970 | lu en entier |
+| defdlg.c | 443 | lu en entier |
+| msgbox.c | 554 | lu en entier |
+| win.c | 1814 | lu en entier |
+| class.c | 692 | lu en entier |
+| winproc.c | 1143 | lu en entier |
+| message.c | 1219 | lu en entier |
+| input.c | 908 | lu en entier |
+| nonclient.c | 148 | lu en entier |
+| defwnd.c | 200 | lu en entier |
+| menu.c | 923 | lu en entier |
+| uitools.c | 1752 | lu en entier |
+| text.c | 1495 | lu en entier |
+| user_main.c | 352 | lu en entier |
+| user_private.h | 191 | lu en entier |
+| hook.c | 563 | lu en entier |
+| property.c | 209 | lu en entier |
+| desktop.c | 212 | lu en entier |
+| winstation.c | 396 | lu en entier |
+| sysparams.c | 1114 | lu en entier |
+| misc.c | 563 | lu en entier |
+| icontitle.c | 225 | lu en entier |
+| resource.c | 240 | lu en entier |
+| lstr.c | 155 | lu en entier |
+| mdi.c | 1902 | lu en entier |
+| cursoricon.c | 2531 | lu en entier |
+| clipboard.c | 1342 | lu en entier |
+| exticon.c | 674 | non lu (extraction d'icônes depuis des fichiers PE/ICO ; non lu faute de capacité, peu utile à ipart) |
+| wsprintf.c | 617 | non lu (formatage de chaînes wsprintf/wvsprintf) |
+| winhelp.c | 181 | non lu (lancement de l'aide WinHelp) |
+| dde_client.c | 1427 | non lu (DDE, échange dynamique de données, côté client) |
+| dde_server.c | 1113 | non lu (DDE, côté serveur) |
+| dde_misc.c | 2512 | non lu (DDE, utilitaires et API communes) |
+| dde_private.h | 266 | non lu (structures privées DDE) |
+| resources.h | 41 | catalogué (identifiants de ressources) |
+| user32.spec, Makefile.in, user32.rc | 1636 | catalogués (table d'exports, règles de construction, ressources) |
+| resources/ et tests/ | 101011 | catalogués, non lus (ressources localisées de 30 langues, tests de conformité) |
+
+Total lu en entier : 36 350 lignes sur 43 181 lignes de C/H de dlls/user32, soit 34 fichiers. Non lu : 6 790 lignes (exticon, wsprintf, winhelp, DDE), qu'un autre lecteur peut reprendre ; aucun n'est nécessaire au rendu des contrôles ni à la boucle de messages. Aucun fichier exclu pour licence (tout est sous LGPL Wine).
+
+## Architecture
+user32 n'est qu'une couche mince au-dessus de win32u : presque toutes les fonctions publiques deviennent un appel NtUser*. Ce qui reste dans user32 est ce que le noyau d'affichage ne sait pas faire seul : les classes de contrôles standard (dessin et logique), les dialogues, la chaîne de procédures de fenêtre ANSI/Unicode, le presse-papiers et le glisser-déposer côté données, les ressources d'icônes et curseurs, les boîtes de message et le MDI.
+
+```
+application
+   |  CreateWindowEx / SendMessage / DispatchMessage
+   v
+user32 (classes internes : Button Edit Static ListBox ComboBox ComboLBox ScrollBar
+        Dialog Desktop IconTitle MDIClient #32768 PopupMenu Message Ime)
+   |  NtUser*            ^ rappels noyau -> user32 (table user_api, dispatch_win_proc_params,
+   v                     |  winproc_callback_t, User32CallWinProc, User32InitBuiltinClasses...)
+win32u (arbre de fenêtres, files de messages, entrée, scrollbars, menus, DC)
+   |
+pilote hôte (user_driver_funcs : fenêtres, surfaces, entrée, presse-papiers)
+```
+
+- Boucle de dépendances : win32u appelle user32 pour dessiner les scrollbars et les boutons de la barre de titre (user_api : USER_ScrollBarDraw, USER_ScrollBarProc, USER_NonClientButtonDraw, USER_DefDlgProc) ; user32 appelle win32u pour toute la logique (SCROLLINFO, suivi du pouce, minuterie, hit-test).
+- Chaque contrôle est une procédure de fenêtre commune « _common » paramétrée par un booléen Unicode ; l'état est rangé dans les octets supplémentaires ou la donnée privée de la fenêtre (NtUserGetPrivateData/SetPrivateData), jamais dans une table séparée. Le type de classe est mémorisé par un identifiant de procédure interne (FNID).
+- Les contrôles dessinent eux-mêmes avec des primitives GDI et de thème de base (DrawFrameControl, DrawEdge, DrawText, DrawFocusRect, DrawState) après avoir demandé le pinceau au parent par WM_CTLCOLOR* ; ils communiquent avec leur parent uniquement par WM_COMMAND (codes de notification), WM_DRAWITEM/MEASUREITEM/COMPAREITEM/DELETEITEM (ownerdraw) et WM_CTLCOLOR*.
+- Combobox = fenêtre parente + contrôle Edit enfant + liste (« ComboLBox ») reparentée au bureau pour déborder ; les trois coopèrent par messages et par un jeu de drapeaux d'état (CBF_*).
+
+## Structures de données et interfaces clés
+- EDITSTATE (edit.c) : texte UTF-16, limite, sélection (ancre + position), liste de lignes LINEDEF (longueur, fin de ligne, largeur), décalages de défilement, pile d'annulation à un niveau, police, marges, caret, parent figé pour les notifications.
+- LB_DESCR / LB_ITEMDATA (listbox.c) : tableau d'items (chaîne, sélection, hauteur, donnée), top_item, selected_item, focus_item, anchor_item, géométrie (hauteur d'item, colonnes, page_size), modes HAS_STRINGS / ownerdraw / NODATA.
+- HEADCOMBO (controls.h) : états CBF_*, rectangles texte/bouton/déroulé, droppedIndex, hauteurs.
+- État de bouton : entier dans l'extra de fenêtre (BST_*, bit interne « pressé par ce contrôle »), police, icône ou bitmap ; le type vient de GWL_STYLE à chaque message.
+- DIALOGINFO (controls.h) : focus mémorisé, police, unités de base, résultat de EndDialog, drapeaux ; DLG_TEMPLATE / DLG_CONTROL_INFO (dialog.c) pour l'analyse du gabarit binaire.
+- user_api (user_private.h) : table de rappels de win32u vers user32 ; winproc_callback_t et dispatch_win_proc_params : point d'entrée des rappels noyau.
+- Notifications standard : EN_*, LBN_*, CBN_*, BN_*, STN_*, SB_* ; messages de contrôle EM_*, LB_*, CB_*, BM_*, STM_*, SBM_*, DM_* ; WM_GETDLGCODE pour déclarer le comportement clavier dans un dialogue.
+
+## Flux détaillés
+1. Création d'un contrôle : WM_NCCREATE normalise les styles (edit : un seul de NUMBER/LOWERCASE/UPPERCASE, défilement, mot de passe, bordure) puis WM_CREATE initialise police, rectangle de formatage, texte initial (sans EN_CHANGE).
+2. Clic sur un bouton : WM_LBUTTONDOWN -> capture, bit « pressé », focus, BM_SETSTATE(TRUE) ; WM_MOUSEMOVE -> état visuel suit la position du pointeur ; WM_LBUTTONUP -> si le pointeur est dedans, action propre au type (bascule de case, groupe radio, cycle trois états), libération de la capture, puis BN_CLICKED au parent.
+3. Saisie dans un Edit : WM_CHAR -> EDIT_EM_ReplaceSel (limite, majuscules, annulation) -> EN_UPDATE -> repaint -> EN_CHANGE -> mise à jour du caret, du défilement et de l'IME.
+4. Ouverture d'un combo : clic sur le bouton -> CBN_DROPDOWN -> synchronisation liste/texte -> calcul de hauteur et de position (au-dessus si la zone de travail manque) -> liste affichée TOPMOST sans activation -> capture donnée à la liste ; un clic ou la touche Entrée referme avec CBN_SELENDOK/CBN_SELENDCANCEL puis CBN_CLOSEUP.
+5. Dialogue modal : création non visible, propriétaire désactivé, WM_INITDIALOG, puis boucle (PeekMessage, WM_ENTERIDLE à la première file vide, GetMessage bloquant, IsDialogMessage avant TranslateMessage/DispatchMessage) jusqu'à EndDialog ; la navigation clavier (Tab, flèches de groupe, Entrée, Échap, mnémoniques) passe par IsDialogMessageW et WM_GETDLGCODE.
+6. Rendu d'une scrollbar : win32u calcule la géométrie et appelle user32 pour dessiner (flèches, intérieur, pouce) ; user32 n'a aucune logique de défilement.
+7. Presse-papiers : SetClipboardData sérialise vers le noyau ; GetClipboardData désérialise et met en cache par numéro de séquence ; les formats absents sont synthétisés.
+
+## Cas limites, pièges, choix non évidents
+- Les notifications partent par SendMessage synchrone : l'appelant doit tester si la fenêtre existe encore au retour (edit : notify_parent renvoie IsWindow).
+- Les contrôles ne s'effacent pas par WM_ERASEBKGND (qui renvoie 1) : tout le fond est rempli dans WM_PAINT avec le pinceau fourni par le parent, avec repli sur la procédure par défaut du parent.
+- Le style d'origine est conservé séparément du style visible (edit, listbox) ; c'est lui qui commande barres de défilement et comportements.
+- Les statiques ne reçoivent pas les clics sans SS_NOTIFY (WM_NCHITTEST renvoie HTTRANSPARENT) ; une groupbox est toujours transparente à la souris.
+- Un radio qui reçoit le focus sans clic envoie BN_CLICKED : la navigation par flèches coche l'option.
+- Un dialogue appelle d'abord la procédure de l'application ; le retour de la procédure signifie « traité » et la vraie valeur passe par DWLP_MSGRESULT (sauf pour une liste fermée de messages à résultat direct).
+- Le propriétaire d'un dialogue modal est désactivé avant la création de la fenêtre ; EndDialog poste WM_NULL pour débloquer la boucle.
+- Le combo déroulant force sa propre hauteur ; une garde (CBF_NORESIZE) évite la récursion de redimensionnement.
+- Le minuteur d'auto-défilement du listbox est un état global statique unique (un seul suivi souris à la fois).
+- Le cache de presse-papiers est validé par numéro de séquence ; une donnée qui change pendant la désérialisation force une nouvelle demande.
+- Le glisser-déposer n'envoie jamais à la fois l'appel OLE de dépôt et WM_DROPFILES.
+
+## Leçons pour ipart
+- Séparer logique et dessin comme Wine : un noyau d'interface (arbre de vues, files d'événements, focus, capture) et des contrôles qui ne dépendent que de lui. Pour ipart, le noyau correspond à UIKit/SwiftUI côté hôte (UIView, UIResponder, UIWindow) ; les contrôles standard SwiftUI (Button, Toggle, Slider, TextField, TextEditor, Picker, List, ScrollView, Alert) doivent être des implémentations autonomes qui dessinent avec nos primitives, jamais avec un dessin figé d'une application.
+- Machine à états de bouton : suivi de la souris dans/hors du contrôle pendant le glissement, annulation si la capture est perdue, action déclenchée seulement au relâchement à l'intérieur (comportement de UIControl : touchDown, touchDragInside/Outside, touchUpInside/touchUpOutside, touchCancel ; SwiftUI Button et Toggle).
+- Champs de texte (UITextField, UITextView, TextField, TextEditor) : état explicite (texte, sélection ancre/position, caret, décalage de défilement, pile d'annulation), mise en lignes incrémentale, notification « va changer / a changé » dans cet ordre, filtrage par type de clavier appliqué à l'insertion et non à l'affichage, indicateur de focus et caret reconstruits à chaque prise de focus. La molette et le défilement tactile cumulent un reste.
+- Liste/table (UITableView, List, Picker) : items à hauteur fixe ou variable, page de défilement, sélection simple/multiple/étendue, recherche incrémentale, mode « sans données » pour les listes virtuelles (cellules fournies à la demande, comme UITableViewDataSource), notifications de changement de sélection distinctes de la sélection programmatique.
+- Combo/menu déroulant (UIMenu, Picker de style menu, UIPickerView) : une fenêtre flottante hors de la hiérarchie, positionnée sous le contrôle ou au-dessus si la zone sûre manque, capture donnée à la liste, fermeture sur clic extérieur.
+- Dialogues et alertes (UIAlertController, .alert) : création invisible, propriétaire désactivé, bouton par défaut et annulation, boucle modale ou file d'attente dédiée, résultat transmis par un mécanisme unique ; navigation clavier déclarée par chaque contrôle (équivalent de WM_GETDLGCODE).
+- Presse-papiers (UIPasteboard) : cache indexé par numéro de séquence, formats synthétisés à la demande, conversion de texte via un seul format pivot (Unicode).
+- Glisser-déposer (UIDragInteraction/UIDropInteraction) : suite enter/over/leave/drop avec effet renvoyé, hit-test qui ne saute pas les vues transparentes.
+- À ne pas reproduire : les API ANSI/Unicode doubles, le sous-système 16 bits, les barres de menus et le MDI, DDE.
+
+## Questions ouvertes
+- DDE, exticon, wsprintf, winhelp ne sont pas lus (6 790 lignes) ; ils n'influencent pas ipart mais restent à couvrir pour une couverture complète.
+- Le détail du dessin par thème (visual styles) n'est pas dans user32 : il est dans comctl32/uxtheme (lot D) ; les contrôles de user32 n'utilisent que le dessin classique.
+- Les tests de conformité de user32 n'ont pas été lus ; ils pourraient fournir des comportements limites vérifiés (lot H).
