@@ -22,10 +22,12 @@ Ce document couvre les trois pilotes USER/GDI "hôte" de Wine (dlls/winewayland.
 | winex11.drv/window.c | 3734 | lu en entier (lignes vides et bannières de commentaires filtrées à l'affichage) |
 | winex11.drv/event.c | 1625 | lu en entier (idem) |
 | winex11.drv/mouse.c | 1927 | lu en entier (idem) |
-| winex11.drv/keyboard.c | 3072 | non lu |
-| winex11.drv/clipboard.c | 2253 | non lu |
-| winex11.drv/display.c, xrandr.c, xvidmode.c, xinerama.c, desktop.c | 3244 | non lu (affichage : rôle déduit de x11drv.h) |
-| winex11.drv/xim.c | 602 | non lu (méthode de saisie X) |
+| winex11.drv/keyboard.c | 3072 | lu en entier (lignes vides/bannières filtrées ; tables de disposition parcourues comme données) |
+| winex11.drv/clipboard.c | 2253 | lu en entier (idem) |
+| winex11.drv/display.c, desktop.c, xinerama.c | 924 | lu en entier |
+| winex11.drv/xrandr.c | 1763 | lu partiellement (l. 19-900 ; le reste non lu) |
+| winex11.drv/xvidmode.c | 557 | non lu |
+| winex11.drv/xim.c | 602 | lu en entier |
 | winex11.drv/bitblt.c, graphics.c, init.c, brush.c, pen.c, palette.c, xrender.c | 8549 | catalogué (dessin GDI via le serveur X, modèle écarté par ipart) |
 | winex11.drv/opengl.c, vulkan.c, wintab.c, dllmain.c, mwm.h, xcomposite.h, Makefile.in | 3361 | catalogué / non lu |
 | winemac.drv/macdrv.h, macdrv_cocoa.h | 951 | lu en entier |
@@ -41,7 +43,7 @@ Ce document couvre les trois pilotes USER/GDI "hôte" de Wine (dlls/winewayland.
 | winemac.drv/opengl.c, cocoa_opengl.[mh], vulkan.c, gdi.c, image.c, systray.c, cocoa_status_item.m, dllmain.c, macdrv_main.c, unixlib.h, macdrv_res.h, winemac.rc, Makefile.in, .gitattributes | 4965 | catalogué / non lu |
 | Fichiers exclus (licence Apple) | 0 | aucun dans ces trois dossiers |
 
-**Total lu en entier : 23 471 lignes** (Wayland 8 297, X11 9 123, macOS 6 051). Le total des lignes du périmètre est d'environ 68 800 ; environ un tiers est donc lu, et c'est le tiers le plus structurant pour ipart. Ce qui n'est pas lu n'est jamais présenté comme lu dans les sections suivantes.
+**Total lu en entier : 30 322 lignes** (Wayland 8 297, X11 15 974, macOS 6 051), plus 882 lignes lues partiellement (xrandr.c l. 19-900). Le total des lignes du périmètre est d'environ 68 800 ; environ 44 % sont donc lus, et c'est la part la plus structurante pour ipart. Le non lu restant est essentiellement du dessin GDI natif X11 (non repris par ipart), OpenGL/Vulkan/Metal, des fichiers d'affichage et d'accessoires, et l'implémentation Objective-C de macOS (cocoa_window.m, cocoa_app.m, clavier, presse-papiers, affichage). Ce qui n'est pas lu n'est jamais présenté comme lu dans les sections suivantes.
 
 ## Architecture
 
@@ -124,7 +126,7 @@ Wayland : sorties wl_output/xdg_output -> au "done", message à la fenêtre du b
 7. Presse-papiers : rendu paresseux + MIME privé marqueur anti-boucle + données lues/écrites en bloc via pipe : suffisant et sans glisser-déposer au départ.
 
 ## Questions ouvertes (zones non lues)
-- Clavier et presse-papiers X11 (INCR, sélection PRIMARY, XIM), clavier macOS (touches mortes, modificateurs), presse-papiers macOS : non lus ; leurs détails ne sont pas documentés ici.
+- Clavier, presse-papiers et IME X11 sont désormais lus (annexe) ; clavier macOS (touches mortes, modificateurs), presse-papiers macOS et IME macOS restent non lus.
 - Implémentation Objective-C de WineWindow (cocoa_window.m) : les règles précises d'ordre Z, de plein écran natif et de focus sont déduites des en-têtes et de window.c côté C, pas lues.
 - Écrans et DPI sous X11 (XRandR) et macOS (cocoa_display.m) : non lus.
 - Le mode Retina de macOS (division par 2 de toutes les coordonnées) : seul l'effet côté C est lu.
@@ -419,3 +421,21 @@ Wayland : sorties wl_output/xdg_output -> au "done", message à la fenêtre du b
 - Cycle : WM_CLIPBOARDUPDATE (changement Win32 non initié par nous) -> acquire_selection ; WM_RENDERFORMAT -> render_format ; WM_TIMER -> relecture ; WM_DESTROYCLIPBOARD -> perte de propriété.
 - Glisser-déposer entrant (import_xdnd_selection) : construit une liste de format_entry (format, taille, données alignées sur 8) à partir des cibles XDND ; si CF_HDROP est présent, les formats natifs sont ignorés (priorité fichiers).
 - Pièges : attentes actives bloquantes ; lecture complète en mémoire ; une fenêtre "selection" par prise de propriété ; compat clients non conformes (MULTIPLE sans ATOM_PAIR).
+
+## winex11.drv : display.c (452 l), desktop.c (103 l), xinerama.c (369 l) : lus en entier
+- Deux "handlers" interchangeables à priorité : settings (get_id, get_modes, get_current_mode, set_current_mode) et display_device (get_gpus/adapters/monitors, free_*, register_event_handlers) ; le plus prioritaire gagne (NoRes=1 par défaut ; Xinerama=100 ; XRandR/XVidMode plus haut ; non lus). Handler NoRes : un seul mode = résolution de la racine à 60 Hz, set_current_mode ignoré (succès simulé).
+- UpdateDisplayDevices : pour chaque GPU du backend -> add_gpu ; pour chaque adaptateur -> add_source (nom hex de l'id, flags, DPI système), ses moniteurs -> add_monitor, puis modes via le handler settings (strip driver extra) et mode courant ; nom d'appareil "\\.\DISPLAYn" ; profondeurs annoncées 8/16/32 si framebuffer 32 bits sinon 8/16/24.
+- ChangeDisplaySettings : convertit coordonnées écran virtuel -> racine (soustrait le coin haut-gauche), retrouve l'id de chaque affichage AVANT de modifier (l'état du backend peut être invalidé), valide chaque mode (doit exister dans get_modes, sauf mode "détaché" = largeur et hauteur 0 avec position), XGrabServer, applique d'abord les détachements (libère les CRTC) puis les autres, XUngrabServer. Zone de travail : _GTK_WORKAREAS (par moniteur) puis _NET_WORKAREA (global, possiblement faux en multi-écran) puis rect du moniteur.
+- Conversions : virtual_screen_to_root / root_to_virtual_screen = décalage par le coin du rect d'écran virtuel (raw DPI).
+- Mode bureau virtuel : une fenêtre X unique (override par X11DRV_CreateDesktop avec masque d'événements complet et XInput2) devient racine du pilote (root_window) ; managed_mode désactivé ; is_desktop_fullscreen compare la taille du moniteur primaire Win32 à celle de l'hôte.
+- Xinerama : charge libXinerama en dlopen ; liste de moniteurs (rect + zone de travail) ; coordonnées recalées pour que (0,0) soit l'origine du primaire ; generation incrémentée à chaque init ; GPU unique factice ; adaptateurs = moniteurs distincts (moniteurs au rect identique = miroir, même adaptateur) avec le primaire en premier ; xinerama_get_fullscreen_monitors calcule les 4 indices (haut, bas, gauche, droite) des moniteurs entièrement couverts par une fenêtre pour _NET_WM_FULLSCREEN_MONITORS.
+
+## winex11.drv : xim.c (602 l, lu en entier)
+- IME hôte via XIM (X Input Method), un XIM par thread (créé à l'attachement du thread, réenregistré par callback "IM instantiate" si le serveur d'IM n'est pas encore là, reperdu à la destruction) et un XIC par fenêtre (créé à la demande par X11DRV_get_ic, avec focus géré par XSetICFocus). Style demandé par défaut : preedit par callbacks + status par callbacks (le client dessine) ; options registre offthespot/overthespot/root ; repli sur le style le plus simple supporté.
+- Callbacks de preedit (start/draw/done/caret/state_notify) : maintiennent un tampon de composition UTF-16 (remplacement de sous-chaîne [chg_first, chg_length] -> nouveau texte), calculent la zone "curseur" (début/fin selon les attributs XIMReverse ou la position du caret), puis poste à win32u une mise à jour IME : NtUserMessageCall(WINE_IME_POST_UPDATE, curseur, {composition, résultat}) ; active un HKL "IME" (langue + 0xe001) si la disposition courante n'en est pas une (liste de ~20 langues à IME connu) ; WM_WINE_IME_NOTIFY pour ouvrir/fermer l'IME. Caret : déplacement par mots/caractères/ligne/absolu (certains non implémentés).
+- Résultat validé : xim_set_result_string(hwnd, texte UTF-8) = mise à jour IME avec chaîne résultat. SetIMECompositionRect : positionne la "spot location" XIC (position fenêtre) pour placer la fenêtre de candidats, seulement avec style over-the-spot. NotifyIMEStatus : ouvrir/fermer via XNPreeditState + XmbResetIC à la fermeture.
+- Même interface côté win32u que Wayland (text_input) : WINE_IME_POST_UPDATE avec (curseur, composition, résultat). C'est l'API à retenir pour l'IME d'ipart : (texte de composition, plage curseur, texte validé).
+
+## winex11.drv : xrandr.c (1763 l) : lu partiellement (l. 19-900) ; reste non lu
+- Deux implémentations RandR : 1.0 (modes globaux de l'écran principal seulement : XRRSizes/XRRRates, set via XRRSetScreenConfig[AndRate], adaptateurs non primaires ignorés) et 1.2-1.4 (CRTC/outputs/providers : GPU = providers, adaptateurs = CRTC, moniteurs = outputs, EDID lu par propriété de l'output, fréquence calculée par dotClock/(hTotal*vTotal) avec corrections double-scan/entrelacé, orientation depuis la rotation, taille d'écran X ajustée par XRRSetScreenSize). Détection d'un pilote NVIDIA "cassé" (un seul mode natif par output) -> repli RandR 1.0. GPU : nom/PCI/UUID obtenus en croisant les providers avec Vulkan (VK_EXT_acquire_xlib_display + vkGetRandROutputDisplayEXT) pour associer chaque provider à un VkPhysicalDevice, sinon nom du provider ; le primaire est mis en tête (CRTC dont le rect est celui de l'output primaire, avec repli si l'output primaire est déconnecté).
+- Les lignes 901-1763 (liste des adaptateurs/moniteurs, application des modes avec détachement/réattachement des CRTC, événements RRScreenChangeNotify, init) ne sont pas lues.
