@@ -72,7 +72,7 @@ Même but que le préchargeur Linux mais pour Mach-O : la plage basse est réser
 ## BRUT : loader/wine.inf.in (1359 lignes, lu en entier ; le reste de loader/ : wine.desktop 33 lignes et wine_info.plist.in 30 lignes cataloguées, voir Couverture)
 
 ### Rôle
-Script INF (format setupapi) exécuté par `wineboot` à la création d'un préfixe, via la section `DefaultInstall` : il peuple le registre, crée les DLL « factices » (fake dlls) dans system32/syswow64, installe quelques fichiers de données, déclare des services. C'est l'état « Windows installé » minimal qu'attendent les applications. Il est paramétré à la compilation (chaîne de version du paquet).
+Script INF (format setupapi). Son en-tête indique qu'on l'exécute par `rundll32 setupapi.dll,InstallHinfSection DefaultInstall 128 wine.inf` ; que ce soit `wineboot` qui l'appelle à la création d'un préfixe est une déduction, hors périmètre lu ici. Il décrit, via la section `DefaultInstall` : il peuple le registre, crée les DLL « factices » (fake dlls) dans system32/syswow64, installe quelques fichiers de données, déclare des services. C'est l'état « Windows installé » minimal qu'attendent les applications. Il est paramétré à la compilation (chaîne de version du paquet).
 
 ### Structure
 - Sections par architecture (`DefaultInstall` + variantes `.ntx86`, `.ntarm`, `.ntamd64`, `.ntarm64`) qui incluent `BaseInstall` (`Needs=`) et ajoutent : clés Wow64 (symlinks `Wow6432Node` vers les vraies clés partagées, clés redirigées CLSID/Interface/MediaFoundation..., chemins Program Files x86/Arm, DLL de traduction `wow64cpu.dll`, `xtajit*.dll`, `wowarmhw.dll`), exécution VC runtime, VersionInfo.
@@ -91,7 +91,7 @@ Script INF (format setupapi) exécuté par `wineboot` à la création d'un préf
 - Entrées de répertoire `%nnnnn%` : codes numériques de dossiers INF (10 = Windows, 11 = system32, 12 = drivers, 16422/16426/16427/16428 = Program Files / x86 / Common Files, etc.).
 
 ### Directive `WineFakeDlls`
-Chaque ligne = répertoire (code), sous-dossier, nom de fichier, éventuellement nom du fichier source (par ex. `.dll16` pour les variantes 16 bits) ou `-` pour « ne pas créer ». Le joker `*` signifie « toutes les DLL builtin restantes du répertoire ». Ces fichiers sont de petits stubs PE contenant la marque « Wine builtin DLL » ; le vrai code est chargé depuis l'arbre de Wine. Trois jeux : 32 bits seul, 64 bits seul, Wow64 seul. Les DLL Wine Mono (.NET) sont explicitement omises. Ordre d'enregistrement significatif pour msxml*/shdocvw.
+Chaque ligne = répertoire (code), sous-dossier, nom de fichier, éventuellement nom du fichier source (par ex. `.dll16` pour les variantes 16 bits) ou `-` pour « ne pas créer ». Le joker `*` signifie « toutes les DLL builtin restantes du répertoire ». D'après `winebuild --fake-module` (voir spec32.c), un tel fichier est un module PE minimal portant la signature « Wine placeholder DLL » ; le fait que le vrai code soit alors chargé depuis les modules builtin est une déduction (le chargeur de ntdll n'est pas dans ce périmètre), et la mécanique exacte de création de ces fichiers par setupapi n'a pas été lue. Trois jeux : 32 bits seul, 64 bits seul, Wow64 seul. Les DLL Wine Mono (.NET) sont explicitement omises. Ordre d'enregistrement significatif pour msxml*/shdocvw.
 
 ### Fichiers copiés
 `NlsFiles` (tables de pages de code `c_*.nls`, `locale.nls`, `l_intl.nls`, normalisation `norm*.nls`, tri `sortdefault.nls`) depuis le dossier nls des sources, `WinmdFiles` (métadonnées Windows Runtime), `EtcFiles` (hosts/networks/protocol/services, tirés des ressources de ws2_32), `InfFiles` (INF de périphériques), `ColorFiles` (profil sRGB tiré de mscms). `[WineSourceDirs]` et `[DestinationDirs]` donnent source et destination (par ex. 12,etc ; 11,winmetadata ; 10,globalization\sorting).
@@ -246,3 +246,150 @@ Lire des fichiers `.res` Win32 (sortie de `wrc` ou d'un compilateur de ressource
 
 Page de manuel : reprend les modes et options déjà notés, plus la **spécification de la syntaxe .spec** qui fait office de documentation officielle du format : ordinal ou `@`, types `stdcall`/`pascal`/`cdecl`/`varargs`/`variable`/`extern`/`stub`/`equate`, drapeaux (`-norelay`, `-noname`, `-ret16`, `-ret64`, `-register`, `-private`, `-ordinal`, `-thiscall`, `-fastcall`, `-syscall[=n]`, `-import`, `-arch=[!]cpu`), types d'arguments (`word`, `s_word`, `long`, `int64`, `int128`, `float`, `double`, `ptr`, `str`, `wstr`, `segptr`, `segstr`), forwards « dll.fonction », et « apiset ». Points à retenir : un export `stub` « termine l'exécution avec un message d'erreur » s'il est appelé ; `-syscall` : « un thunk de système d'appel sera généré et la fonction réelle sera appelée par `__wine_syscall_dispatcher` de ntdll », numérotation séquentielle depuis 0 par défaut ; `-private` interdit l'import mais pas GetProcAddress ; `-import` est préféré au forward quand l'application s'attend à trouver l'implémentation dans la DLL ; `--prefer-native` sert aux DLL « surtout non implémentées ». Section BUGS : on ne peut pas encore importer une DLL au format PE natif, seulement des DLL Wine.
 
+
+## BRUT : tests de conformité user32/tests et win32u/tests (lecture partielle, voir Couverture)
+
+### Ce qui a été lu
+- `win32u/tests/Makefile.in` (5 lignes) : la DLL de test est « win32u.dll » et elle importe imm32, user32, gdi32, dwmapi, setupapi, opengl32, d3d9/10/11/12, dxgi et win32u ; deux sources seulement : `d3dkmt.c` et `win32u.c`.
+- `win32u/tests/win32u.c` : **lignes 20 à 1260 lues** (sur 3131). Contenu de cette tranche : utilitaires (`run_in_process` : relance le même exécutable de test avec un argument pour tester un comportement inter-processus ; `flush_events` : boucle de pompage de messages bornée à ~200 ms), puis les tests `NtUserEnumDisplayDevices` (valeurs de retour pour index invalide, structure de taille 0, pointeur nul), `NtUserCloseWindowStation` (handle nul → ERROR_INVALID_HANDLE), propriétés de fenêtre (`NtUserSetProp/GetProp/RemoveProp/BuildPropList`, avec atomes globaux et vérification que le tampon fourni reste intact en cas d'erreur de paramètres), `test_class` (atomes pré-enregistrés : 0xc001-0xc016 pour des noms de formats OLE/DDE dans la table « user », 0xc017-0xc01c pour les classes prédéfinies Button, Edit, Static, ListBox, ScrollBar, ComboBox ; une table d'atomes globaux 0xc001-0xc017 pour DDE ; troncature de `NtUserGetAtomName`/`NtUserGetClassName` quand le tampon est trop court — valeur de retour = nombre de caractères réellement copiés, ERROR_INSUFFICIENT_BUFFER quand il n'y a pas de place pour même un caractère ; nom de classe « réel » vs « sous-classé » via un booléen ; classes nommées « #1 » équivalentes à l'atome entier 1 ; une fenêtre créée avec un atome non classe échoue avec ERROR_CANNOT_FIND_WND_CLASS), `NtUserAlterWindowStyle` (modification de bits de style sans envoyer de message à la procédure de fenêtre), `NtUserCreateInputContext/QueryInputContext/UpdateInputContext/DestroyInputContext` (contexte IME : attribut 0 = pid, 1 = tid, etc.), `NtUserBuildHimcList` (liste des contextes IME d'un thread / de tous), `NtUserBuildHwndList` (énumération de fenêtres avec filtres : bureau, parent, enfants inclus ou non, thread ; la liste est toujours terminée par la valeur sentinelle HWND_BOTTOM ; taille insuffisante → STATUS_BUFFER_TOO_SMALL mais la taille requise est renvoyée et le tampon n'est pas touché ; les fenêtres « message-only » sont dans un arbre séparé ; l'ordre est parent, enfant, petit-enfant, puis frère suivant), `NtUserBuildNameList` (noms de window stations/bureaux, format = compteur + chaînes consécutives + terminateur supplémentaire ; même convention de tampon trop petit), début de `NtUserQueryWindow` (indices : processus, thread, fenêtre active, etc.).
+- Le marqueur `todo_wine` dans ces tests signale des comportements Windows que Wine ne reproduit pas encore (par ex. création paresseuse du contexte IME par défaut, certaines erreurs d'atomes).
+- `user32/tests/msg.c` (21 999 lignes) : **seulement le dispositif de test** : types et mécanisme d'enregistrement de séquences de messages (lignes ~140-200, ~2370-2400, ~2479-2530, ~2905-3010, repérés par recherche ciblée), le reste n'est pas lu.
+
+### Le dispositif « séquences de messages » (msg.c)
+Chaque test déclare une **séquence attendue** : une liste de `struct message` (code, drapeaux, wParam, lParam, masques de comparaison wParam/lParam) terminée par un zéro. Pendant l'exécution, des procédures de fenêtre (et des hooks CBT, hooks d'événements WinEvent, hooks clavier) **enregistrent** chaque message reçu dans une séquence globale protégée par une section critique, avec la fenêtre, les drapeaux, la ligne source et un texte de trace. `ok_sequence(attendu, contexte, todo)` compare les deux listes message par message. Drapeaux : `sent` / `posted` (le message doit arriver par envoi synchrone ou par file), `parent` (reçu dans la fenêtre parente plutôt que l'enfant), `wparam` / `lparam` (comparer ces champs), `defwinproc` (doit avoir été émis depuis la procédure par défaut), `beginpaint` (émis pendant BeginPaint), `optional` (peut manquer selon la version de Windows), `hook` / `winevent_hook` / `kbd_hook` (provenance), `msg_todo` (divergence connue), `wine_only` (spécifique à Wine). Exemple de séquence : création d'une fenêtre « overlapped » = HCBT_CREATEWND (hook), WM_GETMINMAXINFO, WM_NCCREATE, WM_NCCALCSIZE, deux messages internes facultatifs, WM_CREATE, EVENT_OBJECT_CREATE. En cas d'échec, la séquence réelle est affichée entière (dump) pour comparaison. Le résultat est que l'**ordre exact et la provenance** des messages deviennent des assertions testables, indépendamment de l'implémentation.
+
+### Catalogue des autres fichiers (non lus ; rôles d'après leurs noms de fonctions de test obtenus par recherche, jamais par lecture)
+Voir tableau de Couverture.
+
+
+## Couverture
+
+Sources : clone superficiel de `wine-mirror/wine` (dépôt GitHub), dossiers `loader/`, `tools/winebuild/`, `dlls/user32/tests/`, `dlls/win32u/tests/`. Aucun fichier d'origine Apple ; `wine_info.plist.in` est un modèle Wine qui ne fait que citer l'URL du DTD de plist. « Lu en entier » = lu ligne à ligne, hors bloc de licence des ~20 premières lignes.
+
+| Chemin | Lignes | Statut |
+|---|---|---|
+| loader/main.c, main.h, Makefile.in | 240 | lu en entier |
+| loader/preloader.c | 1523 | lu en entier |
+| loader/preloader_mac.c | 500 | lu en entier |
+| loader/wine.inf.in | 1359 | lu en entier |
+| loader/wine.desktop, wine_info.plist.in | 63 | lu en entier |
+| tools/winebuild/build.h, Makefile.in | 391 | lu en entier |
+| tools/winebuild/main.c | 671 | lu en entier |
+| tools/winebuild/parser.c | 1295 | lu en entier |
+| tools/winebuild/import.c | 1659 | lu en entier |
+| tools/winebuild/spec32.c | 1722 | lu en entier |
+| tools/winebuild/utils.c | 996 | lu en entier |
+| tools/winebuild/res32.c | 640 | lu en entier |
+| tools/winebuild/relay.c, spec16.c, res16.c | 597 + 949 + 288 | lu en entier (Win16, sans intérêt pour ipart) |
+| tools/winebuild/winebuild.man.in | 584 | lu en entier |
+| dlls/win32u/tests/Makefile.in | 5 | lu en entier |
+| dlls/win32u/tests/win32u.c | 3131 | **partiel : lignes 20-1260 lues** ; lignes 1261-3131 non lues |
+| dlls/user32/tests/msg.c | 21999 | **partiel : environ 250 lignes du dispositif de séquences** ; le reste non lu |
+| dlls/win32u/tests/d3dkmt.c | 6790 | catalogué : tests D3DKMT (adaptateurs, périphériques, propriété VidPn) |
+| dlls/user32/tests/win.c | 14854 | catalogué : fenêtres (parenté, propriétaires, zone non cliente, MDI, énumération) |
+| dlls/user32/tests/generated.c | 7337 | catalogué : tests de taille/alignement/offsets des structures (fonctions `pack_*`, 493 fonctions) |
+| dlls/user32/tests/input.c | 6973 | catalogué : clavier, souris, SendInput, entrées brutes |
+| dlls/user32/tests/sysparams.c | 4813 | catalogué : SystemParametersInfo |
+| dlls/user32/tests/menu.c | 4443 | catalogué : menus |
+| dlls/user32/tests/monitor.c | 4321 | catalogué : écrans, adaptateurs, zones de travail |
+| dlls/user32/tests/edit.c | 3563 | catalogué : contrôle de saisie de texte |
+| dlls/user32/tests/cursoricon.c | 3151 | catalogué : curseurs et icônes |
+| dlls/user32/tests/listbox.c | 2793 | catalogué : listes |
+| dlls/user32/tests/dde.c | 2764 | catalogué : DDE |
+| dlls/user32/tests/class.c | 2739 | catalogué : classes de fenêtres |
+| dlls/user32/tests/dialog.c | 2563 | catalogué : boîtes de dialogue |
+| dlls/user32/tests/clipboard.c | 2424 | catalogué : presse-papiers |
+| dlls/user32/tests/combo.c | 1111 | catalogué : listes déroulantes |
+| dlls/user32/tests/winstation.c | 1140 | catalogué : stations/bureaux |
+| dlls/user32/tests/scroll.c | 1091 | catalogué : barres de défilement |
+| dlls/user32/tests/text.c, dce.c, static.c, wsprintf.c, resource.c, broadcast.c, uitools.c, testdll.c | 958, 838, 519, 337, 501, 220, 211, 32 | catalogués : texte, contextes de dessin, contrôle statique, formatage, ressources, diffusion, rectangles, DLL de test |
+| dlls/user32/tests/Makefile.in, resource.rc, testdll.spec, *.bmp | n.d. | non lus |
+
+**Total lu en entier (loader + winebuild + 1 fichier de config de test) : 13 482 lignes.** Lecture partielle : environ 1 240 lignes de win32u.c et environ 250 lignes de msg.c. Le lot est donc complet pour `loader/` et `winebuild/` ; il ne l'est **pas** pour les tests, dont la grande majorité (~95 000 lignes) est cataloguée sur la seule foi des noms de fonctions.
+
+## Architecture
+
+Trois sous-ensembles, tous liés par un même principe : **un module Windows est une bibliothèque native de l'hôte qui contient un faux en-tête PE**.
+
+```
+                       build                                         exécution
+ .spec / .def ──► winebuild ──► asm (en-tête PE virtuel, exports,     wine ──dlopen──► ntdll.so
+ objets .o   ──┘   │            imports, relais, ressources)            │  __wine_main(argc, argv)
+ .res        ──────┘             │ as + ld                              ▲
+                                 ▼                                     │ (sur Linux/macOS, optionnel)
+                       module.so  ──► --builtin (signature)       wine-preloader ─► réserve les plages
+                                  ──► --fixup-ctors (DT_INIT*)       basses, charge wine + ld.so,
+                                                                     publie la liste dans wine_main_preload_info
+```
+
+Acteurs et invariants :
+1. **`wine` (loader/main.c)** : binaire minimal sans logique d'émulation. Invariant : tout le travail est dans `ntdll.so`, trouvé à côté de lui ou dans l'arbre de build. Il exporte `wine_main_preload_info` (liste de plages d'adresses déjà réservées, terminée par (0,0)).
+2. **Préchargeur (Linux : chargeur ELF autonome sans libc ; macOS : section zero-fill + dlopen)** : invariant : les plages basses (zone DOS, premiers ~8 Gio en 64 bits, zone haute en 32 bits, plage du PE via `WINEPRELOADRESERVE`) sont réservées avant toute allocation de la libc ou du chargeur dynamique, puis le programme est lancé comme si le noyau l'avait chargé (pile, auxv, point d'entrée de l'interpréteur).
+3. **`winebuild`** : génère, depuis une description déclarative des exports, tout ce qui rend un `.so` « Windows-compatible ». Invariants : noms triés + `hint` = rang trié ; ordinaux uniques ; ordinal/nom/forward/stub/extern cohérents ; les imports sont découverts par **symboles indéfinis** portant un préfixe codé (`__wine$func$` / `__wine$ord$`) ; un module builtin porte une signature de 32 octets après l'en-tête DOS ; les constructeurs ELF sont désactivés (tags DT_INIT* renommés) pour que le chargeur de Wine contrôle l'ordre.
+4. **`wine.inf.in`** : description déclarative de l'état initial d'un « système installé » (registre, fake dlls, services, fichiers de données).
+5. **Tests de conformité** : suites exécutables sous Windows et sous Wine, qui fixent le comportement attendu (valeurs de retour, erreurs, ordre des messages).
+
+## Structures de données et interfaces clés
+
+- `ORDDEF`, `DLLSPEC`, `struct exports`, `struct apiset`, `struct import`/`import_func` (voir blocs BRUT build.h et import.c).
+- Interface préchargeur ↔ moteur : `struct wine_preload_info { void *addr; size_t size; }` + pointeur exporté `wine_main_preload_info` (loader/main.h, preloader.c).
+- Interface moteur ↔ module : points d'entrée `__wine_spec_dll_entry`, `__wine_spec_exe_entry`/`_wentry`, `__wine_spec_unimplemented_stub(fichier, nom_ou_ordinal)`, `__delayLoadHelper2(descripteur, slot)`, descripteur de relais (magie `0xdeb90002`, fonction de relais, table des points d'entrée, offsets, chaîne de types), `__wine_spec_nt_header`, `__wine_spec_pe_header`, symbole `_load_config_used`.
+- Convention d'imports : préfixes `__wine$func$` et `__wine$ord$` suivis de `DLL$ordinal$nom` ; DLL encodée en `$xHH`.
+- Format du fichier `.spec` : voir bloc BRUT de la page man.
+- Signatures : « Wine builtin DLL » (module complet marqué) et « Wine placeholder DLL » (module factice), 32 octets chacune, juste après l'en-tête DOS.
+
+## Flux détaillés
+
+**1. Lancement d'un programme (Linux, avec préchargeur).**
+1. `wine-preloader wine prog.exe …` démarre dans son `_start` assembleur : installe un TLS minimal, appelle `wld_start` avec la pile initiale.
+2. `wld_start` lit `WINEPRELOADRESERVE` (si présent) et ajoute la plage ; pour chaque plage de `preload_info`, retire la plage si elle contient la pile initiale, sinon la réserve par un mmap fixe PROT_NONE (échec toléré, plage retirée).
+3. Charge `wine` (argv[1]) puis son interpréteur ELF (PT_INTERP) en émulant le noyau ; trouve `wine_main_preload_info` dans `wine` et y écrit l'adresse du tableau.
+4. Réécrit auxv (PHDR, PHENT, PHNUM, PAGESZ, BASE, ENTRY ; supprime SYSINFO/vDSO s'il tombe dans une zone réservée), retire `argv[1]` de la pile, renomme le processus (prctl + décalage de la zone d'arguments) et saute à l'interpréteur.
+5. ld.so charge `wine` ; `main` fait `dlopen(ntdll.so)` puis appelle `__wine_main`.
+Sans préchargeur (ou sur macOS x86_64), `main` réserve lui-même les zones via la section zero-fill puis fait la même chose.
+
+**2. Fabrication d'une DLL builtin.** (a) `winebuild --dll -E x.spec objets… -o x_spec.o` : parse la spec, assigne noms/ordinaux, lance `ld -r` + `nm -u` pour récolter les symboles indéfinis, résout les imports contre les specs des DLL importées (ajoute chaque fonction trouvée à la liste d'imports de sa DLL), vérifie que chaque export est défini, puis écrit l'assembleur (en-tête PE virtuel, stubs, exports, relais, imports, load_config, sections CRT, ressources) et l'assemble. (b) L'éditeur de liens produit `x.so`. (c) `winebuild --fixup-ctors x.so` renomme les tags d'initialisation. (d) `winebuild --builtin x.so` écrit la signature. (e) Pour les builds PE : `--def`, `--implib`, `--resources` produisent des intermédiaires standards.
+
+**3. Appel d'une fonction importée retardée.** L'IAT retardée pointe d'abord sur un trampolin `__wine_delay_imp_DLL_fonction` qui charge l'adresse du slot IAT dans eax/rax et saute au chargeur de la DLL ; celui-ci sauvegarde les registres d'arguments, appelle `__delayLoadHelper2(descripteur, slot)`, restaure, et saute à l'adresse renvoyée (désormais écrite dans l'IAT).
+
+**4. Appel tracé (relay).** Le point d'entrée exporté d'une fonction relayée pousse (offset de chaîne de types, index), appelle la fonction de relais stockée dans le descripteur, qui peut afficher les arguments d'après la chaîne de types, appeler la vraie fonction, puis afficher le retour.
+
+**5. Fonction non implémentée.** Un export `stub` appelle `__wine_spec_unimplemented_stub(nom_de_dll, nom_ou_ordinal)`, qui arrête l'exécution avec un message (comportement documenté par la page man ; l'implémentation de cette fonction est hors périmètre).
+
+## Cas limites et pièges relevés
+
+- Le préchargeur doit retirer de la liste toute plage contenant la pile, sinon il écraserait sa propre pile ; une plage non réservable n'est pas fatale.
+- `/proc/pid/cmdline` : le préchargeur décale la zone de chaînes pour masquer son propre nom.
+- vDSO/sysinfo : supprimés de l'auxv s'ils sont dans une zone réservée.
+- Les fonctions de la libc standard (liste d'environ 85 noms) sont exclues de la résolution d'imports PE sauf cible msvcrt.
+- Un export de type donnée (`extern`) ne peut pas être importé de façon générique : avertissement.
+- `thiscall` / `fastcall` n'ont de sens que sur i386 ; sur les autres CPU la convention est ignorée ou refusée selon le cas.
+- Dans `parse_spec_apiset`, le test censé valider le préfixe `api-`/`ext-` est écrit avec une conjonction de deux comparaisons mutuellement exclusives : il ne se déclenche donc jamais (probable défaut de validation, à signaler sans conclure).
+- Les noms de DLL sont comparés sans casse ; les doublons de hash d'apiset sont refusés.
+- Les structures et décalages TEB/PEB du code Win16 sont codés en dur (relay.c, spec16.c) : fragilité connue.
+- Tests : `win_skip` et `optional` montrent que les comportements de Windows varient entre versions (par ex. un test d'atomes détecte un décalage de table sous Windows 11).
+
+## Leçons pour ipart
+
+Distinction : (A) ce qui découle du code lu ; (B) propositions de conception, non issues du code.
+
+1. **(A) Déclarer les exports dans un format de description, générer le reste.** Un fichier de description (nom, convention, types d'arguments, drapeaux) suffit à produire : tables d'exports triées avec hint, stubs « non implémenté » qui nomment la fonction manquante, thunks d'import, trampolins de liaison retardée et relais de trace. (B) Pour ipart, l'équivalent est une description des symboles/classes/sélecteurs des frameworks iOS réimplémentés, d'où l'on génère les ponts « code ARM64 émulé → fonction Rust hôte » avec un type d'argument par registre AAPCS64 (x0-x7, d0-d7), et un comportement par défaut « log du symbole manquant puis arrêt » : c'est l'outil de découverte le plus efficace pour savoir quelle API UIKit/SwiftUI implémenter ensuite.
+2. **(A) Liaison retardée par trampolin** : sauvegarder les registres d'arguments, résoudre, restaurer, sauter. (B) Correspond aux stubs paresseux Mach-O (`__stubs` / `__la_symbol_ptr`) : ipart peut résoudre à la demande contre sa table d'exports plutôt que tout lier au chargement.
+3. **(A) Indirection par noms virtuels (apiset)** : un nom logique (« api-ms-… ») redirige vers une DLL réelle, avec cible dépendant de la DLL hôte appelante. (B) Analogue des ré-exports Mach-O (libSystem qui ré-exporte ses sous-bibliothèques) : prévoir une table de ré-export pour que les installs names attendus par les apps (par ex. /usr/lib/libSystem.B.dylib) soient résolus vers l'implémentation d'ipart.
+4. **(A) Marquer les modules « fournis par le moteur » par une signature reconnaissable** et distinguer module complet / module factice (placeholder). (B) ipart peut représenter chaque framework système comme un dylib factice dont les symboles sont liés aux fonctions Rust.
+5. **(A) Contrôler l'ordre d'initialisation** en empêchant le chargeur hôte d'exécuter les constructeurs (renommage des tags DT_INIT*). (B) Pour ipart, les initialiseurs Mach-O de l'app (`__mod_init_func`) et les `+load` doivent être lancés par ipart dans l'ordre des dépendances, jamais par l'hôte.
+6. **(A) Réserver l'espace d'adresses avant tout.** Le préchargeur prouve que ce qui compte est la maîtrise des plages avant que la libc/le chargeur n'alloue. (B) Si ipart émule le CPU avec une mémoire invitée virtualisée (pages gérées en Rust), ce problème disparaît ; s'il mappe la mémoire invitée directement dans l'espace hôte, il faut un mécanisme équivalent. À trancher ; noter aussi la différence de taille de page (iOS arm64 : 16 Kio, Linux hôte courant : 4 Kio) hors code lu.
+7. **(A) Relay debugging** : un descripteur + un thunk par export + une chaîne de types donnent une trace des appels sans toucher aux implémentations. (B) À reproduire dès le début dans ipart (trace par appel d'API avec arguments formatés d'après leur type).
+8. **(A) Un état « système installé » généré de façon déclarative** (wine.inf). (B) Pour la session persistante : générer le conteneur d'app (Documents, Library, tmp, Info.plist, préférences par défaut, locale, fuseau, polices) à partir d'une description unique et versionnée.
+9. **(A) Tests de séquence** : enregistrer les événements reçus avec leur provenance (envoyé/posté, parent/enfant, émis par le comportement par défaut) et comparer à une séquence attendue avec drapeaux `optional` et `todo`. (B) À adapter au cycle de vie UIKit (didFinishLaunching, loadView/viewDidLoad/viewWillAppear/layoutSubviews, touchesBegan/Moved/Ended) : le comportement de référence ne pouvant pas être mesuré ici, il faudrait le tirer de captures sur appareil ou de la documentation, et marquer `todo` les écarts connus.
+10. **(A) Conventions de tampon des appels système utilisateur** vues dans win32u.c : appel avec taille insuffisante → statut « tampon trop petit » + taille requise renvoyée + tampon intact ; liste terminée par une valeur sentinelle ; erreurs de paramètres n'altèrent pas les sorties. (B) Bonne base de style pour les interfaces internes entre le moteur et les frameworks réimplémentés.
+11. **(A) Tables à identifiants fixes** (atomes 0xc001…) dépendent de la version de l'OS. (B) Ne pas figer d'identifiants internes que des apps pourraient observer sans vérifier la version d'iOS ciblée.
+12. **(A) Les tests de disposition de structures (`generated.c`, fonctions `pack_*`) existent.** (B) ipart devrait tester la taille, l'alignement et les offsets des structures partagées avec le code invité (CGRect, CGPoint, NSRange, etc.) ; non vérifié ici car ce fichier n'a pas été lu.
+
+## Questions ouvertes (zones non lues)
+
+- Comment `ntdll.so` consomme exactement `wine_main_preload_info`, les signatures builtin/placeholder, les tags DT_INIT* renommés, et le point d'entrée `__wine_spec_dll_entry` : hors lot H (lot ntdll).
+- Où sont générés les thunks d'appel système pour `-syscall` (la page man les annonce) : introuvable dans les fichiers winebuild lus, probablement ailleurs dans la chaîne de build.
+- Corps de `__wine_spec_unimplemented_stub` et de `__delayLoadHelper2` : non lus.
+- win32u.c lignes 1261-3131, msg.c, win.c, input.c, edit.c, scroll.c, static.c, text.c, class.c, generated.c : non lus. Les plus utiles à ipart seraient, dans cet ordre : msg.c (ordre des événements), input.c (entrées pointeur/clavier), edit.c (saisie), scroll.c, win.c (hiérarchie de fenêtres), generated.c (ABI).
+- Mode `native_arch` / ARM64X de winebuild : lu mais non éprouvé.
