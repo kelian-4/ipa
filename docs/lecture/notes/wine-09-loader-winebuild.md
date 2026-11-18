@@ -464,3 +464,32 @@ Réserve de méthode : pour cette tranche, les lignes ont été lues avec les li
 3. L'état d'entrée (focus, capture, fenêtre active, premier plan) est global au bureau mais attribué par thread ; AttachThreadInput montre qu'il faut modéliser explicitement les files d'entrée partagées.
 4. Priorité de livraison : posté > entrée > peinture > minuterie, avec effet « vu/non vu » : à reproduire si ipart simule un run loop (CFRunLoop/UIEvent) pour respecter l'ordre des callbacks.
 
+
+## SUITE : user32/tests/input.c lignes 20-3100 (lues ; lignes longues tronquées à l'affichage)
+
+Même réserve de méthode que pour msg.c (lignes vides/indentation retirées, chaînes de diagnostic remplacées par « … », fin des lignes de plus de ~105 colonnes non vue).
+
+### Harnais
+Séquence unique de « appels utilisateur » de quatre sortes : message de fenêtre, hook clavier bas niveau (`WH_KEYBOARD_LL`), hook souris bas niveau, entrée brute clavier (WM_INPUT). `ok_seq` compare séquence reçue et attendue avec indicateurs `todo`, `todo_value`, `broken`. Chaque test d'entrée envoie un événement par `SendInput`, attend, vérifie la séquence **et** l'état clavier (`GetKeyboardState`, `GetAsyncKeyState`, bit 0x80 = enfoncé, bit 0x01 = bascule des touches verrou). Les mêmes scénarios sont joués en mode « peek » (messages lus par PeekMessage) et « receive » (messages livrés à la procédure de fenêtre). Les tests s'exécutent aussi dans un processus fils ou sur un bureau dédié (`run_in_process`, `run_in_desktop`).
+
+### Règles clavier fixées
+- Une touche Alt enfoncée produit WM_SYSKEYDOWN ; Alt + touche : WM_SYSKEYDOWN, WM_SYSCHAR (caractère) puis WM_SYSCOMMAND(SC_KEYMENU) ; le relâchement de la touche produit WM_SYSKEYUP et celui d'Alt un WM_KEYUP ordinaire. Ctrl + touche : WM_CHAR transporte le caractère de contrôle ; Shift change le caractère de WM_CHAR.
+- Le bit « étendu » (KEYEVENTF_EXTENDEDKEY / LLKHF_EXTENDED) distingue droite et gauche : VK_SHIFT sans extension = Shift gauche, avec extension = droit ; idem VK_CONTROL/VK_MENU ; l'état distingue VK_SHIFT (générique), VK_LSHIFT, VK_RSHIFT.
+- Disposition AltGr : Alt droit génère en plus un Ctrl gauche virtuel (code de balayage 0x21d vu par le hook, 0x1d vu par la fenêtre) ; le test est ignoré quand le pilote de disposition ne se charge pas (Wine n'implémente pas ce comportement).
+- `KEYEVENTF_SCANCODE` : le vkey est dérivé du code de balayage selon la disposition ; préfixes 0xe0/0xe1 = touche étendue ; `KEYEVENTF_UNICODE` : le vkey devient VK_PACKET, WM_KEYDOWN reçoit le code de balayage 0 et un WM_CHAR transporte l'unité UTF-16 ; avec un vkey explicite le comportement change.
+- Pavé numérique : sans NumLock le balayage 0x4b donne VK_LEFT, avec NumLock VK_NUMPAD4 et WM_CHAR '4' ; NumLock/Pause/Break produisent des états de bascule (0x01) selon la séquence de balayage.
+- `GetKeyNameText` : noms issus du code de balayage et des bits étendus (« Num * », « Prnt Scrn », « Right Ctrl », « Pause », « Break »…).
+
+### Entrées brutes (Raw Input)
+- `RegisterRawInputDevices` : drapeaux RIDEV_NOLEGACY (plus de messages WM_KEY* mais seulement WM_INPUT), RIDEV_INPUTSINK (exige un hwndTarget ; reçoit aussi hors premier plan), RIDEV_EXINPUTSINK, RIDEV_DEVNOTIFY (WM_INPUT_DEVICE_CHANGE pour les périphériques préexistants), RIDEV_REMOVE (exige hwndTarget nul) ; `GetRegisteredRawInputDevices` renvoie la liste dans l'ordre inverse d'inscription pour le cas testé et applique la convention « taille trop petite → -1 + taille requise + ERROR_INSUFFICIENT_BUFFER ».
+- Les caractères Unicode injectés ne produisent pas de WM_INPUT ; les touches normales produisent WM_INPUT (MakeCode, Flags RI_KEY_MAKE/BREAK, VKey, Message) en plus (mode legacy) ou à la place (NOLEGACY) des messages clavier.
+- `GetRawInputData` / `GetRawInputBuffer` : conventions de tailles (en octets pour RIDI_DEVICEINFO, en caractères pour RIDI_DEVICENAME), mode WoW64 (structures 64 bits), `GetRawInputBuffer` peut lire par lots plusieurs événements, invalide le handle du WM_INPUT en cours si on lit avant de le traiter, impose `taille > taille d'un RAWINPUT` pour réussir, ne change pas GetMessageTime/GetMessagePos/GetMessageExtraInfo du message courant.
+- `GetRawInputDeviceList`/`GetRawInputDeviceInfo` : au moins un périphérique ; chemin de périphérique utilisable avec CreateFile ; données « preparsed » HID identiques à `HidD_GetPreparsedData`.
+- Plusieurs processus et bureaux (table `rawinput_tests`) : quel processus reçoit WM_INPUT selon premier plan, INPUTSINK, EXINPUTSINK et bureau actif.
+
+### Historique de la souris
+`GetMouseMovePointsEx` : anneau de 64 points par station fenêtre (partagé entre bureaux), sans dédoublonnage, retrouvé par coordonnées et horodatage, `dwExtraInfo` conservé (mouse_event et SendInput), erreurs précises (taille de structure, tampon nul, nombre > 64, point introuvable), station non interactive refusée.
+
+### Intérêt pour ipart
+Le point commun avec iOS : un événement d'entrée a une **identité structurée** (type, code de touche physique, code logique, modificateurs, horodatage, informations supplémentaires) qui doit rester cohérente entre la couche basse et les callbacks haut niveau ; Wine teste surtout que les événements dérivés (caractères, commandes de menu) apparaissent dans le bon ordre et avec les bons drapeaux. Pour UIKit : `UIPress` (touches matérielles) vs `insertText:` (caractère composé) vs `UIKeyCommand` : même découpage. Les conventions « taille requise renvoyée » et l'historique borné à 64 points sont des modèles pour les API de coalescence de touches (`coalescedTouchesForTouch:`).
+
