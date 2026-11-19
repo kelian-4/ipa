@@ -279,10 +279,11 @@ Sources : clone superficiel de `wine-mirror/wine`, dossiers `loader/`, `tools/wi
 | dlls/user32/tests/clipboard.c | 2 424 | **partiel (l. 19-1700)** ; reste (test_handles, suites) catalogué |
 | dlls/user32/tests/generated.c | 7 337 | catalogué : tailles/alignements de structures (`pack_*`) |
 | dlls/user32/tests/edit.c, class.c, scroll.c | 3 563, 2 739, 1 091 | lus en entier (affichage tronqué, voir sections SUITE) |
-| dlls/user32/tests/sysparams.c, menu.c, cursoricon.c, listbox.c, dde.c, dialog.c, combo.c, winstation.c, dce.c | 4 813, 4 443, 3 151, 2 793, 2 764, 2 563, 1 111, 1 140, 838 | catalogués (rôle en une ligne ; non lus) |
+| dlls/user32/tests/cursoricon.c | 3 151 | **partiel (l. 19-1000)** : formats ANI/ICO, propriété inter-processus, CopyImage ; reste catalogué |
+| dlls/user32/tests/sysparams.c, menu.c, listbox.c, dde.c, dialog.c, combo.c, winstation.c, dce.c | 4 813, 4 443, 2 793, 2 764, 2 563, 1 111, 1 140, 838 | catalogués (rôle en une ligne ; non lus) |
 | dlls/win32u/tests/d3dkmt.c | 6 790 | catalogué : tests D3DKMT |
 
-**Total lu : environ 55 800 lignes en entier (loader + winebuild + win32u.c + msg.c + input.c + edit.c + class.c + scroll.c + petits fichiers) et environ 7 900 lignes de lecture partielle ciblée (win.c, monitor.c, clipboard.c).** Reste catalogué : environ 58 000 lignes de tests de conformité. Loader et winebuild sont complets.
+**Total lu : environ 55 800 lignes en entier (loader + winebuild + win32u.c + msg.c + input.c + edit.c + class.c + scroll.c + petits fichiers) et environ 8 900 lignes de lecture partielle ciblée (win.c, monitor.c, clipboard.c, cursoricon.c).** Reste catalogué : environ 56 000 lignes de tests de conformité. Loader et winebuild sont complets.
 
 ## Architecture
 
@@ -368,7 +369,7 @@ Distinction : (A) ce qui découle du code lu ; (B) propositions de conception, n
 - Comment `ntdll.so` consomme exactement `wine_main_preload_info`, les signatures builtin/placeholder, les tags DT_INIT* renommés et `__wine_spec_dll_entry` : hors lot H (lot ntdll).
 - Où sont générés les thunks d'appel système pour `-syscall` : introuvable dans les fichiers winebuild lus.
 - Corps de `__wine_spec_unimplemented_stub` et de `__delayLoadHelper2` : non lus.
-- Tests non lus (voir Couverture) : SetParent/styles/redessin/CreateWindow de win.c, sysparams.c (valeurs SystemParametersInfo), cursoricon.c (curseurs), menu.c, listbox/combo/dialog, DisplayConfig/DPI de monitor.c, d3dkmt.c, generated.c.
+- Tests non lus (voir Couverture) : SetParent/styles/redessin/CreateWindow de win.c, sysparams.c (valeurs SystemParametersInfo), fin de cursoricon.c, menu.c, listbox/combo/dialog, DisplayConfig/DPI de monitor.c, d3dkmt.c, generated.c.
 - Mode `native_arch` / ARM64X de winebuild : lu mais non éprouvé.
 
 ## SUITE (lecture complète des tests) : win32u/tests/win32u.c lignes 1261-3131, désormais lu en entier
@@ -585,3 +586,9 @@ Enseignements pour ipart : (1) la **table de classes** est l'équivalent de l'en
 - Formats synthétisés : CF_TEXT <-> CF_OEMTEXT <-> CF_UNICODETEXT (+ CF_LOCALE) ; CF_ENHMETAFILE <-> CF_METAFILEPICT ; CF_DIB <-> CF_BITMAP <-> CF_DIBV5 : EnumClipboardFormats liste le format posé PUIS les synthétisables dans un ordre précis (ex. CF_UNICODETEXT, CF_LOCALE, CF_TEXT, CF_OEMTEXT), la conversion n'a lieu qu'à GetClipboardData (WM_RENDERFORMAT n'est envoyé que pour un format posé avec données NULL ; les formats synthétisés ne déclenchent pas de rendu de la source).
 - Notifications : SetClipboardViewer + chaîne WM_CHANGECBCHAIN/WM_DRAWCLIPBOARD, et le mécanisme moderne AddClipboardFormatListener/WM_CLIPBOARDUPDATE ; numéro de séquence (GetClipboardSequenceNumber) incrémenté à chaque EmptyClipboard et à chaque fermeture suivant un SetClipboardData ; EmptyClipboard envoie WM_DESTROYCLIPBOARD au propriétaire sortant ; un changement réalisé par un autre processus déclenche aussi WM_DRAWCLIPBOARD et WM_CLIPBOARDUPDATE (livrés à la fenêtre via les files de messages, pas de SendMessage : ISMEX_NOSEND) ; WM_RENDERFORMAT est envoyé dans le thread qui a posé la donnée quand un autre processus lit ; le rendu peut lui-même appeler SetClipboardData (sans changer le numéro de séquence).
 - Pour ipart : définit la sémantique du presse-papiers à fournir au moteur (rendu paresseux, séquence, propriétaire, viewers) ; côté UIKit l'analogue est UIPasteboard.changeCount + items providers à chargement différé.
+
+## SUITE : user32/tests/cursoricon.c lignes 19-1000 (lues ; le reste du fichier, soit ~2 150 lignes, reste catalogué)
+- Formats de fichier de curseurs/icônes utilisés par les tests : en-tête de répertoire (idType 1 = icône, 2 = curseur, entrées {largeur, hauteur, nombre de couleurs, hotspot x/y, taille et offset du DIB}), DIB avec hauteur double (masque AND + image XOR) ; curseurs animés ANI = conteneur RIFF « ACON » avec en-tête `anih` (nombre de cadres, de pas, taille, profondeur, cadence en jiffies de 1/60 s, drapeaux ICON/SEQUENCE), liste « fram » de chunks `icon`, et optionnellement `seq ` (ordre d'affichage des cadres) et `rate` (cadence par pas). Ce sont exactement les structures que macOS (create_cocoa_cursor_frames, durée en jiffies) et X11 (Xcursor multi-images) consomment : la cadence est en 1/60 s et l'ordre de la séquence s'applique avant l'affichage.
+- Propriété inter-processus : un curseur actif dans un autre processus ne peut pas être détruit par DestroyCursor (retour FALSE, ERROR_DESTROY_OBJECT_OF_OTHER_THREAD sauf Vista) ; GetIconInfo sur un curseur d'un autre processus échoue (todo côté Wine).
+- CopyImage (check_copy_image) : matrice (DIB ou DDB source) x (IMAGE_BITMAP/ICON/CURSOR) x drapeaux (LR_CREATEDIBSECTION, LR_COPYRETURNORG, LR_COPYDELETEORG, LR_MONOCHROME) x taille demandée (0 = taille source, valeurs plus grandes ou plus petites) : une copie d'un DDB reste DDB à la profondeur de l'écran (1 bit si monochrome) sauf LR_CREATEDIBSECTION ; icônes/curseurs copiés ont toujours une image couleur 32 bits et un masque 1 bit en DDB ; la taille 0 prend la taille d'origine.
+- Pour ipart : la conversion HICON -> image hôte (X11/Wayland/macOS) doit gérer : (1) images avec alpha vs masque 1 bit, (2) hotspot, (3) animation (cadence + séquence), (4) copie à une taille différente de l'originale (scaling DPI).
