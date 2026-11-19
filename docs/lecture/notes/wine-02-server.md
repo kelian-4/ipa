@@ -717,6 +717,24 @@ Les consoles NT ne sont pas implémentées dans le serveur : un processus hôte 
 - Limite : la casse ne couvre que le plan multilingue de base (indices sur 16 bits) ; les caractères hors BMP ne sont pas pliés.
 - Pour ipart : le pliage de casse des noms de fichiers/objets doit être explicite et indépendant de la locale de l'hôte (tables chargées, pas `tolower`) quand on émule un système de fichiers insensible à la casse (APFS par défaut l'est).
 
+## BRUT : d3dkmt.c (828 l.), ptrace.c (857 l.) — lus en entier
+### d3dkmt.c
+- Rôle : partager entre processus des objets GPU (ressources, mutex à clé, fences/synchronisation) pour DXGI/D3DKMT. Chaque objet a un HANDLE GLOBAL (`d3dkmt_handle_t`) distinct des handles par processus.
+- Table globale d'objets (tableau croissant de 1024 à 1,5× par pas, recherche circulaire d'une case libre à partir du dernier index) ; handle global = (index << 6) | bit 0x40000000 | 2 ; décodage inverse masque ces bits. Une recherche vérifie que le handle ET le type correspondent (sinon STATUS_INVALID_PARAMETER).
+- Types : objet générique (données « runtime » du client copiées + fd Unix optionnel reçu en vol), mutex à clé (valeur de clé, valeur de fence, drapeau abandonné, propriétaire, liste d'attentes par clé), synchronisation/fence (valeur signalée, attentes par valeur). Deux objets nommés partageables : « DxgkSharedResource » (ressource + mutex + sync) et « DxgkSharedSync ».
+- Attentes à clé (`keyed_wait`) : une attente = (clé, compteur de clients, objet de synchro interne) partagée par tous ceux qui attendent la même clé/valeur ; libérée quand le compteur tombe à zéro.
+- Mutex à clé : acquire réussit si la clé courante == la clé demandée ET pas de propriétaire (renvoie la valeur de fence) ; sinon renvoie un handle d'attente (STATUS_PENDING) ; abandonné ⇒ STATUS_ABANDONED. release : propriétaire seulement, met la nouvelle clé et la nouvelle fence, copie éventuellement les données runtime (taille identique obligatoire), réveille les attentes de la nouvelle clé (toutes si abandon) ; la mort d'un thread abandonne ses mutex (`abandon_d3dkmt_mutexes`).
+- Sync : wait réussit si la fence signalée ≥ valeur demandée ; signal fixe la fence (peut reculer, aucune vérification de monotonie) et réveille les attentes de valeur ≤ fence.
+- Requêtes : create/update/query/open (par handle global ou par handle de ressource partagée), share_objects, open_name, mutex_acquire/release, sync_wait/signal. L'ouverture exige une correspondance exacte de la taille du runtime pour les ressources.
+- Pour ipart : proche de ce que fera IOSurface/MTLSharedEvent (surfaces partagées + fences avec valeurs croissantes). Retenir : (1) handle global séparé des handles locaux, (2) attente « par valeur » avec compteur partagé, (3) abandon à la mort du propriétaire.
+### ptrace.c
+- Back-end d'accès à l'espace d'un processus client et de lecture/écriture des registres de débogage x86, via ptrace Linux/BSD ; le serveur reste un processus Unix séparé.
+- Suivi des enfants : `sigchld_callback` collecte les statuts (waitpid non bloquant, tous les types d'enfant) ; un arrêt par signal inattendu est relancé avec le signal ; mort/fin d'un thread ⇒ ses ids Unix passent à −1. `send_thread_signal` utilise tgkill (repli tkill puis kill) et marque le thread mort sur ESRCH.
+- Arrêt temporaire d'un thread : `suspend_for_ptrace` refuse si l'initialisation du processus n'est pas finie ou si le thread est déjà ptracé (ATTACH échoue) ; attend SIGSTOP avec un chien de garde (watchdog) qui interrompt `waitpid` ; `resume_after_ptrace` détache.
+- Lecture/écriture mémoire : tente d'abord `process_vm_readv/writev` (le premier échec ENOSYS/EPERM désactive définitivement le chemin) ; sinon ptrace par mots avec gestion des masques de début/fin, via `/proc/pid/mem` pour les tailles > 3 mots ; l'écriture vérifie d'abord que TOUTE la plage est inscriptible page par page. Adresses > unsigned long ⇒ ACCESS_DENIED. Copie partielle ⇒ STATUS_PARTIAL_COPY.
+- Registres : seul l'ensemble des registres de débogage x86 DR0-3/6/7 est géré ici (le reste est côté client) ; pose de DR7 d'abord à 0, puis écriture, avec l'astuce « bits d'activation 0x55 puis valeur finale » nécessaire sur Linux ≥ 2.6.33 ; variantes BSD par PT_GETDBREGS ; sinon fonctions vides.
+- Pour ipart : notre moteur n'a pas besoin de ptrace (le « client » est le CPU émulé dans notre propre processus) ; si on avait un processus séparé, `process_vm_readv` + repli `/proc/pid/mem` est le bon ordre.
+
 ## BRUT : fichiers catalogués seulement (non lus, rôle en une ligne)
 
 - registry.c (2430 l.) : arbre de clés/valeurs du registre Windows, chargement/sauvegarde de fichiers .reg-like (hives), notifications de changement, vidage périodique ; non lu.
