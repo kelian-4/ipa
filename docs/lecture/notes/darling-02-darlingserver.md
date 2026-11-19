@@ -323,3 +323,71 @@ Sources : darlinghq/darlingserver (clone superficiel). Notes BRUT par fichier, p
 - Ce que les tests révèlent de la robustesse visée : une réponse dont la destination seule échoue (EPERM, ENOENT, ECONNREFUSED, ENOTCONN) est ABANDONNÉE sans arrêter le serveur, EAGAIN garde l'ordre, EBADF reste fatal ; descripteurs fermés si un lot reçu est coupé ; tampons de réception réutilisés sans allocation quand rien n'arrive ; `callFromMessage` rejette un message dont le pid ne correspond pas AVANT de toucher un thread, un uid étranger avant tout enregistrement, un appel sur le thread d'un autre processus ; tube de synchro de `push_reply` fermé sur toute sortie ; credentials mises en cache correctes après `fork()` ; `Server::sendMessage` n'avertit le propriétaire que s'il reste des messages en file, jamais de dépassement de file ; démarrage : fds hérités fermés (sauf le tube du lanceur), signaux/masque par défaut, core interdit, umask 022 (celui de l'utilisateur mémorisé), cwd `/` ; `/var/tmp` survit, `/var/run` vidé même via lien symbolique sortant ; copie de préfixe sans suivre de liens plantés, bit setgid seulement sur fichier créé, fichier à lien dur extérieur inchangé ; mode Rootless = espace de noms à UN seul id mappé en 0 créé par l'utilisateur, tout autre (LXD, nspawn -U, Podman, K8s) = Root.
 - Régressions documentées (corrigées dans le moteur) : région OOL vide refusée (`MACH_MSG_VM_KERNEL`) ; remap partagé de la première page d'une région déjà partagée (réutiliser l'entrée si ELLE COMMENCE à l'adresse source et est AU MOINS aussi longue ; une entrée adjacente n'est pas un recouvrement ; si des entrées à page_offset ≠ 0 apparaissent il faudra comparer aussi les offsets) ; flavors inconnues de `mach_vm_region`/`thread_info` ⇒ INVALID_ARGUMENT au lieu d'`abort` ; `mach_vm_page_*` ⇒ NOT_SUPPORTED au lieu d'`abort` ; `task_set_exc_guard_behavior`/`phys_footprint_limit` ; `dtape_task_uidgid` accepte −2 et ids > INT32_MAX ; l'état de debug x86 32 bits transmettait l'adresse d'un pointeur local (sur-lecture de pile) ; annulation pthread (markcancel/testcancel/canceled, abort « sûr » unique consommé par une attente abort-safe, effacé au retour d'appel).
 - Particularités signature de code vérifiées par les tests : drapeaux `CS_*` rapportés par `csops` selon la politique (off/warn : images non signées ou illisibles ⇒ `CS_VALID`, `CS_ENFORCEMENT/KILL` omis — différence VOLONTAIRE de Darling ; enforce : exactement macOS) ; signature non parsable = « valide » sous off/warn (avec raison journalisée), invalide seulement sous enforce ; validation de bibliothèques (même team ID ne compte qu'avec la même clé ; ad hoc et non signées refusées) ; `cs_update_flags` ne peut qu'ajouter des restrictions/retirer validité-privilèges-LV ; bits survivant à exec (deny-attach, sandbox) et hérités au fork (tout sauf deny-attach) ; chemin du magasin de confiance confiné au préfixe, clé publique modifiable par l'utilisateur du serveur ignorée ; règles task_for_pid (« Q14 ») par flavor/utilisateur/`get-task-allow`/hardened runtime/binaires plateforme/`CSR_ALLOW_TASK_FOR_PID` ; plist d'entitlements : refuse doublons, entités, DTD externe, > 1 Mio.
+
+## Couverture du lot J (darlingserver)
+| Chemin | Lignes | Statut |
+|---|---|---|
+| CMakeLists.txt, duct-tape/README.md | 237 + 3 | lu en entier |
+| include/, internal-include/ (hpp, h) | ≈ 3 600 | lu en entier |
+| src/*.cpp, src/*.h | ≈ 9 800 | lu en entier |
+| src/codesign/ | 1 349 | lu en entier |
+| scripts/generate-rpc-wrappers.py | 1 812 | lu en entier |
+| tools/ | 816 | lu en entier |
+| duct-tape/{CMakeLists,defines,include,internal-include} et duct-tape/src/*.c | ≈ 14 700 | lu en entier (memory.c 2074, task.c 1861, thread.c 2414, psynch.c 789, locks.c 567, kqchan.c 411, host.c 373, le reste) |
+| tests/*.md | 595 | lu en entier |
+| tests/ (sources hôte, fuzz, fixtures, scripts) | 6 981 | catalogué (non lu ligne à ligne) |
+| duct-tape/xnu/ | 782 443 | exclu (licence Apple APSL) |
+| duct-tape/pthread/ | 5 776 | exclu (licence Apple APSL) |
+| defines/sys/kdebug_private.h | — | exclu (licence Apple) |
+Total hors exclusions : 59 270 lignes (dont tests 7 576). Aucun fichier non lu hors `tests/` sources et exclusions.
+
+## SYNTHÈSE — Architecture
+- darlingserver est un processus unique par préfixe. Il émule en espace utilisateur le noyau Mach/BSD manquant sous Linux : ports, messages, tâches, threads, sémaphores, files d'attente de travail, psynch (mutex/condvar pthread), kqueue Mach, signaux → exceptions Mach, task_for_pid, mémoire (régions, entrées nommées).
+- Le cœur Mach vient d'un noyau XNU réduit (« duct-tape », licence Apple, exclu) qui tourne à l'intérieur de micro-threads (ucontext) sur une WorkQueue. L'hôte fournit au duct-tape une table de rappels `dtape_hooks_t` (mémoire, threads, horloge, sommeil, signaux, descripteurs).
+- Transport : une socket Unix DGRAM par client (SCM_RIGHTS pour les fds, SCM_CREDENTIALS pour l'authentification pid/uid/gid). Un appel = un datagramme + éventuelles pièces jointes ; le serveur répond par datagramme. Les wrappers client/serveur sont générés par `generate-rpc-wrappers.py` à partir d'une liste unique ; l'ordre de la liste fixe les numéros d'appel (ABI : on ajoute à la fin seulement).
+- Un thread Linux par thread client est enregistré (« checkin ») ; chaque thread a une file de messages et un état (en appel, interrompu, suspendu, en attente S2C).
+- Sécurité : validation de signature de code bornée (parseur C isolé, fuzzé), magasin de confiance signé Ed25519 « DTC1 », csr_active_config qui ne peut que se durcir, règles task_for_pid, modes Root/Rootless.
+
+## SYNTHÈSE — Structures et interfaces clés
+- `Message` : en-tête + pièces jointes (fds) ; ajout/réception en lots (recvmmsg/sendmmsg) ; réponse abandonnée si seule la destination échoue.
+- `Call` (généré) : une sous-classe par RPC ; indicateurs XNU_TRAP_*, UNMANAGED_CALL, ALLOW_INTERRUPTIONS, PUSH_UNKNOWN_REPLIES. Numéros spéciaux : s2c 0x52cca11, push_reply 0xbadca11.
+- `Process` / `Thread` / `Server` / `Registry` : le registre associe pid, tid, ports et objets ; ils portent un `dtape_task_t` / `dtape_thread_t` qui EMBARQUENT les structures XNU (récupération par container_of).
+- `KernelChannel` (kqchan) : canaux d'événements (mach port, proc, psynch) vus du client comme des fds.
+- `StackPool`, `AsyncWriter`, `Monitor` (epoll) : utilitaires d'exécution.
+- Mémoire : aucune MMU simulée ; les hooks `task_allocate_pages`, `task_map_file`, etc. agissent sur l'espace d'adressage réel du client (via /proc/<pid>/mem et appels exécutés côté client). Entrées nommées = memfd partageables ; remap partagé via arbre rouge-noir d'entrées.
+
+## SYNTHÈSE — Flux détaillés
+1. Checkin/fork/exec : le client envoie checkin avec pid/tid ; le serveur crée Process/Thread, un port de tâche, associe la socket. Au fork le fils refait un checkin (credentials en cache invalidées) ; à l'exec la tâche est conservée, les drapeaux de signature qui survivent sont gardés.
+2. Appel standard : réception → `callFromMessage` (vérifie pid, uid, propriétaire du thread) → exécution dans un micro-thread → réponse. Un appel bloquant suspend le micro-thread sur la file du mutex duct-tape (`thread_suspend` avec déverrouillage atomique pour éviter les réveils perdus).
+3. S2C (serveur → client) : le serveur demande au client d'exécuter une fonction (ex. mmap, fermeture de fd) ; le client répond par `push_reply` ; les réponses inconnues sont poussées dans un tube de synchronisation.
+4. Interruption : un signal Linux interrompt un appel autorisé (ALLOW_INTERRUPTIONS) ; l'attente est annulée, le client reçoit EINTR ; SIGRTMIN sert à thread_hold pour les exceptions.
+5. Signaux → exceptions : un signal fatal ou de débogage devient `exception_triage` ; une pile d'états utilisateur par thread permet de reprendre ou terminer.
+6. kqchan : création d'un canal, enregistrement d'un filtre, réveil par la file du duct-tape, lecture par le client.
+7. task_for_pid : hook `task_port_allowed` ; règles par flavor/utilisateur/entitlements/hardened runtime/binaire plateforme.
+8. Entrées mémoire nommées et remap : création memfd, mappage dans la cible, partage par réutilisation d'une entrée qui commence à l'adresse source et est au moins aussi longue.
+9. psynch : mutex/condvar/rwlock pthread sur tables de hachage de files d'attente ; réveil avec dépassement géré, annulation pthread.
+10. Signature de code : vérification d'image à l'exec, drapeaux CS_* selon la politique off/warn/enforce, bibliothèques validées par team ID + clé.
+
+## SYNTHÈSE — Cas limites et pièges
+- Course connue : les écritures entre copie et remplacement lors d'un remap partagé sont perdues.
+- Compromis pour LLDB : régions RX rapportées, pas d'exécutable signalé au remap.
+- thread_unblock annule le minuteur d'attente (évite un TIMED_OUT parasite) ; `block_suspend_gate` protège la course thread_block/thread_unblock.
+- Anomalies relevées (à NE PAS reproduire) : try_lock du mutex qui déverrouille sans avoir verrouillé, memset de `sizeof(size)` dans l'allocation permanente, `vm_deallocate` qui renvoie `munmap == 0`, compteur de ports de debug qui renvoie `is_table_hashed`.
+- La vérification de signature sous off/warn accepte les images illisibles : différence volontaire.
+- Descripteurs reçus dans un lot tronqué doivent être fermés ; EBADF est fatal, EAGAIN garde l'ordre.
+- Les `<copied from="xnu://…">` présents dans des fichiers Darling signalent du code Apple recopié : ne jamais reprendre ces blocs.
+
+## SYNTHÈSE — Leçons pour ipart
+- ipart n'a pas besoin d'un noyau Mach complet côté serveur : on n'implémente que les ports/messages nécessaires aux frameworks exécutés (mach_msg minimal, bootstrap, ports nommés, sémaphores) par une table de ports écrite à neuf, sans XNU.
+- Reprendre le PRINCIPE de la liste d'appels unique qui engendre les deux côtés (client/serveur) et l'ABI figée par ordre, mais le générer depuis une description Rust (macro ou build.rs), sans copier le script.
+- Séparer protocole (parsing borné, sans unsafe) et exécution ; tout parseur de format binaire doit être fuzzable et vérifier que ses sorties restent dans l'entrée.
+- Tester en compilant les vraies sources, pas des copies : la méthode « découper la fonction » est transposable en Rust avec des modules `#[cfg(test)]` et des types bouchons.
+- Politique de sécurité : confiner les chemins de configuration dans le préfixe, ignorer les clés modifiables par l'utilisateur du serveur, durcir seulement.
+- Traiter les erreurs de livraison de réponse par abandon du seul destinataire, jamais par arrêt du serveur.
+- Les hooks de l'hôte (mémoire, threads, horloge) correspondent à notre `host::Driver` : garder l'hôte comme simple pilote.
+
+## SYNTHÈSE — Questions ouvertes
+- Comportement exact de thread_policy_get selon les observations macOS 27 : à vérifier si ipart doit l'exposer.
+- Quelles flavors de `mach_vm_region`/`thread_info` sont réellement exigées par les frameworks UIKit ciblés : non établi par la lecture seule.
+- Course du remap partagé : aucune correction trouvée dans les sources lues ; à traiter si ipart émule les entrées nommées.
+- Les tests hôte ne sont que catalogués : leur contenu précis n'a pas été vérifié ligne à ligne.
