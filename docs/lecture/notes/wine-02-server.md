@@ -702,6 +702,21 @@ Les consoles NT ne sont pas implémentées dans le serveur : un processus hôte 
 - Infos de fichier : FileMailslotQueryInformation (taille max, nombre de messages, taille du prochain, délai) et FileMailslotSetInformation (délai).
 - Lecture ipart : la file « un lecteur, n écrivains, messages entiers ou rien » ressemble à un port Mach d'envoi/réception ou à un socket datagramme ; non requis pour une app iOS.
 
+## BRUT : serial.c (335 l.), alpc.c (143 l.), unicode.c (371 l.), unicode.h (36 l.) — lus en entier
+### serial.c
+- Enveloppe un fd Unix déjà ouvert qui répond à `tcgetattr` (test `is_serial_fd`) dans un objet « serial » de type fichier, avec : délais NT (`SERIAL_TIMEOUTS`), masque d'événements, drapeau d'écriture en attente, file asynchrone pour WAIT_ON_MASK, minuteur de lecture, copie des termios d'origine (champ non utilisé ailleurs, DCB/état/partage marqués « à faire »).
+- Ioctls : get/set timeouts, get/set wait mask (changer le masque annule les attentes avec STATUS_CANCELLED), WAIT_ON_MASK (une seule attente à la fois ; implémenté par SONDAGE toutes les 1 ms, qui réveille la file avec STATUS_ALERTED pour que le client revérifie l'état de la ligne) ; tout autre ioctl ⇒ STATUS_NOT_SUPPORTED.
+- Délais : à la mise en file d'une lecture/écriture, délai total = constante + multiplicateur × nombre d'octets, converti en minuteur d'async avec STATUS_TIMEOUT ; `ReadIntervalTimeout` armé quand des données sont lisibles (réarmé à chaque reselect) et expire en STATUS_TIMEOUT.
+- Requêtes get_serial_info / set_serial_info : masque d'événements et drapeau d'écriture en attente.
+- Pour ipart : aucune pertinence (pas de port série iOS). Seul enseignement : un « sondage faute de notification du noyau » est un compromis acceptable quand l'hôte n'expose pas l'événement.
+### alpc.c
+- Embryon : un seul type d'objet « ALPC Port » (connexion ou communication, état UNINITIALIZED/CONNECTED/REFUSED/DISCONNECTED, thread propriétaire, drapeaux, taille max de message) et UNE requête `alpc_create_port` qui crée le port nommé et renvoie un handle avec accès total. Pas d'envoi, de connexion ni de réception implémentés. À retenir : l'équivalent NT de nos ports Mach existe seulement en squelette côté Wine ; Wine passe par les sockets/pipes nommés.
+### unicode.c / unicode.h
+- Utilitaires internes au serveur : comparaison insensible à la casse sur tampons UTF-16 (`memicmp_strW`) via une table de minuscules à 3 niveaux (index sur l'octet haut, le demi-octet puis le bas) chargée depuis le fichier `l_intl.nls` ; hachage de chaînes (multiplicateur 65599 sur les caractères minuscules, modulo la taille de table) ; `ascii_to_unicode_str` ; `parse_strW` (décode les échappements \a \b \e \f \n \r \t \v, \x hexadécimal jusqu'à 4 chiffres, octal jusqu'à 3 chiffres ; accepte l'UTF-8 en entrée avec rejet des séquences trop courtes, non minimales ou > U+10FFFF, et génère des paires de substitution ; renvoie −1 en cas de débordement ou si le délimiteur de fin manque) ; `dump_strW` (échappement des caractères > 127 en \x, < 32 en lettres C ou octal, et des délimiteurs).
+- `load_intl_file` : cherche `l_intl.nls` d'abord à côté de l'exécutable (arbre de build ou chemin relatif BINDIR→DATADIR), puis dans les répertoires d'installation connus ; échec fatal si introuvable ou mal formé ; le fichier est ouvert comme fd serveur (partagé avec les clients).
+- Limite : la casse ne couvre que le plan multilingue de base (indices sur 16 bits) ; les caractères hors BMP ne sont pas pliés.
+- Pour ipart : le pliage de casse des noms de fichiers/objets doit être explicite et indépendant de la locale de l'hôte (tables chargées, pas `tolower`) quand on émule un système de fichiers insensible à la casse (APFS par défaut l'est).
+
 ## BRUT : fichiers catalogués seulement (non lus, rôle en une ligne)
 
 - registry.c (2430 l.) : arbre de clés/valeurs du registre Windows, chargement/sauvegarde de fichiers .reg-like (hives), notifications de changement, vidage périodique ; non lu.
