@@ -735,23 +735,25 @@ Les consoles NT ne sont pas implémentées dans le serveur : un processus hôte 
 - Registres : seul l'ensemble des registres de débogage x86 DR0-3/6/7 est géré ici (le reste est côté client) ; pose de DR7 d'abord à 0, puis écriture, avec l'astuce « bits d'activation 0x55 puis valeur finale » nécessaire sur Linux ≥ 2.6.33 ; variantes BSD par PT_GETDBREGS ; sinon fonctions vides.
 - Pour ipart : notre moteur n'a pas besoin de ptrace (le « client » est le CPU émulé dans notre propre processus) ; si on avait un processus séparé, `process_vm_readv` + repli `/proc/pid/mem` est le bon ordre.
 
-## BRUT : fichiers catalogués seulement (non lus, rôle en une ligne)
+## BRUT : trace.c (1741 l.), lu en entier
+- Rôle : journal de débogage du serveur (option `-d`) : `trace_request` affiche `<tid>: nom_requête( champs )` avant l'exécution, `trace_reply` affiche `<tid>: nom_requête() = STATUS { champs de réponse }` après. Les noms de requêtes, les tables de dumpers par requête et la table de noms de statuts viennent du fichier GÉNÉRÉ `request_trace.h` (produit depuis protocol.def, catalogué) ; trace.c fournit les fonctions de formatage des types composites.
+- Mécanisme « varargs » : un pointeur et une taille courants (`cur_data`, `cur_size`) avancent dans la partie variable de la requête ; chaque dumper d'un type variable consomme sa part (`remove_data`) pour que le suivant lise la suite. Toute lecture est bornée par la taille réelle (copie dans un tampon à zéro pour les unions), ce qui rend le traceur sûr face à une requête malformée.
+- Formateurs fournis : entiers 64 bits/128 bits compacts (hex sans zéros inutiles), listes d'entiers/handles, chaînes UTF-16 avec échappement (via dump_strW), délais, rectangles, ratios, LUID, mappings génériques ; codes ioctl nommés (console, pipes, série, winsock) ; appels/résultats d'APC (allocation/libération/protection/requête/verrouillage mémoire, mappage de vue, création de thread, duplication de handle, E/S asynchrones) ; paramètres d'IRP (create/close/read/write/set_info/flush/ioctl/volume/free/cancel) ; entrées matérielles (souris, clavier, matériel/HID) ; opérations de sélection (attente simple/globale, signal-et-attente, événements à clé) ; contextes de thread par architecture (i386, x86_64, ARM, ARM64 avec leurs groupes de registres selon les drapeaux demandés, registres vectoriels, espace d'exécution) ; événements de débogage ; infos de démarrage (chaînes en ligne bornées) ; SID, ACL, descripteurs de sécurité, objets d'attributs, infos de types d'objets, entrées de répertoire ; informations de processus/threads ; événements de système de fichiers ; infos d'image PE ; ressource de version (arbre de blocs) ; périphériques d'entrée brute ; handles ; connexions TCP et points UDP (IPv4/IPv6) ; moniteurs ; classes de fenêtres.
+- Remarque ipart : un traceur de protocole généré à partir de la description du protocole (noms + dumpers) est un outil de diagnostic précieux ; pour ipart cela correspond à un `IPART_*` de trace des appels système émulés, à garder derrière une fonctionnalité Cargo (item 6 de la liste « À faire »).
 
-- registry.c (2430 l.) : arbre de clés/valeurs du registre Windows, chargement/sauvegarde de fichiers .reg-like (hives), notifications de changement, vidage périodique ; non lu.
-- token.c (1645 l.) : jetons de sécurité (SID, groupes, privilèges, DACL par défaut, imitation, duplication/filtrage, tokens liés), contrôle d'accès DACL ; non lu.
-- trace.c (1741 l.) : décodage lisible des requêtes/réponses pour le débogage (`-d`), tables de noms d'énumérations ; non lu.
-- ptrace.c (857 l.) : accès mémoire/registres des processus clients via ptrace (read/write_process_memory, contexte, points d'arrêt matériels) ; non lu.
-- mach.c (548 l.) : équivalent macOS de ptrace.c avec primitives Mach (task_for_pid, threads) ; non lu.
-- procfs.c (193 l.) : équivalent Solaris de ptrace.c via /proc ; non lu.
-- unicode.c (371 l.) / unicode.h (36 l.) : conversions et comparaisons Unicode simples (casse, ASCII↔UTF-16, tables NLS) pour les noms d'objets ; non lus.
-- serial.c (335 l.) : objet port série (termios, timeouts, événements de ligne, ioctls COMM) ; non lu.
-- d3dkmt.c (828 l.) : objets GPU partagés D3DKMT (adaptateurs, devices, mutex à clé, fences, ressources partagées) ; non lu.
-- debugger.c (674 l.) : objets de débogage NT (debug_obj, file d'événements debug, continue/attach) ; non lu.
-- mailslot.c (629 l.) : périphérique mailslot (messages datagrammes locaux, un lecteur/n écrivains) ; non lu.
-- alpc.c (143 l.) : début d'implémentation des ports ALPC (création de port seulement) ; non lu.
-- request_trace.h (4676 l.), request_handlers.h (2399 l.) : fichiers GÉNÉRÉS depuis protocol.def (trace par requête / table de dispatch `req_handlers`) ; non lus.
-- security.h (185 l.) : déclarations des structures SID/ACL/ACE/SD, tokens et API de sécurité ; non lu.
-- Makefile.in (57 l.), wineserver.man.in + traductions de.UTF-8 / fr.UTF-8 (107+101+106 l.) : build et pages de manuel ; non lus.
+## BRUT : mach.c (548 l.), procfs.c (193 l.) — lus en entier
+### mach.c (macOS, USE_MACH)
+- Remplace ptrace sur macOS : le serveur enregistre un port Mach de réception sous le nom du répertoire serveur auprès du service de bootstrap ; chaque processus client lui envoie un message avec son PORT DE TÂCHE (un seul descripteur de port, message de taille exacte, disposition « send ») ; le serveur associe le port au processus via `pid_for_task` et le garde dans `trace_data`, sinon le libère. La priorité des threads est réappliquée après l'initialisation car sous Mach elle dépend de ce port.
+- Mémoire : lecture par `mach_vm_read_overwrite`, écriture par `mach_vm_write` depuis un tampon aligné sur la page ; si l'écriture échoue en INVALID_ADDRESS (arm64 : rendre une région exécutable la rend non inscriptible ; Rosetta peut aussi retirer l'écriture), le serveur suspend la tâche, parcourt les régions, passe temporairement lecture+écriture, écrit, restaure la protection, reprend ; sous Rosetta les échecs de protection sont ignorés (marqué à corriger).
+- Registres de débogage x86 via `thread_get/set_state` (flavors 32/64) ; le thread est retrouvé par extraction de droit depuis le port de tâche ; sous Rosetta lecture = zéros et écriture = échec ; macOS n'accepte pas les bits « global » de DR7 (décalés). Signaux vers un thread par `__pthread_kill` sur le port du thread. Erreurs Mach traduites en statuts NT (argument invalide, plus d'espace, protection, adresse invalide, autre).
+- Pour ipart : ressemble à ce que fait darlingserver pour task_for_pid ; sans objet pour un hôte Linux.
+### procfs.c (Solaris, USE_PROCFS)
+- Lecture/écriture mémoire par `/proc/<pid>/as` en pread/pwrite (fichiers non « large »), envoi de signal par la commande de contrôle du LWP (PCKILL) ; registres de débogage non implémentés (FIXME) ; SIGCHLD ne doit jamais arriver (assertion).
+- Pour ipart : aucune utilité ; montre seulement l'abstraction à 3 implémentations (ptrace/Mach/procfs) derrière une interface commune (lecture mémoire, écriture mémoire, signal à un thread, registres de débogage).
+
+## BRUT : fichiers restant catalogués (générés ou non-code, non lus)
+- request_trace.h (4676 l.) et request_handlers.h (2399 l.) : fichiers GÉNÉRÉS depuis protocol.def (tables de dumpers/noms et table de dispatch `req_handlers`) ; leur contenu est déductible de protocol.def ; NON LUS (catalogués seulement).
+- Makefile.in (57 l.), wineserver.man.in + traductions de.UTF-8 / fr.UTF-8 (107+101+106 l.) : build et pages de manuel ; non lus (aucune information de conception).
 
 ## Couverture
 
@@ -798,25 +800,25 @@ Les consoles NT ne sont pas implémentées dans le serveur : un processus hôte 
 | thread.h | 157 | lu en entier |
 | request.h | 116 | lu en entier |
 | handle.h | 61 | lu en entier |
-| registry.c | 2430 | catalogué (arbre du registre ; non lu) |
-| token.c | 1645 | catalogué (jetons de sécurité ; non lu) |
-| trace.c | 1741 | catalogué (trace de debug ; non lu) |
-| ptrace.c | 857 | catalogué (accès mémoire/contexte via ptrace ; non lu) |
-| mach.c | 548 | catalogué (variante macOS de ptrace ; non lu) |
-| procfs.c | 193 | catalogué (variante Solaris ; non lu) |
-| unicode.c | 371 | catalogué (utilitaires Unicode ; non lu) |
-| unicode.h | 36 | catalogué (non lu) |
-| serial.c | 335 | catalogué (port série ; non lu) |
-| d3dkmt.c | 828 | catalogué (objets GPU partagés ; non lu) |
-| debugger.c | 674 | catalogué (objets debug ; non lu) |
-| mailslot.c | 629 | catalogué (mailslots ; non lu) |
-| alpc.c | 143 | catalogué (ports ALPC embryonnaires ; non lu) |
-| request_trace.h | 4676 | catalogué (généré ; non lu) |
-| request_handlers.h | 2399 | catalogué (généré ; non lu) |
-| security.h | 185 | catalogué (déclarations sécurité ; non lu) |
+| registry.c | 2430 | lu en entier |
+| token.c | 1645 | lu en entier |
+| trace.c | 1741 | lu en entier |
+| ptrace.c | 857 | lu en entier |
+| mach.c | 548 | lu en entier |
+| procfs.c | 193 | lu en entier |
+| unicode.c | 371 | lu en entier |
+| unicode.h | 36 | lu en entier |
+| serial.c | 335 | lu en entier |
+| d3dkmt.c | 828 | lu en entier |
+| debugger.c | 674 | lu en entier |
+| mailslot.c | 629 | lu en entier |
+| alpc.c | 143 | lu en entier |
+| request_trace.h | 4676 | catalogué (généré depuis protocol.def, non lu) |
+| request_handlers.h | 2399 | catalogué (généré depuis protocol.def, non lu) |
+| security.h | 185 | lu en entier |
 | Makefile.in, wineserver*.man.in (×3) | 478 | non lu |
 
-Total des lignes lues en entier : 44 989 (41 fichiers). Total catalogué (non lu) : 17 690 lignes (16 fichiers .c/.h) + 478 lignes hors code (build, man). Le total des fichiers C/H/def de server/ est 62 679 lignes (44 989 + 17 690). Aucun fichier exclu pour licence Apple (aucune mention Apple dans server/ ; licence LGPL 2.1+).
+Total des lignes lues en entier : 55 604 (55 fichiers). Total catalogué (non lu) : 7 075 lignes (2 fichiers générés request_trace.h et request_handlers.h) + 478 lignes hors code (build, man). Le total des fichiers C/H/def de server/ est 62 679 lignes (55 604 + 7 075). Aucun fichier exclu pour licence Apple (aucune mention Apple dans server/ ; licence LGPL 2.1+).
 
 ## Architecture
 
@@ -969,7 +971,7 @@ Contexte : ipart est mono-processus (un seul espace d'adressage guest iOS, un se
 
 - Comment le client Wine (ntdll/win32u, hors périmètre) décide-t-il du caching d'fd et de la bascule synchrone/asynchrone (ALERTED vs PENDING) ? Le serveur n'en montre que la moitié.
 - Détails exacts de la voie ntsync côté client (attente directe sur fds) non visibles dans server/.
-- Implémentations non lues : registry.c (persistance, notifications), token.c (décisions d'accès DACL), debugger.c (protocole debug), mailslot.c, serial.c, d3dkmt.c, alpc.c, ptrace.c/mach.c/procfs.c (accès mémoire inter-processus) : comportements supposés d'après leurs interfaces dans protocol.def.
+- Tous les fichiers .c/.h écrits à la main de server/ sont désormais lus ; reste l'interaction côté client (ntdll/win32u) de registry, token, debugger, d3dkmt, hors périmètre de ce lot.
 - Ordre exact et cadence des mises à jour de la mémoire partagée de session pour les curseurs/touches : lu dans queue.c et window.c (notes précédentes) mais la lecture côté client (win32u) n'est pas dans ce périmètre.
 - request_handlers.h / request_trace.h générés non lus : table complète de dispatch non vérifiée ligne à ligne ; l'inventaire des requêtes vient de protocol.def.
 - Comportement de FSCTL/ioctl AFD non couverts par sock.c (ex. options QoS/WSAIoctl exotiques) : à vérifier si ipart en a besoin (probablement non).
