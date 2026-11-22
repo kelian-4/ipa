@@ -1,350 +1,374 @@
 # Darling : frameworks propres à Darling (lot K)
 
-**ÉTAT : INCOMPLET.** Ce document couvre `darling/src/frameworks/` et `darling/src/private-frameworks/` (clone superficiel de darlinghq/darling au commit 003f0c0e, sans sous-modules). Sur 22 857 fichiers texte (1 144 194 lignes), 77 fichiers (17 912 lignes) sont lus en entier ; 630 fichiers de code écrits par Darling (116 957 lignes brutes, environ 85 000 lignes effectives après compaction des stubs) restent NON LUS ; le reste est catalogué par un contrôle mécanique (stubs identiques, en-têtes d'API) ou exclu (code Apple, Cocotron, Khronos). Aucun code ni commentaire n'est recopié ; les références sont de la forme `fichier:fonction`. Les dossiers lus sont ceux qui ont le plus de valeur pour ipart : UIKit, OpenGLES (EAGL), IOSurface, CoreVideo, CoreMedia, GLKit, OpenGL (CGL), UserNotifications, ainsi que UTType et LSInfo de LaunchServices.
+**ÉTAT : TERMINÉ pour le code écrit par Darling.** Ce document couvre `darling/src/frameworks/` (107 dossiers) et `darling/src/private-frameworks/` (133 dossiers), clone superficiel de darlinghq/darling au commit 003f0c0e (sans sous-modules). Sur 22 857 fichiers texte (1 144 194 lignes), 692 fichiers (108 374 lignes brutes) sont lus en entier : tout le code qui n'est pas un stub mécanique, un en-tête d'API ou une table de données. Le reste est catalogué par des contrôles mécaniques décrits ci-dessous, ou exclu (code Apple, Cocotron, Khronos). Aucun code ni commentaire n'est recopié ; les références sont de la forme `fichier:fonction`.
 
 ## Méthodologie et limites
 
-- Inventaire par script de tous les fichiers de `src/frameworks` et `src/private-frameworks` : provenance lue dans le PREMIER bloc de licence de chaque fichier (Apple / APSL, Cocotron [Christopher J. W. Lloyd, MIT], Khronos / SGI, « part of Darling », aucune en-tête). Les fichiers Apple, Cocotron et Khronos sont exclus de la lecture (Cocotron est traité par le lot L).
-- Contrôle mécanique des stubs : (1) fichiers `.m` dont le corps (hors licence) est EXACTEMENT le modèle de redirection (`methodSignatureForSelector:` / `forwardInvocation:` de classe et d'instance via `darling-stub-forwarding.h`) : 7 435 fichiers ; (2) `.h` dont le corps n'est qu'un `@interface Nom : Parent` vide : 9 604 fichiers ; (3) familles de 5 fichiers ou plus de même structure après normalisation des identifiants (4 144 fichiers) ; (4) pour les fichiers C/Objective-C : analyse des blocs de fonctions de premier niveau ; une fonction est un stub identique si son corps est seulement la trace « STUB: … called » (optionnellement conditionnée par `verbose`) suivie d'un retour de valeur vide. Les fichiers qui ne contiennent plus que des stubs et un constructeur sont catalogués (250 fichiers). Ces contrôles sont des tests de forme faits par programme ; je n'ai pas lu chacun de ces fichiers.
-- Les en-têtes publics `include/` qui ne contiennent aucune fonction `inline` (663 fichiers : déclarations d'API) sont catalogués ; ceux qui en contiennent (ex. GLKit) sont dans la liste à lire. Les 12 en-têtes UIKit ont été lus bien qu'ils soient de simples déclarations.
-- Pour les fichiers lus, les fonctions stub identiques ont été compactées à l'affichage (`[N fonctions stub identiques : première .. dernière]`) ; tout le reste est lu tel quel, ligne à ligne, y compris les CMakeLists (listes de sources consécutives compactées). Certaines lectures ont été relancées parce que mon affichage avait coupé la fin de fichiers longs : toutes les lacunes constatées ont été comblées pour les fichiers déclarés lus.
-- Aucune ligne des en-têtes de licence n'a été relue pour les fichiers lus.
+- **Provenance** : lue dans le premier bloc de licence de chaque fichier : Apple/APSL (30 fichiers exclus), Cocotron « Christopher J. W. Lloyd » (27 fichiers exclus, lot L), Khronos/SGI (8 exclus), fichier généré (1), « part of Darling » ou aucune en-tête (lus).
+- **Stubs identiques (catalogués)** : (1) 7 435 fichiers `.m` dont le corps est exactement le modèle de redirection `darling-stub-forwarding.h` ; (2) 9 604 `.h` réduits à un `@interface X : Y @end` vide ; (3) 4 144 fichiers de 5 exemplaires ou plus de même structure après normalisation des identifiants ; (4) 250 fichiers C/Objective-C qui ne contiennent que des fonctions stub identiques et un constructeur ; (5) 3 fichiers `classes.m` de `dev-stubs` composés uniquement de classes stub identiques (vérifié par expression régulière : 233 classes AppKit, 14 CoreData, 19 QuartzCore). Ces tests sont des tests de forme faits par programme ; je n'ai pas lu chacun de ces fichiers un par un.
+- **Fonctions stub compactées** : pour les fichiers lus, les fonctions dont le corps est uniquement la trace « STUB: … called » (variantes `puts`, `printf`, `NSLog`, `LOG_FUNC`, `std::cerr`) suivie d'un retour de valeur vide sont affichées en une ligne `[N fonctions stub identiques : première .. dernière]` ; les suites de constantes de chaîne dont la valeur est leur propre nom (`X = @"X"`) et les listes de sources consécutives des `CMakeLists.txt` sont compactées de la même façon. Tout le reste a été lu tel quel.
+- **Tables de données (cataloguées)** : `CoreServices/include/CarbonCore/MacErrors.h` (2 504 lignes de constantes d'erreur, détecté par proportion de lignes `NOM = valeur`), `CoreServices/CarbonCore/MacErrorNames.inc` (2 079 lignes générées depuis MacErrors.h), `OpenAL/CMakeLists.txt` (généré), 8 fichiers `.plist` de CoreServices (12 444 lignes : déclarations de types de contenu, données). Tiers : `UIFoundation/NSBidiHelper.m` (implémentation de référence de l'algorithme bidirectionnel Unicode ; lignes 1-470 lues, reste non lu).
+- **En-têtes d'API** : les `include/` sans fonction `inline` (663 fichiers) sont catalogués ; les 12 en-têtes UIKit et les en-têtes GLKit ont été lus.
+- **Limites d'affichage** : les lignes ont été coupées à 100-200 colonnes dans certains blocs et l'indentation retirée dans les derniers ; seules quelques lignes très longues (macros, commentaires) sont concernées. Les lacunes dues à mes limites d'affichage (fichiers coupés) ont été comblées pour tous les fichiers déclarés lus. Les en-têtes de licence n'ont pas été relus.
 
 ## Couverture
 
-Nombres : fichiers texte, puis lignes entre parenthèses. « catalogué » = stubs identiques, familles, en-têtes d'API ; « exclu » = code Apple, Cocotron ou Khronos ; « non lu » = code écrit par Darling restant à lire (dont, dans CoreServices, 12 444 lignes de fichiers `.plist` qui sont des DONNÉES). 17 fichiers binaires ne sont pas décomptés.
+Nombres : fichiers texte, puis lignes entre parenthèses. « catalogué » = stubs identiques, familles, en-têtes d'API, tables de données, code tiers ; « exclu » = code Apple, Cocotron ou Khronos. 17 fichiers binaires ne sont pas décomptés.
 
-| dossier | fichiers texte | lignes | lu en entier | catalogué | exclu | non lu |
-|---|---|---|---|---|---|---|
-| frameworks/(racine) | 1 | 210 | - | - | - | 1 (210 l) |
-| frameworks/AGL | 3 | 524 | - | 1 (1 l) | - | 2 (523 l) |
-| frameworks/AVFAudio | 119 | 4 717 | - | 113 (3 750 l) | - | 6 (967 l) |
-| frameworks/AVFoundation | 1061 | 36 210 | - | 1054 (34 483 l) | - | 7 (1 727 l) |
-| frameworks/AVKit | 384 | 13 498 | - | 382 (13 255 l) | - | 2 (243 l) |
-| frameworks/Accelerate | 40 | 58 802 | - | 23 (57 271 l) | - | 17 (1 531 l) |
-| frameworks/Accounts | 94 | 3 354 | - | 93 (3 285 l) | - | 1 (69 l) |
-| frameworks/AddressBook | 1035 | 36 371 | - | 1032 (35 643 l) | - | 3 (728 l) |
-| frameworks/ApplicationServices | 38 | 11 254 | - | 20 (6 432 l) | - | 18 (4 822 l) |
-| frameworks/AudioVideoBridging | 342 | 12 100 | - | 341 (11 909 l) | - | 1 (191 l) |
-| frameworks/AuthenticationServices | 247 | 8 124 | - | 244 (7 895 l) | - | 3 (229 l) |
-| frameworks/Automator | 1244 | 44 316 | - | 1241 (43 209 l) | - | 3 (1 107 l) |
-| frameworks/CalendarStore | 34 | 1 175 | - | 33 (1 133 l) | - | 1 (42 l) |
-| frameworks/Carbon | 66 | 12 459 | - | 42 (6 227 l) | - | 24 (6 232 l) |
-| frameworks/CloudKit | 539 | 23 095 | - | 492 (18 880 l) | - | 47 (4 215 l) |
-| frameworks/Collaboration | 26 | 891 | - | 25 (854 l) | - | 1 (37 l) |
-| frameworks/ColorSync | 3 | 962 | - | 1 (195 l) | - | 2 (767 l) |
-| frameworks/Contacts | 527 | 17 375 | - | 526 (17 102 l) | - | 1 (273 l) |
-| frameworks/ContactsUI | 519 | 17 610 | - | 518 (17 364 l) | - | 1 (246 l) |
-| frameworks/CoreAudioKit | 141 | 4 833 | - | 140 (4 744 l) | - | 1 (89 l) |
-| frameworks/CoreBluetooth | 57 | 1 947 | - | 55 (1 848 l) | - | 2 (99 l) |
-| frameworks/CoreDisplay | 2 | 41 | - | 1 (22 l) | - | 1 (19 l) |
-| frameworks/CoreHaptics | 10 | 927 | - | 8 (452 l) | - | 2 (475 l) |
-| frameworks/CoreImage | 848 | 28 820 | - | 839 (27 804 l) | - | 9 (1 016 l) |
-| frameworks/CoreLocation | 71 | 2 865 | - | 66 (2 309 l) | - | 5 (556 l) |
-| frameworks/CoreMIDI | 19 | 1 456 | - | 18 (1 421 l) | - | 1 (35 l) |
-| frameworks/CoreML | 18 | 1 416 | - | 16 (526 l) | - | 2 (890 l) |
-| frameworks/CoreMedia | 14 | 11 276 | 4 (1 281 l) | 10 (9 995 l) | - | - |
-| frameworks/CoreMediaIO | 3 | 1 037 | - | 2 (1 010 l) | - | 1 (27 l) |
-| frameworks/CoreServices (+3 binaire) | 162 | 42 588 | 2 (2 100 l) | 70 (5 059 l) | - | 90 (35 429 l) |
-| frameworks/CoreTelephony | 205 | 11 806 | - | 204 (11 698 l) | - | 1 (108 l) |
-| frameworks/CoreVideo | 23 | 3 992 | 7 (2 918 l) | 16 (1 074 l) | - | - |
-| frameworks/CoreWLAN | 101 | 5 216 | - | 100 (5 144 l) | - | 1 (72 l) |
-| frameworks/CryptoTokenKit | 17 | 763 | - | 13 (600 l) | - | 4 (163 l) |
-| frameworks/DeviceCheck | 3 | 72 | - | 2 (47 l) | - | 1 (25 l) |
-| frameworks/DirectoryServices (+1 binaire) | 1 | 29 | - | - | - | 1 (29 l) |
-| frameworks/DiscRecording | 63 | 3 664 | - | 62 (3 608 l) | - | 1 (56 l) |
-| frameworks/DiscRecordingUI | 55 | 1 994 | - | 54 (1 942 l) | - | 1 (52 l) |
-| frameworks/DiskArbitration (+3 binaire) | 11 | 2 033 | - | - | 6 (1 400 l) | 5 (633 l) |
-| frameworks/DrawSprocket | 3 | 262 | - | 1 (0 l) | - | 2 (262 l) |
-| frameworks/EventKit | 353 | 12 251 | - | 352 (12 069 l) | - | 1 (182 l) |
-| frameworks/ExceptionHandling | 4 | 183 | - | 2 (82 l) | - | 2 (101 l) |
-| frameworks/FinderSync | 3 | 170 | - | 1 (37 l) | - | 2 (133 l) |
-| frameworks/ForceFeedback | 3 | 220 | - | 2 (195 l) | - | 1 (25 l) |
-| frameworks/GLKit | 68 | 4 506 | 4 (1 085 l) | 64 (3 421 l) | - | - |
-| frameworks/GLUT | 21 | 1 977 | - | 20 (1 942 l) | - | 1 (35 l) |
-| frameworks/GameController | 87 | 3 379 | - | 83 (3 071 l) | - | 4 (308 l) |
-| frameworks/GameKit | 3 | 442 | - | 1 (168 l) | - | 2 (274 l) |
-| frameworks/ICADevices | 3 | 81 | - | 2 (54 l) | - | 1 (27 l) |
-| frameworks/IOBluetooth | 149 | 8 512 | - | 147 (8 359 l) | - | 2 (153 l) |
-| frameworks/IOBluetoothUI | 107 | 4 008 | - | 106 (3 934 l) | - | 1 (74 l) |
-| frameworks/IOSurface | 15 | 2 559 | 6 (1 865 l) | 9 (694 l) | - | - |
-| frameworks/ImageCaptureCore | 80 | 2 956 | - | 77 (2 791 l) | - | 3 (165 l) |
-| frameworks/ImageIO | 10 | 651 | - | 3 (106 l) | 3 (225 l) | 4 (320 l) |
-| frameworks/InputMethodKit | 425 | 14 937 | - | 424 (14 724 l) | - | 1 (213 l) |
-| frameworks/InstantMessage | 33 | 1 180 | - | 31 (1 089 l) | - | 2 (91 l) |
-| frameworks/JavaRuntimeSupport | 23 | 1 157 | - | 22 (1 115 l) | - | 1 (42 l) |
-| frameworks/JavaVM | 7 | 393 | - | 6 (364 l) | - | 1 (29 l) |
-| frameworks/LocalAuthentication | 11 | 305 | - | 8 (246 l) | - | 3 (59 l) |
-| frameworks/MapKit | 872 | 30 741 | - | 869 (30 186 l) | - | 3 (555 l) |
-| frameworks/MediaAccessibility | 3 | 1 797 | - | 2 (1 771 l) | - | 1 (26 l) |
-| frameworks/MediaLibrary | 28 | 1 130 | - | 27 (1 092 l) | - | 1 (38 l) |
-| frameworks/MediaPlayer | 3 | 617 | - | 1 (230 l) | - | 2 (387 l) |
-| frameworks/MediaToolbox | 61 | 13 932 | - | 60 (13 877 l) | - | 1 (55 l) |
-| frameworks/Message | 3 | 85 | - | 2 (58 l) | - | 1 (27 l) |
-| frameworks/ModelIO | 164 | 5 726 | - | 162 (5 573 l) | - | 2 (153 l) |
-| frameworks/MultipeerConnectivity | 40 | 1 367 | - | 39 (1 323 l) | - | 1 (44 l) |
-| frameworks/NetFS | 4 | 483 | - | 3 (456 l) | - | 1 (27 l) |
-| frameworks/Network | 192 | 6 996 | 2 (344 l) | 190 (6 652 l) | - | - |
-| frameworks/NotificationCenter | 3 | 75 | - | 2 (50 l) | - | 1 (25 l) |
-| frameworks/OSAKit | 198 | 7 947 | - | 186 (6 652 l) | - | 12 (1 295 l) |
-| frameworks/OpenAL (+7 binaire) | 4 | 289 | - | - | - | 4 (289 l) |
-| frameworks/OpenCL | 6 | 1 843 | - | 4 (811 l) | - | 2 (1 032 l) |
-| frameworks/OpenDirectory | 55 | 11 962 | - | 22 (1 363 l) | 22 (8 205 l) | 11 (2 394 l) |
-| frameworks/OpenGL | 18 | 21 944 | 5 (3 796 l) | 12 (17 795 l) | 1 (353 l) | - |
-| frameworks/OpenGLES | 15 | 12 771 | 5 (1 088 l) | 2 (96 l) | 8 (11 587 l) | - |
-| frameworks/PDFKit | 351 | 12 397 | - | 347 (12 052 l) | - | 4 (345 l) |
-| frameworks/Photos | 575 | 20 671 | - | 574 (20 382 l) | - | 1 (289 l) |
-| frameworks/PubSub | 1 | 1 | - | - | - | 1 (1 l) |
-| frameworks/QTKit | 422 | 16 592 | - | 420 (15 642 l) | - | 2 (950 l) |
-| frameworks/Quartz | 2081 | 74 208 | - | 2074 (72 928 l) | - | 7 (1 280 l) |
-| frameworks/QuickLook | 16 | 4 143 | - | 15 (4 107 l) | - | 1 (36 l) |
-| frameworks/QuickTime | 3 | 32 280 | - | 2 (32 255 l) | - | 1 (25 l) |
-| frameworks/SafariServices | 4 | 147 | - | 2 (74 l) | - | 2 (73 l) |
-| frameworks/SceneKit | 601 | 20 657 | - | 600 (20 372 l) | - | 1 (285 l) |
-| frameworks/ScreenCaptureKit | 3 | 520 | - | 1 (226 l) | - | 2 (294 l) |
-| frameworks/ScreenSaver | 58 | 2 090 | - | 57 (2 040 l) | - | 1 (50 l) |
-| frameworks/ScriptingBridge | 8 | 265 | - | 4 (111 l) | - | 4 (154 l) |
-| frameworks/SecurityFoundation | 342 | 11 735 | - | 341 (11 548 l) | - | 1 (187 l) |
-| frameworks/SecurityInterface | 106 | 3 541 | - | 105 (3 465 l) | - | 1 (76 l) |
-| frameworks/ServiceManagement | 7 | 611 | - | 4 (193 l) | - | 3 (418 l) |
-| frameworks/ShazamKit | 175 | 6 043 | - | 174 (5 937 l) | - | 1 (106 l) |
-| frameworks/Speech | 33 | 1 136 | - | 32 (1 095 l) | - | 1 (41 l) |
-| frameworks/SpriteKit | 248 | 9 066 | - | 247 (8 918 l) | - | 1 (148 l) |
-| frameworks/StoreKit | 67 | 2 344 | - | 66 (2 285 l) | - | 1 (59 l) |
-| frameworks/SyncServices | 216 | 8 844 | - | 215 (8 718 l) | - | 1 (126 l) |
-| frameworks/UIKit | 25 | 1 429 | 25 (1 429 l) | - | - | - |
-| frameworks/UniformTypeIdentifiers | 24 | 1 831 | - | 20 (1 208 l) | - | 4 (623 l) |
-| frameworks/UserNotifications | 97 | 5 172 | 17 (2 006 l) | 80 (3 166 l) | - | - |
-| frameworks/UserNotificationsUI | 3 | 75 | - | 2 (50 l) | - | 1 (25 l) |
-| frameworks/VideoDecodeAcceleration | 3 | 115 | - | 2 (90 l) | - | 1 (25 l) |
-| frameworks/VideoToolbox | 22 | 2 751 | - | 18 (1 095 l) | - | 4 (1 656 l) |
-| frameworks/Vision | 644 | 22 825 | - | 642 (22 425 l) | - | 2 (400 l) |
-| frameworks/VisionKit | 3 | 75 | - | 2 (50 l) | - | 1 (25 l) |
-| frameworks/WebKit | 327 | 20 553 | - | 313 (11 596 l) | - | 14 (8 957 l) |
-| frameworks/dev-stubs | 27 | 11 352 | - | 7 (212 l) | - | 20 (11 140 l) |
-| frameworks/vmnet | 3 | 278 | - | 1 (139 l) | - | 2 (139 l) |
-| private-frameworks/(racine) | 1 | 175 | - | - | - | 1 (175 l) |
-| private-frameworks/AOSAccounts | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AOSKit | 3 | 125 | - | 1 (39 l) | - | 2 (86 l) |
-| private-frameworks/AVConference | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AccessibilitySharedUISupport | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AccessibilitySupport | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/ActionKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/ActionKitUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AdPlatforms | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AdPlatformsCommon | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AggregateDictionary | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AppSSOCore | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AppStoreUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/AppSupport | 3 | 174 | - | 1 (31 l) | - | 2 (143 l) |
-| private-frameworks/AppleAccount | 505 | 18 204 | - | 504 (17 938 l) | - | 1 (266 l) |
-| private-frameworks/AppleFSCompression | 3 | 231 | - | 1 (62 l) | - | 2 (169 l) |
-| private-frameworks/AppleSRP (+3 binaire) | 3 | 154 | - | - | - | 3 (154 l) |
-| private-frameworks/AppleSauce | 3 | 252 | - | 1 (80 l) | - | 2 (172 l) |
-| private-frameworks/AppleSystemInfo | 5 | 149 | - | 3 (104 l) | - | 2 (45 l) |
-| private-frameworks/AssertionServices | 27 | 1 025 | - | 26 (984 l) | - | 1 (41 l) |
-| private-frameworks/AssetCacheServices | 13 | 495 | - | 12 (459 l) | - | 1 (36 l) |
-| private-frameworks/AssetCacheServicesExtensions | 3 | 112 | - | 1 (36 l) | - | 2 (76 l) |
-| private-frameworks/AssistantServices | 589 | 24 175 | - | 588 (23 896 l) | - | 1 (279 l) |
-| private-frameworks/AuthKit | 59 | 1 828 | - | 57 (1 747 l) | - | 2 (81 l) |
-| private-frameworks/AuthKitUI | 238 | 8 142 | - | 237 (8 016 l) | - | 1 (126 l) |
-| private-frameworks/BackBoardServices | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/Bom | 3 | 2 946 | - | 2 (2 918 l) | - | 1 (28 l) |
-| private-frameworks/CPAnalytics | 3 | 160 | - | 1 (39 l) | - | 2 (121 l) |
-| private-frameworks/Calculate | 3 | 316 | - | 1 (35 l) | - | 2 (281 l) |
-| private-frameworks/CardKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/ClassroomKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/CloudKitCodeProtobuf | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/ConfigurationProfiles | 40 | 1 820 | - | 38 (1 258 l) | - | 2 (562 l) |
-| private-frameworks/ConsoleKit | 17 | 705 | - | 8 (175 l) | - | 9 (530 l) |
-| private-frameworks/ContactsMetrics | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/CoreAnalytics | 7 | 752 | - | 5 (294 l) | - | 2 (458 l) |
-| private-frameworks/CoreCDP | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/CoreFollowUp | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/CoreParsec | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/CoreSimulator | 151 | 5 224 | - | 149 (5 074 l) | - | 2 (150 l) |
-| private-frameworks/CoreSymbolication | 6 | 813 | - | 2 (361 l) | - | 4 (452 l) |
-| private-frameworks/CoreUI | 303 | 11 308 | - | 302 (11 129 l) | - | 1 (179 l) |
-| private-frameworks/CoreUtils | 307 | 20 980 | - | 304 (18 422 l) | 2 (2 397 l) | 1 (161 l) |
-| private-frameworks/CrashReporterSupport | 5 | 315 | - | 4 (280 l) | - | 1 (35 l) |
-| private-frameworks/DataDetectors | 114 | 3 862 | - | 113 (3 780 l) | - | 1 (82 l) |
-| private-frameworks/DataDetectorsCore | 93 | 4 532 | - | 92 (4 457 l) | - | 1 (75 l) |
-| private-frameworks/DataDetectorsNaturalLanguage | 49 | 1 647 | - | 48 (1 593 l) | - | 1 (54 l) |
-| private-frameworks/DeauthorizationKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/DebugSymbols | 4 | 194 | - | 1 (54 l) | - | 3 (140 l) |
-| private-frameworks/DeviceIdentity | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/DeviceLink | 3 | 1 682 | - | 2 (1 651 l) | - | 1 (31 l) |
-| private-frameworks/DiskImages | 7 | 840 | - | 6 (808 l) | - | 1 (32 l) |
-| private-frameworks/DiskManagement | 45 | 1 429 | - | 44 (1 394 l) | - | 1 (35 l) |
-| private-frameworks/DisplayServices | 3 | 113 | - | 1 (43 l) | - | 2 (70 l) |
-| private-frameworks/DistributedEvaluation | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/Espresso | 156 | 15 821 | - | 155 (15 716 l) | - | 1 (105 l) |
-| private-frameworks/FaceTimeTouchBarProtocols | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/FontServices | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/GenerativeAssistantSettings | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/GeoKit | 3 | 107 | - | 1 (26 l) | - | 2 (81 l) |
-| private-frameworks/HomeKitFeatures | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/IASUtilities | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/IOPlatformPluginFamily | 3 | 91 | - | 2 (60 l) | - | 1 (31 l) |
-| private-frameworks/IconServices | 301 | 10 305 | - | 298 (10 024 l) | - | 3 (281 l) |
-| private-frameworks/IdleTimerServices | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/IntentsFoundation | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/InternationalSupport | 8 | 235 | - | 7 (202 l) | - | 1 (33 l) |
-| private-frameworks/KerberosHelper | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/LinkServices | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/LocalAuthenticationRecoveryUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/LoggingSupport | 121 | 4 440 | - | 120 (4 352 l) | - | 1 (88 l) |
-| private-frameworks/Marco | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/MediaExperience | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/MessagesKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/MobileAsset | 27 | 1 363 | - | 24 (1 223 l) | - | 3 (140 l) |
-| private-frameworks/MobileDevice | 12 | 4 563 | - | 11 (4 528 l) | - | 1 (35 l) |
-| private-frameworks/MonitorPanel | 3 | 80 | - | 2 (51 l) | - | 1 (29 l) |
-| private-frameworks/NLP | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/NetworkStatistics | 28 | 999 | - | 27 (948 l) | - | 1 (51 l) |
-| private-frameworks/NewDeviceOutreachMacUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/NewsAnalyticsUpload | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/OSD | 3 | 80 | - | 2 (51 l) | - | 1 (29 l) |
-| private-frameworks/OnBoardingKit | 3 | 328 | - | 1 (91 l) | - | 2 (237 l) |
-| private-frameworks/PackageKit | 248 | 8 484 | - | 245 (7 923 l) | - | 3 (561 l) |
-| private-frameworks/PerformanceAnalysis | 111 | 3 682 | - | 110 (3 647 l) | - | 1 (35 l) |
-| private-frameworks/PhoneNumbers | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/PlugInKit | 32 | 1 023 | - | 31 (973 l) | - | 1 (50 l) |
-| private-frameworks/PowerLog | 21 | 1 050 | - | 20 (1 010 l) | - | 1 (40 l) |
-| private-frameworks/PrintingPrivate | 3 | 89 | - | 2 (60 l) | - | 1 (29 l) |
-| private-frameworks/ProtocolBuffer | 33 | 2 158 | - | 29 (1 157 l) | - | 4 (1 001 l) |
-| private-frameworks/PubSub | 66 | 2 327 | - | 64 (2 217 l) | - | 2 (110 l) |
-| private-frameworks/QueryParser | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/RTTUtilities | 3 | 112 | - | 1 (36 l) | - | 2 (76 l) |
-| private-frameworks/RecapPerformanceTesting | 3 | 386 | - | 1 (96 l) | - | 2 (290 l) |
-| private-frameworks/RemoteServiceDiscovery | 3 | 90 | - | 1 (27 l) | - | 2 (63 l) |
-| private-frameworks/SafeEjectGPU | 3 | 90 | - | 2 (59 l) | - | 1 (31 l) |
-| private-frameworks/ServerInformation | 5 | 244 | - | 4 (212 l) | - | 1 (32 l) |
-| private-frameworks/ShazamCore | 54 | 1 911 | - | 53 (1 854 l) | - | 1 (57 l) |
-| private-frameworks/ShazamEvents | 19 | 633 | - | 18 (595 l) | - | 1 (38 l) |
-| private-frameworks/ShazamInsights | 67 | 2 308 | - | 66 (2 246 l) | - | 1 (62 l) |
-| private-frameworks/ShazamKitUI | 45 | 1 479 | - | 44 (1 428 l) | - | 1 (51 l) |
-| private-frameworks/SkyLight | 40 | 11 337 | - | 39 (11 293 l) | - | 1 (44 l) |
-| private-frameworks/SoftLinking | 3 | 93 | - | 1 (29 l) | - | 2 (64 l) |
-| private-frameworks/SoftwareUpdate | 3 | 93 | - | 1 (16 l) | - | 2 (77 l) |
-| private-frameworks/SpeechDictionary | 3 | 70 | - | 2 (48 l) | - | 1 (22 l) |
-| private-frameworks/SpeechObjects | 3 | 70 | - | 2 (48 l) | - | 1 (22 l) |
-| private-frameworks/Spotlight | 119 | 3 898 | - | 118 (3 816 l) | - | 1 (82 l) |
-| private-frameworks/SpotlightDaemon | 53 | 1 814 | - | 52 (1 760 l) | - | 1 (54 l) |
-| private-frameworks/SpotlightIndex | 3 | 1 295 | - | 2 (1 264 l) | - | 1 (31 l) |
-| private-frameworks/SpotlightReceiver | 5 | 162 | - | 4 (130 l) | - | 1 (32 l) |
-| private-frameworks/SpotlightServerKit | 25 | 1 648 | - | 24 (1 606 l) | - | 1 (42 l) |
-| private-frameworks/SpotlightServices | 180 | 6 313 | - | 179 (6 197 l) | - | 1 (116 l) |
-| private-frameworks/StocksKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/StreamingZip | 13 | 382 | - | 12 (339 l) | - | 1 (43 l) |
-| private-frameworks/Suggestions | 3 | 75 | - | 2 (46 l) | - | 1 (29 l) |
-| private-frameworks/SyncedDefaults | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/SystemAdministration | 3 | 148 | - | 1 (32 l) | - | 2 (116 l) |
-| private-frameworks/SystemUIPlugin | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TCC | 27 | 1 770 | - | 26 (1 727 l) | - | 1 (43 l) |
-| private-frameworks/TextComposer | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TextInputUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TextToSpeechVoiceBankingUI | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TimeMachine | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TimeSync | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/Timeline | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/TrustedPeers | 84 | 3 163 | - | 81 (2 977 l) | - | 3 (186 l) |
-| private-frameworks/UIFoundation | 212 | 17 912 | - | 172 (6 186 l) | 24 (7 387 l) | 16 (4 339 l) |
-| private-frameworks/UserActivity | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/ViewBridge | 194 | 6 256 | - | 193 (6 144 l) | - | 1 (112 l) |
-| private-frameworks/iLifeMediaBrowser | 3 | 109 | - | 2 (74 l) | - | 1 (35 l) |
-| private-frameworks/icloudMCCKit | 3 | 79 | - | 2 (50 l) | - | 1 (29 l) |
-| private-frameworks/kperf | 3 | 287 | - | 2 (258 l) | - | 1 (29 l) |
-| private-frameworks/login | 5 | 510 | - | 3 (246 l) | - | 2 (264 l) |
+| dossier | fichiers texte | lignes | lu en entier | catalogué | exclu |
+|---|---|---|---|---|---|
+| frameworks/(racine) | 1 | 210 | 1 (210 l) | - | - |
+| frameworks/AGL | 3 | 524 | 2 (523 l) | 1 (1 l) | - |
+| frameworks/AVFAudio | 119 | 4 717 | 6 (967 l) | 113 (3 750 l) | - |
+| frameworks/AVFoundation | 1061 | 36 210 | 7 (1 727 l) | 1054 (34 483 l) | - |
+| frameworks/AVKit | 384 | 13 498 | 2 (243 l) | 382 (13 255 l) | - |
+| frameworks/Accelerate | 40 | 58 802 | 17 (1 531 l) | 23 (57 271 l) | - |
+| frameworks/Accounts | 94 | 3 354 | 1 (69 l) | 93 (3 285 l) | - |
+| frameworks/AddressBook | 1035 | 36 371 | 3 (728 l) | 1032 (35 643 l) | - |
+| frameworks/ApplicationServices | 38 | 11 254 | 18 (4 822 l) | 20 (6 432 l) | - |
+| frameworks/AudioVideoBridging | 342 | 12 100 | 1 (191 l) | 341 (11 909 l) | - |
+| frameworks/AuthenticationServices | 247 | 8 124 | 3 (229 l) | 244 (7 895 l) | - |
+| frameworks/Automator | 1244 | 44 316 | 3 (1 107 l) | 1241 (43 209 l) | - |
+| frameworks/CalendarStore | 34 | 1 175 | 1 (42 l) | 33 (1 133 l) | - |
+| frameworks/Carbon | 66 | 12 459 | 24 (6 232 l) | 42 (6 227 l) | - |
+| frameworks/CloudKit | 539 | 23 095 | 47 (4 215 l) | 492 (18 880 l) | - |
+| frameworks/Collaboration | 26 | 891 | 1 (37 l) | 25 (854 l) | - |
+| frameworks/ColorSync | 3 | 962 | 2 (767 l) | 1 (195 l) | - |
+| frameworks/Contacts | 527 | 17 375 | 1 (273 l) | 526 (17 102 l) | - |
+| frameworks/ContactsUI | 519 | 17 610 | 1 (246 l) | 518 (17 364 l) | - |
+| frameworks/CoreAudioKit | 141 | 4 833 | 1 (89 l) | 140 (4 744 l) | - |
+| frameworks/CoreBluetooth | 57 | 1 947 | 2 (99 l) | 55 (1 848 l) | - |
+| frameworks/CoreDisplay | 2 | 41 | 1 (19 l) | 1 (22 l) | - |
+| frameworks/CoreHaptics | 10 | 927 | 2 (475 l) | 8 (452 l) | - |
+| frameworks/CoreImage | 848 | 28 820 | 9 (1 016 l) | 839 (27 804 l) | - |
+| frameworks/CoreLocation | 71 | 2 865 | 5 (556 l) | 66 (2 309 l) | - |
+| frameworks/CoreMIDI | 19 | 1 456 | 1 (35 l) | 18 (1 421 l) | - |
+| frameworks/CoreML | 18 | 1 416 | 2 (890 l) | 16 (526 l) | - |
+| frameworks/CoreMedia | 14 | 11 276 | 4 (1 281 l) | 10 (9 995 l) | - |
+| frameworks/CoreMediaIO | 3 | 1 037 | 1 (27 l) | 2 (1 010 l) | - |
+| frameworks/CoreServices (+3 binaire) | 162 | 42 588 | 83 (20 004 l) | 79 (22 584 l) | - |
+| frameworks/CoreTelephony | 205 | 11 806 | 1 (108 l) | 204 (11 698 l) | - |
+| frameworks/CoreVideo | 23 | 3 992 | 7 (2 918 l) | 16 (1 074 l) | - |
+| frameworks/CoreWLAN | 101 | 5 216 | 1 (72 l) | 100 (5 144 l) | - |
+| frameworks/CryptoTokenKit | 17 | 763 | 4 (163 l) | 13 (600 l) | - |
+| frameworks/DeviceCheck | 3 | 72 | 1 (25 l) | 2 (47 l) | - |
+| frameworks/DirectoryServices (+1 binaire) | 1 | 29 | 1 (29 l) | - | - |
+| frameworks/DiscRecording | 63 | 3 664 | 1 (56 l) | 62 (3 608 l) | - |
+| frameworks/DiscRecordingUI | 55 | 1 994 | 1 (52 l) | 54 (1 942 l) | - |
+| frameworks/DiskArbitration (+3 binaire) | 11 | 2 033 | 5 (633 l) | - | 6 (1 400 l) |
+| frameworks/DrawSprocket | 3 | 262 | 2 (262 l) | 1 (0 l) | - |
+| frameworks/EventKit | 353 | 12 251 | 1 (182 l) | 352 (12 069 l) | - |
+| frameworks/ExceptionHandling | 4 | 183 | 2 (101 l) | 2 (82 l) | - |
+| frameworks/FinderSync | 3 | 170 | 2 (133 l) | 1 (37 l) | - |
+| frameworks/ForceFeedback | 3 | 220 | 1 (25 l) | 2 (195 l) | - |
+| frameworks/GLKit | 68 | 4 506 | 4 (1 085 l) | 64 (3 421 l) | - |
+| frameworks/GLUT | 21 | 1 977 | 1 (35 l) | 20 (1 942 l) | - |
+| frameworks/GameController | 87 | 3 379 | 4 (308 l) | 83 (3 071 l) | - |
+| frameworks/GameKit | 3 | 442 | 2 (274 l) | 1 (168 l) | - |
+| frameworks/ICADevices | 3 | 81 | 1 (27 l) | 2 (54 l) | - |
+| frameworks/IOBluetooth | 149 | 8 512 | 2 (153 l) | 147 (8 359 l) | - |
+| frameworks/IOBluetoothUI | 107 | 4 008 | 1 (74 l) | 106 (3 934 l) | - |
+| frameworks/IOSurface | 15 | 2 559 | 6 (1 865 l) | 9 (694 l) | - |
+| frameworks/ImageCaptureCore | 80 | 2 956 | 3 (165 l) | 77 (2 791 l) | - |
+| frameworks/ImageIO | 10 | 651 | 4 (320 l) | 3 (106 l) | 3 (225 l) |
+| frameworks/InputMethodKit | 425 | 14 937 | 1 (213 l) | 424 (14 724 l) | - |
+| frameworks/InstantMessage | 33 | 1 180 | 2 (91 l) | 31 (1 089 l) | - |
+| frameworks/JavaRuntimeSupport | 23 | 1 157 | 1 (42 l) | 22 (1 115 l) | - |
+| frameworks/JavaVM | 7 | 393 | 1 (29 l) | 6 (364 l) | - |
+| frameworks/LocalAuthentication | 11 | 305 | 3 (59 l) | 8 (246 l) | - |
+| frameworks/MapKit | 872 | 30 741 | 3 (555 l) | 869 (30 186 l) | - |
+| frameworks/MediaAccessibility | 3 | 1 797 | 1 (26 l) | 2 (1 771 l) | - |
+| frameworks/MediaLibrary | 28 | 1 130 | 1 (38 l) | 27 (1 092 l) | - |
+| frameworks/MediaPlayer | 3 | 617 | 2 (387 l) | 1 (230 l) | - |
+| frameworks/MediaToolbox | 61 | 13 932 | 1 (55 l) | 60 (13 877 l) | - |
+| frameworks/Message | 3 | 85 | 1 (27 l) | 2 (58 l) | - |
+| frameworks/ModelIO | 164 | 5 726 | 2 (153 l) | 162 (5 573 l) | - |
+| frameworks/MultipeerConnectivity | 40 | 1 367 | 1 (44 l) | 39 (1 323 l) | - |
+| frameworks/NetFS | 4 | 483 | 1 (27 l) | 3 (456 l) | - |
+| frameworks/Network | 192 | 6 996 | 2 (344 l) | 190 (6 652 l) | - |
+| frameworks/NotificationCenter | 3 | 75 | 1 (25 l) | 2 (50 l) | - |
+| frameworks/OSAKit | 198 | 7 947 | 12 (1 295 l) | 186 (6 652 l) | - |
+| frameworks/OpenAL (+7 binaire) | 4 | 289 | 3 (156 l) | 1 (133 l) | - |
+| frameworks/OpenCL | 6 | 1 843 | 2 (1 032 l) | 4 (811 l) | - |
+| frameworks/OpenDirectory | 55 | 11 962 | 11 (2 394 l) | 22 (1 363 l) | 22 (8 205 l) |
+| frameworks/OpenGL | 18 | 21 944 | 5 (3 796 l) | 12 (17 795 l) | 1 (353 l) |
+| frameworks/OpenGLES | 15 | 12 771 | 5 (1 088 l) | 2 (96 l) | 8 (11 587 l) |
+| frameworks/PDFKit | 351 | 12 397 | 4 (345 l) | 347 (12 052 l) | - |
+| frameworks/Photos | 575 | 20 671 | 1 (289 l) | 574 (20 382 l) | - |
+| frameworks/PubSub | 1 | 1 | 1 (1 l) | - | - |
+| frameworks/QTKit | 422 | 16 592 | 2 (950 l) | 420 (15 642 l) | - |
+| frameworks/Quartz | 2081 | 74 208 | 7 (1 280 l) | 2074 (72 928 l) | - |
+| frameworks/QuickLook | 16 | 4 143 | 1 (36 l) | 15 (4 107 l) | - |
+| frameworks/QuickTime | 3 | 32 280 | 1 (25 l) | 2 (32 255 l) | - |
+| frameworks/SafariServices | 4 | 147 | 2 (73 l) | 2 (74 l) | - |
+| frameworks/SceneKit | 601 | 20 657 | 1 (285 l) | 600 (20 372 l) | - |
+| frameworks/ScreenCaptureKit | 3 | 520 | 2 (294 l) | 1 (226 l) | - |
+| frameworks/ScreenSaver | 58 | 2 090 | 1 (50 l) | 57 (2 040 l) | - |
+| frameworks/ScriptingBridge | 8 | 265 | 4 (154 l) | 4 (111 l) | - |
+| frameworks/SecurityFoundation | 342 | 11 735 | 1 (187 l) | 341 (11 548 l) | - |
+| frameworks/SecurityInterface | 106 | 3 541 | 1 (76 l) | 105 (3 465 l) | - |
+| frameworks/ServiceManagement | 7 | 611 | 3 (418 l) | 4 (193 l) | - |
+| frameworks/ShazamKit | 175 | 6 043 | 1 (106 l) | 174 (5 937 l) | - |
+| frameworks/Speech | 33 | 1 136 | 1 (41 l) | 32 (1 095 l) | - |
+| frameworks/SpriteKit | 248 | 9 066 | 1 (148 l) | 247 (8 918 l) | - |
+| frameworks/StoreKit | 67 | 2 344 | 1 (59 l) | 66 (2 285 l) | - |
+| frameworks/SyncServices | 216 | 8 844 | 1 (126 l) | 215 (8 718 l) | - |
+| frameworks/UIKit | 25 | 1 429 | 25 (1 429 l) | - | - |
+| frameworks/UniformTypeIdentifiers | 24 | 1 831 | 4 (623 l) | 20 (1 208 l) | - |
+| frameworks/UserNotifications | 97 | 5 172 | 17 (2 006 l) | 80 (3 166 l) | - |
+| frameworks/UserNotificationsUI | 3 | 75 | 1 (25 l) | 2 (50 l) | - |
+| frameworks/VideoDecodeAcceleration | 3 | 115 | 1 (25 l) | 2 (90 l) | - |
+| frameworks/VideoToolbox | 22 | 2 751 | 4 (1 656 l) | 18 (1 095 l) | - |
+| frameworks/Vision | 644 | 22 825 | 2 (400 l) | 642 (22 425 l) | - |
+| frameworks/VisionKit | 3 | 75 | 1 (25 l) | 2 (50 l) | - |
+| frameworks/WebKit | 327 | 20 553 | 14 (8 957 l) | 313 (11 596 l) | - |
+| frameworks/dev-stubs | 27 | 11 352 | 17 (3 815 l) | 10 (7 537 l) | - |
+| frameworks/vmnet | 3 | 278 | 2 (139 l) | 1 (139 l) | - |
+| private-frameworks/(racine) | 1 | 175 | 1 (175 l) | - | - |
+| private-frameworks/AOSAccounts | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AOSKit | 3 | 125 | 2 (86 l) | 1 (39 l) | - |
+| private-frameworks/AVConference | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AccessibilitySharedUISupport | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AccessibilitySupport | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/ActionKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/ActionKitUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AdPlatforms | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AdPlatformsCommon | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AggregateDictionary | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AppSSOCore | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AppStoreUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/AppSupport | 3 | 174 | 2 (143 l) | 1 (31 l) | - |
+| private-frameworks/AppleAccount | 505 | 18 204 | 1 (266 l) | 504 (17 938 l) | - |
+| private-frameworks/AppleFSCompression | 3 | 231 | 2 (169 l) | 1 (62 l) | - |
+| private-frameworks/AppleSRP (+3 binaire) | 3 | 154 | 3 (154 l) | - | - |
+| private-frameworks/AppleSauce | 3 | 252 | 2 (172 l) | 1 (80 l) | - |
+| private-frameworks/AppleSystemInfo | 5 | 149 | 2 (45 l) | 3 (104 l) | - |
+| private-frameworks/AssertionServices | 27 | 1 025 | 1 (41 l) | 26 (984 l) | - |
+| private-frameworks/AssetCacheServices | 13 | 495 | 1 (36 l) | 12 (459 l) | - |
+| private-frameworks/AssetCacheServicesExtensions | 3 | 112 | 2 (76 l) | 1 (36 l) | - |
+| private-frameworks/AssistantServices | 589 | 24 175 | 1 (279 l) | 588 (23 896 l) | - |
+| private-frameworks/AuthKit | 59 | 1 828 | 2 (81 l) | 57 (1 747 l) | - |
+| private-frameworks/AuthKitUI | 238 | 8 142 | 1 (126 l) | 237 (8 016 l) | - |
+| private-frameworks/BackBoardServices | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/Bom | 3 | 2 946 | 1 (28 l) | 2 (2 918 l) | - |
+| private-frameworks/CPAnalytics | 3 | 160 | 2 (121 l) | 1 (39 l) | - |
+| private-frameworks/Calculate | 3 | 316 | 2 (281 l) | 1 (35 l) | - |
+| private-frameworks/CardKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/ClassroomKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/CloudKitCodeProtobuf | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/ConfigurationProfiles | 40 | 1 820 | 2 (562 l) | 38 (1 258 l) | - |
+| private-frameworks/ConsoleKit | 17 | 705 | 9 (530 l) | 8 (175 l) | - |
+| private-frameworks/ContactsMetrics | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/CoreAnalytics | 7 | 752 | 2 (458 l) | 5 (294 l) | - |
+| private-frameworks/CoreCDP | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/CoreFollowUp | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/CoreParsec | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/CoreSimulator | 151 | 5 224 | 2 (150 l) | 149 (5 074 l) | - |
+| private-frameworks/CoreSymbolication | 6 | 813 | 3 (437 l) | 3 (376 l) | - |
+| private-frameworks/CoreUI | 303 | 11 308 | 1 (179 l) | 302 (11 129 l) | - |
+| private-frameworks/CoreUtils | 307 | 20 980 | 1 (161 l) | 304 (18 422 l) | 2 (2 397 l) |
+| private-frameworks/CrashReporterSupport | 5 | 315 | 1 (35 l) | 4 (280 l) | - |
+| private-frameworks/DataDetectors | 114 | 3 862 | 1 (82 l) | 113 (3 780 l) | - |
+| private-frameworks/DataDetectorsCore | 93 | 4 532 | 1 (75 l) | 92 (4 457 l) | - |
+| private-frameworks/DataDetectorsNaturalLanguage | 49 | 1 647 | 1 (54 l) | 48 (1 593 l) | - |
+| private-frameworks/DeauthorizationKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/DebugSymbols | 4 | 194 | 3 (140 l) | 1 (54 l) | - |
+| private-frameworks/DeviceIdentity | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/DeviceLink | 3 | 1 682 | 1 (31 l) | 2 (1 651 l) | - |
+| private-frameworks/DiskImages | 7 | 840 | 1 (32 l) | 6 (808 l) | - |
+| private-frameworks/DiskManagement | 45 | 1 429 | 1 (35 l) | 44 (1 394 l) | - |
+| private-frameworks/DisplayServices | 3 | 113 | 2 (70 l) | 1 (43 l) | - |
+| private-frameworks/DistributedEvaluation | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/Espresso | 156 | 15 821 | 1 (105 l) | 155 (15 716 l) | - |
+| private-frameworks/FaceTimeTouchBarProtocols | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/FontServices | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/GenerativeAssistantSettings | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/GeoKit | 3 | 107 | 2 (81 l) | 1 (26 l) | - |
+| private-frameworks/HomeKitFeatures | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/IASUtilities | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/IOPlatformPluginFamily | 3 | 91 | 1 (31 l) | 2 (60 l) | - |
+| private-frameworks/IconServices | 301 | 10 305 | 3 (281 l) | 298 (10 024 l) | - |
+| private-frameworks/IdleTimerServices | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/IntentsFoundation | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/InternationalSupport | 8 | 235 | 1 (33 l) | 7 (202 l) | - |
+| private-frameworks/KerberosHelper | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/LinkServices | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/LocalAuthenticationRecoveryUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/LoggingSupport | 121 | 4 440 | 1 (88 l) | 120 (4 352 l) | - |
+| private-frameworks/Marco | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/MediaExperience | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/MessagesKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/MobileAsset | 27 | 1 363 | 3 (140 l) | 24 (1 223 l) | - |
+| private-frameworks/MobileDevice | 12 | 4 563 | 1 (35 l) | 11 (4 528 l) | - |
+| private-frameworks/MonitorPanel | 3 | 80 | 1 (29 l) | 2 (51 l) | - |
+| private-frameworks/NLP | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/NetworkStatistics | 28 | 999 | 1 (51 l) | 27 (948 l) | - |
+| private-frameworks/NewDeviceOutreachMacUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/NewsAnalyticsUpload | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/OSD | 3 | 80 | 1 (29 l) | 2 (51 l) | - |
+| private-frameworks/OnBoardingKit | 3 | 328 | 2 (237 l) | 1 (91 l) | - |
+| private-frameworks/PackageKit | 248 | 8 484 | 3 (561 l) | 245 (7 923 l) | - |
+| private-frameworks/PerformanceAnalysis | 111 | 3 682 | 1 (35 l) | 110 (3 647 l) | - |
+| private-frameworks/PhoneNumbers | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/PlugInKit | 32 | 1 023 | 1 (50 l) | 31 (973 l) | - |
+| private-frameworks/PowerLog | 21 | 1 050 | 1 (40 l) | 20 (1 010 l) | - |
+| private-frameworks/PrintingPrivate | 3 | 89 | 1 (29 l) | 2 (60 l) | - |
+| private-frameworks/ProtocolBuffer | 33 | 2 158 | 4 (1 001 l) | 29 (1 157 l) | - |
+| private-frameworks/PubSub | 66 | 2 327 | 2 (110 l) | 64 (2 217 l) | - |
+| private-frameworks/QueryParser | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/RTTUtilities | 3 | 112 | 2 (76 l) | 1 (36 l) | - |
+| private-frameworks/RecapPerformanceTesting | 3 | 386 | 2 (290 l) | 1 (96 l) | - |
+| private-frameworks/RemoteServiceDiscovery | 3 | 90 | 2 (63 l) | 1 (27 l) | - |
+| private-frameworks/SafeEjectGPU | 3 | 90 | 1 (31 l) | 2 (59 l) | - |
+| private-frameworks/ServerInformation | 5 | 244 | 1 (32 l) | 4 (212 l) | - |
+| private-frameworks/ShazamCore | 54 | 1 911 | 1 (57 l) | 53 (1 854 l) | - |
+| private-frameworks/ShazamEvents | 19 | 633 | 1 (38 l) | 18 (595 l) | - |
+| private-frameworks/ShazamInsights | 67 | 2 308 | 1 (62 l) | 66 (2 246 l) | - |
+| private-frameworks/ShazamKitUI | 45 | 1 479 | 1 (51 l) | 44 (1 428 l) | - |
+| private-frameworks/SkyLight | 40 | 11 337 | 1 (44 l) | 39 (11 293 l) | - |
+| private-frameworks/SoftLinking | 3 | 93 | 2 (64 l) | 1 (29 l) | - |
+| private-frameworks/SoftwareUpdate | 3 | 93 | 2 (77 l) | 1 (16 l) | - |
+| private-frameworks/SpeechDictionary | 3 | 70 | 1 (22 l) | 2 (48 l) | - |
+| private-frameworks/SpeechObjects | 3 | 70 | 1 (22 l) | 2 (48 l) | - |
+| private-frameworks/Spotlight | 119 | 3 898 | 1 (82 l) | 118 (3 816 l) | - |
+| private-frameworks/SpotlightDaemon | 53 | 1 814 | 1 (54 l) | 52 (1 760 l) | - |
+| private-frameworks/SpotlightIndex | 3 | 1 295 | 1 (31 l) | 2 (1 264 l) | - |
+| private-frameworks/SpotlightReceiver | 5 | 162 | 1 (32 l) | 4 (130 l) | - |
+| private-frameworks/SpotlightServerKit | 25 | 1 648 | 1 (42 l) | 24 (1 606 l) | - |
+| private-frameworks/SpotlightServices | 180 | 6 313 | 1 (116 l) | 179 (6 197 l) | - |
+| private-frameworks/StocksKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/StreamingZip | 13 | 382 | 1 (43 l) | 12 (339 l) | - |
+| private-frameworks/Suggestions | 3 | 75 | 1 (29 l) | 2 (46 l) | - |
+| private-frameworks/SyncedDefaults | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/SystemAdministration | 3 | 148 | 2 (116 l) | 1 (32 l) | - |
+| private-frameworks/SystemUIPlugin | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TCC | 27 | 1 770 | 1 (43 l) | 26 (1 727 l) | - |
+| private-frameworks/TextComposer | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TextInputUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TextToSpeechVoiceBankingUI | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TimeMachine | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TimeSync | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/Timeline | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/TrustedPeers | 84 | 3 163 | 3 (186 l) | 81 (2 977 l) | - |
+| private-frameworks/UIFoundation | 212 | 17 912 | 15 (2 842 l) | 173 (7 683 l) | 24 (7 387 l) |
+| private-frameworks/UserActivity | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/ViewBridge | 194 | 6 256 | 1 (112 l) | 193 (6 144 l) | - |
+| private-frameworks/iLifeMediaBrowser | 3 | 109 | 1 (35 l) | 2 (74 l) | - |
+| private-frameworks/icloudMCCKit | 3 | 79 | 1 (29 l) | 2 (50 l) | - |
+| private-frameworks/kperf | 3 | 287 | 1 (29 l) | 2 (258 l) | - |
+| private-frameworks/login | 5 | 510 | 2 (264 l) | 3 (246 l) | - |
 
-Total lu en entier : 17 912 lignes. Total catalogué : 22084 fichiers (977 771 lignes). Total exclu : 66 fichiers (31 554 lignes). Total non lu : 630 fichiers (116 957 lignes brutes).
-
-Plus gros dossiers restant à lire (lignes brutes) : CoreServices 35 429 (dont LaunchServices, Carbon Core, AppleEvents, FSEvents, 12 444 lignes de `.plist` de données), dev-stubs 11 140, WebKit 8 957, Carbon 6 232, ApplicationServices 4 822, UIFoundation 4 339, CloudKit 4 215, OpenDirectory 2 394, AVFoundation 1 727, VideoToolbox 1 656, Accelerate 1 531, OSAKit 1 295, Quartz 1 280, Automator 1 107, OpenCL 1 032, CoreImage 1 016.
+Total lu en entier : 692 fichiers (108 374 lignes brutes). Total catalogué : 22 099 fichiers (1 004 266 lignes). Total exclu : 66 fichiers (31 554 lignes). Aucun fichier de code écrit par Darling n'est « non lu ».
 
 ## Architecture
 
 ### Trois sortes de frameworks dans le dépôt
 
-1. Placeholders (largement majoritaires) : ~17 000 classes Objective-C vides ou redirigeant tout message vers un gestionnaire commun, et plusieurs milliers de fonctions C (ex. des milliers dans Accelerate/LAPACK) qui affichent « STUB: nom called » (si `STUB_VERBOSE` est défini) et renvoient une valeur vide. Le gestionnaire est `src/include/darling-stub-forwarding.h` : la signature de méthode est fabriquée à partir du NOMBRE DE « : » du sélecteur (jusqu'à 60 arguments, tous typés objet, résultat objet) ; `forwardInvocation:` journalise « Stub called: sélecteur dans classe » et renvoie zéro. Limite documentée dans le fichier : les résultats et arguments flottants ou structures sont faux (zéro dans le registre entier, arguments jamais lus) : tout sélecteur qui doit utiliser un argument ou rendre une vraie valeur doit être implémenté.
-2. Réexportations de bibliothèques externes : `Network` réexporte `libnetwork` (construite depuis `src/external/libnetwork`, issue d'Apple) ; `OpenGL` réexporte libGL/libGLU natifs et n'écrit que CGL.
-3. Implémentations réelles écrites par Darling, de petite taille mais soignées, avec une méthode qu'on peut appeler « clean-room par niveaux de preuve » : des commentaires `QUIRK` citent une observation « boîte noire » sur macOS (niveau 2 : version de macOS mentionnée, test nommé dans `tests/src/`) ; les valeurs non observées sont documentées comme « frontière conservatrice » ou laissées à l'erreur. Frameworks lus : UIKit, OpenGLES, IOSurface, CoreVideo, CoreMedia, GLKit, OpenGL, UserNotifications, UTType/LSInfo.
+1. **Placeholders (très majoritaires)** : ~17 000 classes Objective-C vides ou redirigeant tout message vers un gestionnaire commun, et des milliers de fonctions C qui affichent « STUB: nom called » (si `STUB_VERBOSE` est défini) et renvoient une valeur vide. Le gestionnaire est `src/include/darling-stub-forwarding.h` : la signature de méthode est fabriquée à partir du NOMBRE DE « : » du sélecteur (jusqu'à 60 arguments, tous objets, résultat objet) ; `forwardInvocation:` journalise et renvoie zéro. Limite documentée : les arguments et résultats flottants ou structures sont faux. Les frameworks privés ont leur propre copie de ce gestionnaire (CPAnalytics, SystemAdministration). Beaucoup de « petites implémentations honnêtes » ne sont que des réponses par défaut cohérentes : « aucun compte », « aucun périphérique », « fonction non disponible » (CloudKit, GameKit, CoreLocation, CoreML, VideoToolbox, ScreenCaptureKit, LocalAuthentication, vmnet...).
+2. **Réexportations de bibliothèques externes** : `Network` réexporte `libnetwork` ; `OpenGL` réexporte libGL/libGLU ; `CoreServices` réexporte CFNetwork et CoreFoundation ; `AppleSRP` compile la bibliothèque SRP de Stanford ; `OpenAL` = OpenAL Soft ; `ApplicationServices` et `Quartz` réexportent CoreGraphics, CoreText, ImageIO, QuartzCore qui viennent de COCOTRON (lot L).
+3. **Implémentations réelles écrites par Darling**, avec une méthode « clean-room par niveaux de preuve » : des commentaires `QUIRK` citent une observation boîte noire sur macOS (version indiquée, niveau 2, test nommé dans `tests/src/`) ; les valeurs non observées sont documentées comme « frontière conservatrice ». Lues : UIKit, OpenGLES, IOSurface, CoreVideo, CoreMedia, GLKit, OpenGL (CGL), UserNotifications, UniformTypeIdentifiers, ImageIO, CloudKit, CoreML (types), CoreHaptics, GameController/GameKit (valeurs), MediaPlayer, WebKit (WKWebView à backend enfichable), AVFoundation (renderers audio/vidéo, synchroniseur), Accelerate (vImage, vDSP), OpenDirectory, DiskArbitration, ServiceManagement, ScreenCaptureKit, CoreServices (AppleEvents, CarbonCore, FSEvents, LaunchServices, SharedFileList...), ApplicationServices (HIServices, QuickDraw), Carbon (Sound Manager, HIToolbox, HITheme), UIFoundation (UINibDecoder, TextKit 2 minimal), `private-frameworks` (Calculate, ConsoleKit, AppleSRP, OnBoardingKit...).
+
+### Composants de construction
+`frameworks/CMakeLists.txt` répartit les frameworks en composants : `system`, `cli`, `iokitd` (IOSurface), `dev_gui_common` (ApplicationServices, ColorSync, Carbon, CoreImage, CoreVideo), `dev_gui_stubs_common`, `gui` (OpenGL, ImageIO, UIKit, OpenGLES), `gui_stubs` (~75 frameworks dont CoreML, GameController, MapKit, MediaPlayer, Vision...) ; les `dev-stubs/*` ne servent que sans le composant GUI (Cocotron).
 
 ### Dépendance vers l'hôte
-
-- Chargement de bibliothèques hôtes ELF depuis du code Mach-O par la table `_elfcalls` du lanceur (`dlopen`, `dlsym`, `setenv` de la libc de l'hôte) : OpenGLES (libEGL, libGLESv2, libGLESv1_CM), OpenGL (libEGL), IOSurface (libc pour memfd/ioctl). C'est LE pont Mach-O -> hôte du projet.
-- Mémoire de pixels partagée : IOSurface = objet mémoire partageable (memfd scellable ou shm) avec en-tête atomique ; transmis par fileport ; exportable en DMA-BUF.
-- Entrées/affichage : UIKit repose sur AppKit (UIView est une NSView) : toute la gestion de fenêtres/événements est héritée de la pile Cocotron/AppKit (lot L) et non réimplémentée.
+- Pont Mach-O -> ELF de l'hôte par la table `_elfcalls` du lanceur (`dlopen`, `dlsym`, `setenv`) : OpenGLES (libEGL, libGLESv2), OpenGL (libEGL), IOSurface (libc).
+- Mémoire de pixels partagée : IOSurface = objet partageable (memfd, shm) avec en-tête atomique, transmis par fileport, exportable en DMA-BUF.
+- Ouverture d'URL/fichiers par l'hôte : `LSHostOpen` : portail XDG `org.freedesktop.portal.OpenURI` via libdbus de l'hôte, avec validation stricte des URL.
+- Entrées/affichage : UIKit repose sur AppKit (UIView est une NSView) ; HITheme dessine les contrôles Aqua avec CoreGraphics ; le clavier passe par la disposition 'uchr' fournie par le backend hôte (`CGSCopyCurrentKeyboardLayoutInfo`).
+- Démons Darling : `launchservicesd` (registre d'applications, UTI, livraison d'Apple Events), `usernoted` (notifications), `fseventsd` (expérimental), `coresymbolicationd` (réponses vides).
 
 ## Structures de données et interfaces clés
 
-- `DarlingStubMethodSignature` / `DarlingStubForwardInvocation` (`src/include/darling-stub-forwarding.h`) : voir ci-dessus.
-- `IOSurface` : `SharedHeader` (magic, version, dataOffset, allocSize, surfaceID, pixelFormat, planes, flags, seed et useCount atomiques) ; `MAX_PLANES` = 16 ; objet mémoire partagé par memfd ou shm ; fileport pour la transmission (`IOSurfaceObjC.m`, `dmabuf.c`).
-- EAGL : `EAGLContext` (contexte EGL, config, sharegroup, pbuffer 1x1 ou sans surface), table renderbuffer -> couche, deux emplacements de pixels recyclés ; `gles-functions.c` généré : slots + trampolines assembleur arm64/x86_64 + wrappers d'arguments de pile arm64.
-- CoreVideo : `CVBuffer` commun (largeur, hauteur, plans, IOSurface/mémoire, verrou, attachments) ; `CVPixelBuffer`, `CVPixelBufferPool`, caches de textures GL/GLES ; `CVDisplayLink` : fil par lien, état compté par références, période issue du mode d'affichage.
+- `DarlingStubMethodSignature` / `DarlingStubForwardInvocation` (`src/include/darling-stub-forwarding.h`).
+- IOSurface : `SharedHeader` (magic 'ISRF', version, dataOffset, allocSize, surfaceID, pixelFormat, planes, flags, seed et useCount atomiques) ; `MAX_PLANES` 16 ; memfd ou shm ; fileport ; DMA-BUF (`dmabuf.c`).
+- EAGL : `EAGLContext` (contexte EGL, sharegroup, pbuffer 1x1 ou sans surface), table renderbuffer -> couche ; `gles-functions.c` généré : slots + trampolines assembleur arm64/x86_64 + wrappers d'arguments de pile arm64.
+- CoreVideo : `CVBuffer` commun (plans, IOSurface/mémoire, verrou, attachments), `CVPixelBuffer`, `CVPixelBufferPool`, caches de textures GL/GLES, `CVDisplayLink` (fil par lien, état compté).
 - CoreMedia : `CMTime` (value int64, timescale int32, flags, epoch), `CMTimeRange`, `CMFormatDescription`, `CMBlockBuffer`, `CMSampleBuffer` (vrais objets CF).
-- UIKit : `UIView` : sous-classe d'`NSView` retournée ; `UIWindow` : crée une `NSWindow` hôte ; `UIApplication` : délégué de `NSApplication`.
-- UserNotifications : classes de valeur + connexion XPC unique vers `usernoted`.
-- LaunchServices : base SQLite `launchservices.db` (tables bundle, uti, uti_tag, uti_conforms, app_doc*, bundle_url_type*) alimentée par `launchservicesd` ; préférences utilisateur `LSHandlers` (domaine `com.apple.LaunchServices`).
+- UIKit : `UIView` : sous-classe d'`NSView` retournée ; `UIWindow` crée une `NSWindow` hôte ; `UIApplication` : délégué de `NSApplication`.
+- NIBArchive (`UINibDecoder`) : en-tête « NIBArchive », 4 paires (nombre, décalage) objets/clés/valeurs/noms de classes, varints 7 bits, types de valeurs Int8/16/32/64, Vrai/Faux, Float, Double, Data, Nil, Objet.
+- LaunchServices : base SQLite `launchservices.db` (bundle, uti, uti_tag, uti_conforms, app_doc*, bundle_url_type*) ; protocole XPC `register` / `ae-checkin` / `ae-lookup` / `ae-queue`.
+- AppleEvents : `AEDesc` + `AEStorage` ('AEDS'), aplatissement 'AELF', livraison par XPC direct entre processus.
+- WebKit : `WKWebViewBackend` (protocole : startNavigation, stopLoading, goBack/Forward, reload, evaluateJavaScript) + client de rappels ; `WKUnavailableWebViewBackend` par défaut.
+- ImageIO : couche mince sur `O2ImageSource` / `O2ImageDestination` d'Onyx2D.
+- CloudKit/UserNotifications : classes de valeur NSSecureCoding ; `CKOperation` -> erreur `NotAuthenticated`.
 
 ## Flux détaillés
 
 ### Lancement d'une application UIKit de Darling
-1. `UIApplicationMain(argc, argv, principal, delegate)` crée la `NSApplication` partagée, fait de l'`UIApplication` son délégué, instancie le délégué iOS par nom de classe.
-2. `[NSApp run]` démarre ; à `applicationDidFinishLaunching:`, l'`UIApplication` appelle `application:didFinishLaunchingWithOptions:` du délégué iOS (options nulles).
+1. `UIApplicationMain` crée la `NSApplication` partagée, fait de l'`UIApplication` son délégué, instancie le délégué iOS par nom.
+2. `[NSApp run]` ; à `applicationDidFinishLaunching:`, l'`UIApplication` appelle `application:didFinishLaunchingWithOptions:` du délégué iOS (options nulles).
 3. Le délégué crée une `UIWindow` (qui crée une `NSWindow` hôte avec elle-même comme contenu), pose un `rootViewController` (sa vue est ajoutée et rattachée), `makeKeyAndVisible` met la fenêtre au premier plan.
-4. Le dessin est celui d'AppKit : `UIView.drawRect:` remplit la couleur de fond ; `UILabel.drawRect:` dessine le texte par `NSString drawInRect:`.
+4. Dessin d'AppKit : `UIView.drawRect:` remplit la couleur de fond ; `UILabel.drawRect:` dessine le texte par `NSString drawInRect:`.
 
 ### Présentation d'une image OpenGL ES (EAGL)
-1. L'app crée un `EAGLContext` (EGL hôte, config RGBA8 avec pbuffer 1x1, sinon contexte sans surface) et rend dans un renderbuffer.
-2. `renderbufferStorage:fromDrawable:` dimensionne le renderbuffer à la taille en pixels de la couche (bounds x scale) et mémorise la couche.
-3. `presentRenderbuffer:` lit les pixels par glReadPixels (BGRA si l'extension est présente, sinon RGBA) dans un tampon recyclé, construit un `CGImage` (sans copie, libération par rappel) et le pose sur la couche (`setContents:`) sur le fil principal.
-4. Les appels GL passent par des trampolines résolus au premier appel vers le GL de l'hôte ; les alias iOS (ex. discard framebuffer) sont traduits vers les noms hôte.
+1. `EAGLContext` (EGL hôte, config RGBA8 avec pbuffer, sinon sans surface) ; l'app rend dans un renderbuffer.
+2. `renderbufferStorage:fromDrawable:` dimensionne à la taille en pixels de la couche (bounds x scale).
+3. `presentRenderbuffer:` lit les pixels (BGRA si possible), construit un `CGImage` sans copie, le pose sur la couche (`setContents:`) sur le fil principal.
+4. Les appels GL passent par des trampolines résolus au premier appel vers le GL hôte, avec table d'alias iOS -> hôte.
 
 ### Création et partage d'une IOSurface
-1. `IOSurfaceCreate` : si le service IOKit existe, appel noyau ; sinon allocation en espace utilisateur : plans validés (débordements) et alignés (64 / pages 4096), objet partagé (memfd scellable sinon shm) avec en-tête.
-2. `IOSurfaceCreateMachPort` enveloppe le descripteur dans un fileport ; `IOSurfaceLookupFromMachPort` le rouvre dans un autre processus, valide l'en-tête sur une copie privée, utilise seed et useCount en place.
-3. `lock` : write-back des contenus GPU, début de l'accès CPU DMA-BUF (`DMA_BUF_IOCTL_SYNC`) ; `unlock` : fin d'accès, seed + 1 si écriture.
-4. Le GPU importe le DMA-BUF exporté (`UDMABUF_CREATE`) : texture 2D sans copie (voir OpenGL).
+1. Création en espace utilisateur (plans validés et alignés 64 / 4096, objet memfd scellable sinon shm avec en-tête).
+2. `IOSurfaceCreateMachPort` enveloppe le descripteur dans un fileport ; `LookupFromMachPort` le rouvre ailleurs et valide l'en-tête sur une copie privée.
+3. `lock` : write-back GPU puis accès CPU DMA-BUF ; `unlock` : seed + 1 si écriture.
+4. Le GPU importe le DMA-BUF exporté : texture sans copie (OpenGL).
+
+### Ouverture d'une URL ou d'un fichier (LaunchServices)
+1. `LSOpenURLsWithRole` -> `LaunchServices.c` : application cible donnée -> instance en cours (`ae-lookup`) ou lancement (`spawn_via_launchd`) ; sinon par nature de l'élément (bundle, dossier, http/https/mailto, document).
+2. http/https/mailto : validation puis portail XDG de l'hôte.
+3. Documents/URL : Apple Events `open documents`/`GetURL` ; pour un processus qui vient d'être lancé, mise en file dans `launchservicesd` et livraison à son check-in.
+
+### Chargement d'un storyboard/nib
+`UINibDecoder` : validation de l'en-tête et des comptes, lecture paresseuse des objets, instanciation par `NSClassFromString` + `initWithCoder:`, classes inconnues décodées en nil, collections reconstruites, références retour gérées par état.
 
 ### Cadencement d'un CVDisplayLink
-Fil par lien -> période = 1/fréquence de l'écran (60 Hz par défaut) -> attente relative -> rappel avec horodatages (hôte, vidéo en ns) -> échéance suivante recalée (les images manquées sont sautées, pas rattrapées) ; moyenne mobile de la période mesurée.
+Fil par lien, période = 1/fréquence de l'écran, images manquées sautées, horodatages hôte et vidéo.
 
 ### Identifiant dynamique de type (UTType)
-`UTTypeCreatePreferredIdentifierForTag` : types déclarés portant le tag, sinon identifiant `dyn.` en base 32 d'une chaîne de bits (classe de tag, valeur, éventuel parent) ; forme propre à Darling (hexadécimal) pour ce que l'encodage ne sait pas écrire ; analyse inverse stricte.
-
-### Notification locale (UserNotifications)
-Construction du contenu et du déclencheur côté client -> message XPC `ADD` vers `usernoted` (contenu partiel) -> à l'échéance le démon envoie `WILL_PRESENT` ; le délégué choisit les options (réponse unique) ; clic -> `ACTION_INVOKED` -> `didReceiveNotificationResponse:`.
+Types déclarés portant le tag, sinon `dyn.` base 32 (classe de tag, valeur, parent) ou forme hexadécimale propre à Darling.
 
 ## Cas limites, pièges, choix non évidents
 
-- UIKit de Darling : `viewWillAppear`/`viewDidAppear` sans paramètre `animated:` (écart avec iOS) ; `layoutIfNeeded` jamais appelé automatiquement ; `-window` d'NSView masque l'accessoire UIKit (`-uiWindow`) ; UIApplication ne gère ni scènes ni arrière-plan.
-- EAGL : un rendu GL est présenté par LECTURE des pixels (pas de partage de textures) ; l'ABI Apple arm64 range les arguments de pile par taille, l'AAPCS64 hôte à 8 octets : un wrapper corrige seulement ce cas.
-- IOSurface : les identifiants de surface utilisateur ne sont uniques que dans le processus ; une surface « volatile » n'est jamais purgée ; un en-tête partagé peut être écrit par n'importe quel détenteur : il est validé sur une copie privée.
-- CoreVideo : le pilote GL de l'hôte ne sait pas lier de la mémoire à une texture : chaque appel du cache de textures GLES recopie les pixels ; Metal n'est pas implémenté ; `Unlock` avec des drapeaux différents du `Lock` renvoie une erreur mais déverrouille.
-- OpenGL : un contexte ne peut pas être courant dans plusieurs fils sous EGL : états libre/lié/« garé » arbitrés par la run loop principale ; sur Wayland l'intervalle d'échange est géré en logiciel (sinon blocage d'une fenêtre masquée).
-- Un contexte core 3.2 annonce GL 4.1 (comportement de macOS observé) ; GL_VENDOR/RENDERER sont ceux de l'hôte.
-- CoreMedia : l'arrondi de conversion d'échelle et l'ordre de comparaison de CMTime ont des cas particuliers observés (QUIRK) à ne pas « corriger ».
-- Les stubs renvoient zéro : une application qui dépend d'une vraie valeur flottante ou structure d'un stub obtient un résultat faux sans erreur visible (voir limite du gestionnaire de stubs).
+- UIKit de Darling : `viewWillAppear`/`viewDidAppear` sans paramètre `animated:` ; `layoutIfNeeded` jamais appelé automatiquement ; `-window` masquée par `-uiWindow` ; pas de scènes ni d'arrière-plan.
+- EAGL : un rendu GL est présenté par LECTURE des pixels ; l'ABI Apple arm64 range les arguments de pile par taille, l'AAPCS64 à 8 octets : un wrapper corrige ce cas.
+- IOSurface : identifiants de surface utilisateur uniques seulement dans le processus ; surface volatile jamais purgée ; en-tête partagé validé sur copie privée.
+- CoreVideo : chaque appel du cache de textures GLES recopie les pixels ; Metal non implémenté ; `Unlock` avec drapeaux différents du `Lock` renvoie une erreur mais déverrouille.
+- OpenGL : un contexte ne peut être courant que sur un fil sous EGL : états libre/lié/« garé » arbitrés par la run loop principale ; intervalle d'échange logiciel sur Wayland.
+- Un contexte core 3.2 annonce GL 4.1 (comportement de macOS observé).
+- CoreMedia : arrondi de conversion d'échelle et ordre de comparaison de CMTime = cas particuliers observés (ne pas « corriger »).
+- Stubs : renvoient zéro sans erreur visible ; flottants/structures faux.
+- CloudKit/GameKit/CoreLocation/ScreenCaptureKit/LocalAuthentication/CoreHaptics : comportements « service indisponible » explicites ; les complétions sont toujours asynchrones.
+- WebKit : sans backend, toute navigation échoue avec `NSURLErrorCannotConnectToHost` ; JS : `WKErrorWebContentProcessTerminated`.
+- Resources/Resource Manager : `UpdateResFile` n'écrit pas sur disque (TODO).
+- HITheme : l'apparence est Aqua, pas iOS ; tests de zone de barre de défilement : code de partie inexistant = rectangle de toute la barre.
+- FSEvents : pas de journal persistant ; un flux démarré n'est pas libéré par son dernier Release (observé).
+- UINibDecoder : fichier traité comme NON FIABLE (comptes, décalages, index bornés, profondeur 512).
 
 ## Leçons pour ipart
 
-Analyse personnelle à partir de la lecture ; à valider avec les lots Wine (GDI/dibdrv, lot E) et Cocotron (lot L).
+Analyse personnelle à partir de la lecture ; à valider avec les lots Wine (lot E) et Cocotron (lot L).
 
-- Le travail de Darling sur UIKit prouve la faisabilité de la surface minimale (UIApplicationMain, UIWindow, UIViewController, UIView, UILabel, UIColor, UIFont, UIScreen) mais en s'appuyant sur AppKit ; ipart, qui n'a pas de toolkit hôte, doit réimplémenter ce même contrat sur un arbre de vues et un rastériseur logiciel propres, et y ajouter ce que Darling n'a pas : couches (CALayer), événements tactiles, gestes, animations, Auto Layout, scènes, cycle de vie.
-- OpenGLES/EAGL : modèle pour fournir OpenGL ES : trampolines de résolution paresseuse vers un moteur GL hôte, contexte sans surface, présentation par lecture de pixels vers une image de couche, pont d'ABI arm64 (pile) ; pour ipart avec un CPU arm64 émulé, le pont natif/émulé doit convertir les arguments explicitement.
-- IOSurface : modèle de « fenêtre = surface de pixels partagée » : objet mémoire partageable, en-tête atomique (seed), export DMA-BUF optionnel ; lien direct avec la surface de fenêtre de Wine (lot E).
-- CVDisplayLink : modèle de CADisplayLink (période d'écran, images manquées sautées, horodatages hôte).
-- CoreMedia/CMTime et GLKit : code portable tel quel (arithmétique), avec leurs cas limites.
-- Gestionnaire de stubs : permet de faire démarrer des applications dont les frameworks ne sont que partiellement implémentés ; pour ipart, prévoir le même mécanisme (classes placeholder répondant à tout sélecteur avec zéro) avec traces pour mesurer ce qui manque ; attention à la limite flottants/structures.
-- Méthode de preuve : reprendre la discipline « QUIRK + niveau de preuve + test nommé » pour les comportements d'iOS non documentés.
-- À ne pas reproduire : s'appuyer sur AppKit pour UIKit ; copier les stubs mécaniques à grande échelle sans classification (le dépôt Darling en contient environ 17 000).
+- **UIKit** : Darling prouve la faisabilité de la surface minimale (UIApplicationMain, UIWindow, UIViewController, UIView, UILabel, UIColor, UIFont, UIScreen) mais en s'appuyant sur AppKit ; ipart doit réimplémenter ce contrat sur son propre arbre de vues et rastériseur, et y ajouter ce qui manque (CALayer, événements tactiles, gestes, animations, Auto Layout, scènes, cycle de vie).
+- **Chargeur de nibs** : `UINibDecoder` est directement réutilisable (format, types de valeurs, règles de robustesse) pour UINib/UIStoryboard.
+- **OpenGL ES** : trampolines de résolution paresseuse, contexte sans surface, présentation par lecture de pixels, pont d'ABI arm64 (pile) ; avec un CPU arm64 émulé, le pont natif/émulé doit convertir explicitement les arguments.
+- **IOSurface** : modèle de « fenêtre = surface de pixels partagée » (memfd/shm + seed atomique + DMA-BUF) ; lien direct avec la surface de fenêtre de Wine (lot E).
+- **CVDisplayLink** : modèle de CADisplayLink ; **CoreMedia/GLKit** : portables tels quels.
+- **WKWebView** : séparation vue/backend avec échec propre par défaut ; un moteur HTML peut être branché plus tard.
+- **ImageIO/Accelerate** : chargement d'images par Onyx2D et vImage bilinéaire à centres de pixels, base réutilisable.
+- **LaunchServices / UTType** : registre local de schémas, UTI avec identifiants dynamiques déterministes, délégation à l'hôte pour http/mailto : base de `openURL:`/`canOpenURL:`/UTType.
+- **UserNotifications, CloudKit, GameKit, CoreLocation, CoreHaptics, LocalAuthentication, ScreenCaptureKit** : comportements « service absent » corrects et attendus par les apps ; les reprendre évite des blocages en attente d'autorisation.
+- **MediaPlayer** : commandes distantes et Now Playing prêts mais non déclenchés : à relier aux touches média de l'hôte.
+- **Gestionnaire de stubs** : permet de lancer des apps avec des frameworks partiels ; prévoir le même mécanisme avec traces pour mesurer ce qui manque (attention flottants/structures).
+- **Méthode de preuve** : reprendre « QUIRK + version observée + test nommé » pour les comportements d'iOS non documentés.
+- **À ne pas reproduire** : s'appuyer sur AppKit pour UIKit ; copier les stubs mécaniques en masse (le dépôt en contient ~17 000) ; la dépendance de HITheme à l'apparence Aqua.
 
 ## Questions ouvertes
 
-- 630 fichiers de code écrits par Darling restent à lire (voir la colonne « non lu ») : en priorité CoreServices (LaunchServices : LSOpen, LSRegister, launchservicesd, FSEvents, AppleEvents), ApplicationServices (CoreGraphics/HIServices/ColorSync), UIFoundation (hors parties Cocotron), WebKit, Carbon, dev-stubs, CloudKit, AVFoundation, VideoToolbox, Accelerate.
-- Les en-têtes publics catalogués ne sont pas lus : on ignore quelles API sont déclarées mais non implémentées (hors stubs).
-- `src/usernoted/` (démon de notifications) et `src/external/libnetwork` : hors périmètre de ce lot.
-- Les tests cités (`tests/src/uikit_*.m`, `glkit_math.c`, tests CoreMedia/CoreVideo) ne sont pas dans le périmètre : leur contenu n'est pas vérifié.
+- Les en-têtes publics catalogués (663 fichiers hors UIKit/GLKit) ne sont pas lus : on ignore lesquelles de leurs API sont déclarées sans implémentation (hors stubs).
+- `NSBidiHelper.m` (algorithme bidi de référence) : code tiers, lu en partie.
+- Hors périmètre : `src/usernoted/`, `src/external/libnetwork`, `src/external/stanford-srp`, OpenAL Soft, Cocotron (CoreGraphics/QuartzCore/AppKit : lot L), tests cités dans le code (`tests/src/*`), `src/include/darling-stub-forwarding.h` (lu pour la compréhension, hors liste).
+- Les données `.plist` de CoreServices (déclarations de types) n'ont pas été lues (données).
+- Écart à vérifier côté Cocotron : UIView = NSView suppose que Cocotron fournit autoresizing, `drawInRect:` et la gestion de fenêtres/événements.
 
 ---
 
@@ -441,3 +465,154 @@ Analyse personnelle à partir de la lecture ; à valider avec les lots Wine (GDI
 - URL : `LSGetApplicationForURL` : les liens web et courrier sont ouverts par le BUREAU HÔTE (`_LSIsHostOpenURL` -> aucune application invitée) ; un schéma non-fichier utilise le gestionnaire du schéma (`LSCopyDefaultHandlerForURLScheme`, préférence utilisateur `LSHandlers` d'abord, puis déclaration `bundle_url_type` en base) ; un fichier passe par son extension. `LSSetDefaultHandlerForURLScheme`, `LSSetDefaultRoleHandlerForContentType`, options de gestionnaire (`LSHandlerOptions`) écrivent dans les préférences utilisateur (domaine `com.apple.LaunchServices`, clé `LSHandlers`, une entrée par schéma ou type, clés de rôle None/Viewer/Editor/Shell/All) puis synchronisent.
 - Divers : `LSCopyItemInfoForURL` (drapeaux : lien symbolique, conteneur, paquet [app, bundle, framework], application native, fichier ordinaire, invisible [nom commençant par un point], extension masquée via la propriété de ressource), attributs d'élément (invisible, extension masquée ; quarantaine : jamais stockée => « donnée indisponible » ; autre nom => paramètre invalide ; non modifiables), nom affiché = dernier composant du chemin, chaînes de « genre » (kind) par UTI : « Application », « Folder », description de l'UTI sinon « Document », `LSCanURLAcceptURL` (la cible doit être une application, sans autre contrôle), variantes FSRef qui convertissent vers l'URL. `LSCopyAllRoleHandlersForContentType` est un stub (renvoie NULL). Commentaires `black-box observation` pour les codes d'erreur.
 - Pour ipart : modèle pour `UIApplication openURL:` / `canOpenURL:` / gestionnaires de schémas personnalisés : registre local des schémas déclarés (CFBundleURLTypes) + préférence de défaut + délégation à l'hôte pour http/mailto.
+
+## frameworks/CoreServices (racine : CMakeLists.txt, SystemVersion.plist.in, SystemVersionCompat.plist.in, TODO.md, reexport.exp, reexport_arm64.exp lus en entier ; include/CarbonCore/MacErrors.h = table de 2 504 lignes de constantes d'erreurs Mac OS [valeurs négatives des anciens gestionnaires : fichiers, mémoire, AppleEvents, QuickTime...], catalogué comme table de constantes)
+- CoreServices est un framework « parapluie » : sous-modules AE, CarbonCore, DictionaryServices, FSEvents, LaunchServices, Metadata, OSServices, SearchKit, SharedFileList, chacun compilé en bibliothèque propre puis RÉEXPORTÉ ; il réexporte aussi CFNetwork et CoreFoundation (construits depuis `src/external`). Le TODO du dépôt reconnaît que cela devrait être scindé en frameworks imbriqués comme sur macOS. Deux listes de symboles réexportés (x86_64 et arm64) pour les fonctions mathématiques/fenv (exp2, fdim, fegetenv, log2, nan...).
+- SystemVersion.plist est GÉNÉRÉ au CMake à partir de la version et du numéro de build publiés par l'émulation du noyau (`libsystem_kernel`), pour que `sw_vers`, la valeur `kern.osproductversion` et le fichier concordent (échec de configuration sinon) ; une variante « Compat » annonce 10.16 sous le nom « Mac OS X » (pour les programmes qui testent l'ancien numéro) ; `iOSSupportVersion` = même version que macOS.
+
+## frameworks/CoreServices/AE (AEBuild.c lu en entier ; AEDescriptors.c en cours)
+- AEBuild.c : analyseur de la mini-langue de description de descripteurs d'Apple Events (`AEBuildDesc`, `AEBuildParameters`, `AEBuildAppleEvent`) : entier (16 bits si dans [-32767, 32767] sinon 32 bits ; au-delà, repli par troncature), chaîne entre guillemets (échappement \" et \\), code de quatre caractères entre apostrophes ou nu (complété par des espaces ou coupé), liste `[ ... ]`, enregistrement `{ clé: d, ... }` éventuellement typé, `code( données )` (entier coercé, texte, hexadécimal entre $, code, ou `@` : argument variadique dont le type C dépend du type du descripteur : int pour SInt16/UInt16/Boolean, long, long long, double pour les flottants, code pour type/énumération/mot-clé, chaîne C pour 'TEXT', sinon longueur puis pointeur), `null()`, `@` (descripteur copié depuis les arguments). Profondeur maximale 256 ; erreurs de syntaxe précises (code + position) : guillemet manquant, jeton incorrect, hexadécimal impair/non fermé, deux-points ou accolade manquants, descripteur hexadécimal non typé, liste typée, fin de chaîne inattendue. Aucune dépendance au système (pur gestionnaire de descripteurs en processus).
+- AEDescriptors.c (lu en entier, 1206 l) : gestionnaire de descripteurs d'Apple Events EN PROCESSUS, sans mémoire Handle d'origine : `AEDesc` = type + pointeur vers un `AEStorage` (magie 'AEDS', genre donnée/liste/enregistrement/événement, octets, éléments {clé, descripteur}, attributs d'événement, capacités doublées) ; `AEDuplicateDesc` copie en profondeur ; un enregistrement reste un enregistrement quand on le coerce vers un autre type (utile pour 'obj '). Coercions intégrées : nombres entre tous les types entiers/flottants/booléens avec contrôle de plage (QUIRK : un flottant fractionnaire est ARRONDI au plus proche pair au lieu de faire échouer ; mais ne se convertit pas en Boolean s'il a une partie fractionnaire), texte entre UTF-8, UTF-16 hôte et jeu de caractères système (perte => échec), type/énumération/mot-clé entre eux. Listes : `AEPutDesc` par indice (0 ou n+1 ajoute, 1..n remplace ; QUIRK : sur un enregistrement l'indexation échoue), `AEGetNth*`, suppression ; paramètres clés pour enregistrements/événements ; événements : attributs classe, ID, ID de retour (auto-généré, cyclique sur 16 bits), ID de transaction, adresse. Aplatissement binaire privé (`AEFlattenDesc` : magie 'AELF', version 1, longueur totale, arbre ; lecture bornée contre les débordements, profondeur max 64, chaque élément >= 12 octets) pour transporter les descripteurs entre processus ; spécifieurs d'objet (`CreateObjSpecifier` : enregistrement 'obj ' avec classe, conteneur, forme et donnée de clé) ; gestionnaires spéciaux = stubs (installer/retirer succès sans effet, lecture : non trouvé) ; `AEPrintDescToHandle`.
+- AEEvents.c (lu en entier, 428 l) : tables de gestionnaires d'Apple Events (classe, ID, UPP, refcon, drapeau système ; recherche : application avant système, exact avant jokers [classe/ID/les deux]) et LIVRAISON INTER-PROCESSUS par XPC : un processus qui installe un gestionnaire ouvre un écouteur XPC anonyme et annonce son point d'extrémité (pid, identifiant de bundle) à `launchservicesd` (opération AE_CHECKIN) qui tient l'annuaire des récepteurs ; `AESendMessage` demande l'endpoint (par pid avec attente, ou par identifiant de bundle), se connecte DIRECTEMENT, envoie l'événement APLATI et attend la réponse aplatie (délai : ticks 1/60 s ; « pas de délai » = 10 min, défaut = 60 s ; sans réponse demandée la connexion est fermée à la réponse) ; le récepteur exécute le gestionnaire sur la run loop PRINCIPALE (comme attendu des gestionnaires d'événements) et renvoie un événement réponse (code d'erreur en paramètre si échec) ; un événement destiné au processus courant est traité directement sans XPC ; désactivable par `SCDontUseServer`.
+- AE/CMakeLists.txt (sous-framework AE de CoreServices, 4 sources dont `empty.c`), CarbonCore/CMakeLists.txt (31 sources, dépend de CoreFoundation, Foundation, system, cxx, icucore, iconv), CarbonCore/BackupCore.c (« stubs techniquement corrects » : tous les éléments sont exclus des sauvegardes ; pas de serveur de sauvegarde), CarbonCore/ComponentManager.cpp + .h (lus) : Component Manager des anciens QuickTime/Carbon : découverte de `*.component` dans /System/Library/Components, /Library/Components et ~/Library/Audio/Plug-Ins/Components ; lecture de la ressource 'thng' (descripteur de composant, endianness échangée, point d'entrée selon la plate-forme [x86_64, arm64...], nom et info par ressources) dans la fourchette de ressources de l'exécutable ou le fichier `Nom.rsrc` ; enregistrement (avant/après les existants, sans doublons), recherche par description (jokers 0), instanciation (chargement paresseux du bundle, ouverture par `kComponentOpenSelect`, fermeture en cas d'échec), dispatch d'un `ComponentParameters` vers le point d'entrée avec le stockage de l'instance, libération du bundle quand la dernière instance disparaît. Sans intérêt pour iOS.
+
+## frameworks/CoreServices/CarbonCore (suite : Components.cpp, CoreEndian.cpp, CoreServicesPriv.cpp, DateTimeUtils.cpp, Debugging.cpp, DriverServices.cpp, DriverSynchronization.cpp lus en entier ; FileManager.cpp en cours)
+- Components.cpp : API publique du Component Manager (FindNextComponent, OpenAComponent, OpenADefaultComponent, CountComponents, RegisterComponent, SetDefaultComponent, CallComponentDispatch, stockage d'instance, GetComponentInfo [noms en chaîne Pascal dans un Handle], CallComponentCanDo [ordre des paramètres selon ABI 64/32 bits et ppc]) = fine couche sur `ComponentManager`.
+- CoreEndian.cpp : fonctions de permutation d'octets Endian{16,32,64}_Swap et EndianS/U{16,32,64}_{BtoL,BtoN,LtoB,LtoN,NtoB,NtoL} ; table globale de « flippers » (domaine, type) -> fonction + opaque sous mutex (`CoreEndianInstallFlipper/GetFlipper/FlipData`).
+- CoreServicesPriv.cpp : `_CSCheckFix` renvoie toujours 0 (aucun correctif), `_CSGetProcessorArchitecture` (CPU_TYPE selon la compilation : x86_64, i386, arm64).
+- DateTimeUtils.cpp : conversions entre UTCDateTime (secondes sur 48 bits + fraction 16 bits) et CFAbsoluteTime (décalage 1904 -> 2001) / time_t ; `GetDateTime` (secondes depuis 1904).
+- Debugging.cpp : `DebugAssert` (formate et appelle le gestionnaire installé), `DebugStr` (écrit sur stderr puis point d'arrêt utilisateur), table triée `MacErrorNames.inc` pour `GetMacOSStatusErrorString` (recherche dichotomique ; chaîne vide sinon) et commentaire vide.
+- DriverServices.cpp : horloge `UpTime` (depuis le démarrage, en ns, via sysctl kern.boottime) et arithmétique AbsoluteTime/Nanoseconds/Duration (1 ms = 1 000 000 ns). DriverSynchronization.cpp : atomiques 8/16/32 bits (compare-and-swap, test-and-set/clear, incrément, décrément, add, and/or/xor) par les intrinsèques `__sync_*`.
+- FileManager.cpp (début) : un `FSRef` est une poignée de fichier du noyau émulé (`sys_name_to_handle` / `sys_handle_to_name`, comme name_to_handle_at) ; `FSPathMakeRef[WithOptions]` (suivre ou non le lien final), `FSRefMakePath`, comparaison (même périphérique puis même inode), volume unique « Macintosh HD » (numéro -100), identifiants de nœuds = numéros d'inode (racine : fsRtDirID/fsRtParID), table des répertoires déjà rencontrés pour retrouver un chemin depuis un identifiant ; `FSGetCatalogInfo` (drapeaux de nœud, tailles, permissions et accès de l'utilisateur [propriétaire/groupe/autres], privilèges, dates convertie en UTC) ; `FSSetCatalogInfo` n'applique que les permissions POSIX (QUIRK : catalogInfo NULL avec un masque non vide => errFSMissingCatInfo).
+- FileManager.cpp (1641 l, lu en entier) : File Manager de Carbon (FSRef) sur POSIX : FSRef = poignée de fichier du noyau émulé ; `FSFindFolder` : seulement dossier temporaire ($TMPDIR ou /tmp) et bureau (XDG user-dirs.dirs, sinon ~/Desktop), autres => unimpErr ; blocs de paramètres PB* partiellement stub (`PBGetCatalogInfoSync`, `PBOpenFork/Read/Write/Iterate/CloseForkSync` : stub unimpErr) ; forks : la fourchette de données = le fichier (fd), la fourchette de ressources = attribut étendu `com.apple.ResourceFork` copié en mémoire (numéros de référence 0x4000..0x7fff) ; `FSReadFork`/`FSSetForkPosition` avec modes de positionnement (début, fin logique, marque, à la marque) et codes d'erreur observés sur macOS (posErr/eofErr, mode « newline ») ; itérateurs de catalogue (`FSOpenIterator` : seulement flat et delete, liste figée à l'ouverture ; `FSGetCatalogInfoBulk` : errFSNoMoreItems avec les éléments restants) ; volume unique « Macintosh HD » (-100) avec valeurs de `FSGetVolumeInfo` mesurées sur un Mac (signature 0x4244, FS ID 25461, flags 0x4020, statfs pour tailles) ; `FSEjectVolumeSync` => non supporté ; `PBHGetVolParmsSync` (version 5) ; `PBMakeFSRefSync` : chemins HFS à deux-points (nom de volume obligatoire pour un chemin complet, deux-points consécutifs = répertoire parent, ID de répertoire résolu par la table de nœuds) ; copie récursive (`FSCopyObjectSync` : refuse la copie dans soi-même, existant => dupFNErr) et déplacement (`rename`, EXDEV => diffVolErr) ; API Unicode (`FSCreateFileUnicode` : « / » stocké en « : » ; `FSMakeFSRefUnicode` ; conversions HFSUniStr255) ; corbeille `~/.Trash` avec renommage horodaté en cas de collision. Nombreux commentaires QUIRK avec sonde et test nommés.
+- Files.cpp (noms de fourchettes : données = chaîne vide, ressources = « RESOURCE_FORK »), FixMath.cpp (arithmétique virgule fixe Fixed 16.16, Fract 2.30, `wide` 64 bits : conversions, multiplication, division, sqrt, sin, cos, atan2, décalages avec arrondi supérieur ; débordements écrêtés à INT32_MIN/MAX) lus en entier (FixMath en cours de lecture, fin dans le bloc suivant).
+- FixMath.cpp (fin) : `WideBitShift`, `UnsignedFixedMulDiv` (non vérifié : « is this correct? »). Gestalt.cpp (lu en entier) : `Gestalt` ne répond que pour la version du système (sélecteurs gestaltSystemVersion[Major|Minor|BugFix], lus dans `kern.osproductversion` : la version de macOS émulée, jamais celle de Darwin ; QUIRK : la valeur condensée en BCD garde la disposition pour macOS >= 11 [27.0.1 => 0x2701], mineur et correctif saturés à 9) et l'architecture (Intel / PowerPC) ; tout autre sélecteur => gestaltUndefSelectorErr ; pointeur nul => paramErr. MacErrorNames.inc (2 079 l) : table GÉNÉRÉE depuis MacErrors.h (code -> noms séparés par « / »), catalogué (données).
+- MacLocales.cpp (238 l, lu) : Locale Manager de Carbon (LocaleRef = identifiant entier d'un nom ICU, table bidirectionnelle sous mutex ; conversions code de langue/région sur 2 octets <-> nom ICU ; parties de chaîne ; liste des locales de collation `ucol` ; `LocaleGetName` = « Langue (Pays) » via ICU ; plusieurs fonctions en unimpErr). MacMemory.cpp (208 l, lu) : Memory Manager de Carbon : Ptr = malloc, Handle = pointeur vers un bloc malloc (`HLock/HUnlock` sans effet, `SetPtrSize` ne peut qu'agrandir, `PtrToHand`, `HandToHand`, `HandAndHand`...). Math64.cpp (268 l, lu) : arithmétique 64 bits S64*/U64* par opérateurs C (défaut notable : `U64Mod` renvoie le quotient). Multiprocessing.cpp (100 l, lu) : Multiprocessing Services : région critique = mutex récursif avec attente par sondage (10 ms), nombre de processeurs, `MPDelayUntil` ; 4 fonctions de sémaphore = stubs. OpenTransport.cpp (76 l, lu) : atomiques d'Open Transport seulement pour i386 et ppc.
+- Resources.cpp (963 l, lu jusqu'à ~ la ligne 700 de la vue ; suite au bloc suivant) : Resource Manager : table globale refnum -> objet `Resources` (sous mutex), ressource courante, dernier code d'erreur, `FSOpenResourceFile` (fourchette de ressources par attribut étendu, ou fichier de données), API par handle (GetResInfo/SetResInfo/GetResAttrs/CountResources/GetIndResource...) avec caches par type ; création de fichier de ressources (`FSCreateResFile`, QUIRK « . » => errFSBadForkName, « .. » => bdNamErr) ; SPI de fichiers mappés = non implémentée.
+- Resources.cpp (fin, lu en entier) + ResourcesImpl.cpp/.h (lus en entier) : Resource Manager complet en lecture : le fichier de ressources est analysé depuis le format historique (en-tête big-endian de 16 octets, section de données, carte avec liste de types, références de 12 octets, noms), avec contrôle de bornes à chaque étape (échec = eofErr) ; chaque ressource garde ses octets (`dataBacking`) et un Handle créé à la demande (`SetResLoad`) ; GetResource/Get1Resource/GetNamedResource (par ID, par nom, global ou fichier courant), AddResource/RemoveResource/ReleaseResource/DetachResource, Read/WritePartialResource, UniqueID (>= 128) ; `UpdateResFile`/`WriteResource` = `save()` = TODO (AUCUNE écriture sur disque). Caches globaux par type invalidés à chaque ouverture/fermeture.
+- Script.cpp (lu) : Script Manager minimal : `GetScriptManagerVariable` : smRegionCode (table langue/pays -> code de région, depuis la locale CF courante), smKCHRCache (bloc 'KCHR' fabriqué depuis la disposition de clavier courante via un fournisseur enregistré par HIToolbox `CarbonCoreSetKeyboardLayoutProvider`, repli sur un clavier US intégré ; touches mortes non générées), smVersion 0x1000, smEnabled 1, autres 0 (QUIRK observé sur macOS 10.14.4). TextCommon.cpp (lu) : codage/décodage d'un TextEncoding (base 16 bits, variante 10 bits, format 4 bits), conversion script -> encodage. TextEncodingConverter.cpp (lu) : convertisseur TEC par ICU (UTF-8/16/32, MacRoman, ISO Latin 1, Windows Latin 1, ASCII seulement ; normalisation « TODO ») + noms Internet (utf-8, ascii, iso-8859-1 => Windows Latin 1, macintosh, shift_jis). TextUtils.cpp (lu : chaînes Pascal, QUIRK OSTypeToCString : octet non imprimable => espace), ToolUtils.cpp (lu : manipulation de bits), UnicodeConverter.cpp (lu : TOUT en stub qui affiche « STUB » et renvoie 0).
+- UnicodeUtilities.cpp (452 l, lu) : collation Unicode par ICU (`UCCreateCollator` : force de comparaison selon les options [insensible à la casse => secondaire ; aux accents => primaire ; composition => quaternaire], `UCGetCollationKey`, `UCCompareCollationKeys`, `UCCompareText`, `...Default`, `...NoLocale` [locale racine]) et `UCKeyTranslate` : traduction touche -> texte depuis une disposition de clavier 'uchr' lue par décalages (accès par memcpy, pas de structures désalignées) : sélection du type de clavier (QUIRK : 31..193 n'utilise que l'entrée par défaut), table par octet de modificateurs, table de touches, états de touches mortes (enregistrements d'états, terminateurs, séquences multi-caractères), actions Down/Up/AutoKey/Display avec leurs QUIRKS (observés sur macOS 10.14.4 et 26.7.3, test `tests/src/uckeytranslate_layout.c`), dépassement de tampon : écrit ce qui tient puis `kUCOutputBufferTooSmall`. Utile à ipart pour le clavier matériel, avec les dispositions 'uchr'. UserBreak.cpp (lu) : point d'arrêt débogueur si `USERBREAK` est défini.
+- DictionaryServices (CMake, Dictionaries.c lus ; DictionaryServices.c = 61 stubs sans effet, lu) : `DCSDictionary` = objet CF autour d'un bundle `*.dictionary` ; découverte dans ~/Library/Dictionaries, /Library/Dictionaries et les MobileAssets ; dictionnaires actifs = préférence `DCSActiveDictionaries` (chemins), sinon tous, triés par nom localisé ; aucune recherche de terme n'est implémentée.
+- FSEvents (CMake, FSEvents.m, FSEventsImpl.h lus ; FSEventsImpl.m en cours) : `FSEventStream*` sur INOTIFY de l'hôte (`inotify_init1(IN_NONBLOCK)`, surveillance récursive en ajoutant les sous-répertoires, événements en ISO-flags FSEvents [Created, Removed, Renamed, Modified, InodeMetaMod, IsDir, IsFile], débordement noyau => `MustScanSubDirs|KernelDropped` sur chaque racine) ; source dispatch de lecture sur une file série globale ; latence = un seul rappel par période (NoDefer : le premier événement après une période calme est livré tout de suite) ; livraison sur la file de dispatch du flux ou sur la run loop planifiée ; compteur d'identifiants d'événements unique par processus (atomique) ; pas de journal persistant : UUID de volume nul, `FSEventsGetLastEventIdForDeviceBeforeTime` = 0 ; QUIRKS de durée de vie (un flux démarré, ou avec file, n'est pas libéré par son dernier Release : observé sur macOS 27.0.1, tests `fsevents_file_events.c`) ; `fseventsd` (exécutable avec capacité `cap_sys_admin`) existe dans le CMake.
+- FSEventsImpl.m (688 l, lu en entier) : suite : ajout récursif de surveillances de sous-répertoires (même système de fichiers seulement, `IN_DONT_FOLLOW`), contenu d'un répertoire créé/déplacé signalé comme créé (il est apparu après l'événement), suppression des surveillances d'un répertoire déplacé, livraison groupée par période de latence (`_deliveryArmed`), un rappel par lot avec tableaux chemins/drapeaux/identifiants repris sous verrou, chemins en chaînes C (sans `UseCFTypes`) ou NSArray (avec) ou dictionnaires `ExtendedData` ; un flux invalidé ne livre plus rien. fseventsd.m/h + linux/fanotify.h (lus) : démon expérimental : socket UNIX SEQPACKET `/var/run/fseventsd.sock` (commandes clients non traitées : `handleClientCommand` vide) et `fanotify` sur tout `/` (FAN_REPORT_FID : poignée de fichier Linux = FSRef) qui n'imprime que les événements (trace de débogage) ; non utilisé par la bibliothèque, qui passe par inotify.
+- LaunchServices (CMake, IconsCore.c [5 stubs « STUB » sur stdout], LSApplicationProxy.m et LSApplicationWorkspace.m [classes « DUMMY » avec redirection], LSDProtocol.h, LSHostOpen.c/.h, LSHostOpenBus.c/.h lus en entier ; LSHostOpenURL.c en cours) : protocole privé de Darling vers `launchservicesd` (service Mach `com.apple.coreservices.launchservicesd`, surcharge `__LSXPCSERVICENAME`) : opérations `register` (ajoute/rafraîchit un bundle), `ae-checkin` (un processus annonce pid, identifiant de bundle et point d'extrémité XPC ; l'enregistrement dure autant que la connexion), `ae-lookup` (par pid ou identifiant de bundle, le plus récent gagne, avec attente `wait_ms`), `ae-queue` (met en file un Apple Event pour un processus qui vient de démarrer ; au check-in, livraison des événements en file précédés de `open application` sauf si le premier ouvre/imprime des documents ; délai de grâce si rien en file). OUVERTURE PAR L'HÔTE : les URL http, https et mailto n'ont aucun gestionnaire dans le préfixe : elles sont confiées au bureau de l'hôte par le portail XDG `org.freedesktop.portal.OpenURI` (méthodes `OpenURI`, `OpenFile`, `OpenDirectory` [révéler] avec descripteur de fichier passé par D-Bus) sur le bus de SESSION de l'utilisateur, via libdbus-1 de l'hôte chargée par un enveloppe (`/usr/lib/native/libdbus.dylib`, seulement x86_64) et une table de pointeurs ; adresse de bus acceptée seulement si c'est UNE adresse de socket unix simple (sans `;`, `unixexec`, `autolaunch`, caractères de contrôle, < 1024 octets) ; erreurs : paramErr (URL refusée), kLSApplicationNotFoundErr (pas de portail), kLSServerCommunicationErr ; délai 10 s. Pour ipart : c'est le modèle de `UIApplication openURL:` vers l'hôte (portail XDG sous Linux).
+- LSHostOpenURL.c (début) : validation stricte des URL transmises à l'hôte (schémas http/https/mailto, longueur maximale, seulement des caractères RFC 3986 sans `$`, apostrophe, espace ; `%` suivi de deux chiffres hexadécimaux) ; pour `mailto:`, refus de toute URL dont un paramètre se nomme `attach`/`attachment` (même encodé plusieurs fois, jusqu'à 4 tours de décodage ; un NUL décodé est refusé), pour empêcher l'envoi de fichiers locaux en pièce jointe.
+- LSHostOpenURL.c/.h (lus en entier) : suite de la validation : http/https exigent une autorité (`//hôte`, pas de `///`) ; mailto refuse les pièces jointes. LSOpen.m (252 l, lu) : conversions FSRef/URL -> `LSOpenFromURLSpec` (`LSOpenURLsWithRole`, `LSOpenItemsWithRole`, `LSOpenFSRef`, `LSOpenCFURLRef`, `LSOpenFromRefSpec`) ; le rôle demandé n'est pas utilisé (résolution par défaut) ; `LSOpenApplication` commenté. LSRunning.m (461 l, lu) : enregistrement de l'application courante auprès de `launchservicesd` (`_LSApplicationCheckIn` : complète les informations [architecture, chemin d'exécutable, PID, date d'enregistrement, type d'application foreground par défaut], envoie par XPC avec un port de MORT et reçoit l'ASN), un ASN = le PID du processus (CFNumber, partie haute 0), liste des applications = tous les processus de /proc, informations d'un processus (chemin Mach-O via `proc_pidpath`, nom = nom du bundle d'affichage ou du fichier), changement de type de l'application seulement pour soi, `_LSCopyFrontApplication` = NULL (Darling n'a pas de notion de focus d'application) ; connexion XPC à lsd avec message `hello` puis point d'extrémité propre.
+- LaunchServices.c (729 l, lu en entier) : `LSRegisterURL` (opération `register` du protocole privé, délai 30 s) ; ouverture d'éléments : (1) application cible donnée : une instance en cours est trouvée par `ae-lookup` (sauf `kLSLaunchNewInstance`), sinon lancement ; (2) sans application : chaque élément est traité selon sa nature (bundle .app : lancé ; dossier sans gestionnaire : montré par le gestionnaire de fichiers de l'hôte ; http/https/mailto : ouverts par l'hôte ; autre : géré par l'application par défaut, éléments regroupés par application) ; livraison par Apple Events : documents en UN événement `kAEOpenDocuments` (ou `kAEPrintDocuments`), chaque URL non-fichier en `kAEGetURL`, réouverture d'une instance en cours sans élément = `kAEReopenApplication` ; pour un processus qui vient d'être lancé, les événements sont MIS EN FILE dans `launchservicesd` (`ae-queue`) et livrés à son check-in ; un processus déjà en cours reçoit directement (`AESendMessage` sans réponse, attente jusqu'à 15 s) ; lancement par `spawn_via_launchd` (les applications sont des jobs launchd, exécutable lu dans `Info.plist` : `Contents/MacOS/<CFBundleExecutable>`) ; `passThruParams` ignorés.
+- LaunchServices.cpp (337 l, lu en entier) : `LSOpenApplication` : exécutable résolu depuis un FSRef de bundle (`CFBundleCopyExecutableURL`, `kLSNoExecutableErr` sinon), `fork`+`execvpe` avec argv et environnement donnés, erreur d'exec remontée par un TUBE à fermeture-sur-exec (technique standard), PSN = PID ; `LSGetExtensionInfo` (dernier « . » via ICU) ; constantes de types d'application ; utilitaires `xdg-mime`/`xdg-open` définis mais NON utilisés (code mort commenté).
+- launchservicesd (CMake, LSBundle.h/.m, launchservicesd.m, schema.sql [128 l, début lu]) : démon qui tient `/private/var/db/launchservices.db` (SQLite via FMDB, version du schéma 1, schéma installé depuis `launchservicesd-schema.sql`). Enregistrement d'un bundle (`LSBundle process`, en TRANSACTION unique) : somme CRC32 du dictionnaire Info.plist ; inchangé => rien ; sinon insère/met à jour `bundle` (chemin, identifiant, checksum, type de paquet, créateur, signature), puis les UTI exportés (`UTExportedTypeDeclarations` -> tables `uti`, `uti_conforms`, `uti_icon`, `uti_tag`, suppression des types disparus), les associations de documents (`CFBundleDocumentTypes` -> `app_doc`, `app_doc_uti`, sinon anciens `app_doc_extension`/`app_doc_mime`) et les schémas d'URL (`CFBundleURLTypes` -> `bundle_url_type`, `bundle_url_type_scheme`). Répertoires surveillés : `/System/Library/CoreServices` (déclarations système d'abord), `/System/Library/Frameworks`, `/Applications`, `/System/Applications` : balayage initial puis FSEvents (modification d'un `Info.plist` => ré-enregistrement ; disparition => suppression). Mode `--register <bundle>`. Service Mach `com.apple.coreservices.launchservicesd` sur une file série : opérations `register` (codes d'erreur : fichier absent -43, pas un dossier -10811, échec -10810, paramètre -50), `ae-checkin` (un seul enregistrement par pid ; résout les recherches en attente), `ae-queue` (file par pid ; événements initiaux), `ae-lookup` (avec attente, sondage toutes les 250 ms de l'existence du processus) ; livraison en chaîne (chaque événement attend la réponse du précédent) ; événement `open application` ajouté en tête sauf si le premier est open/print documents ou GetURL (comportement observé sur macOS 26 : une application lancée pour une URL ne reçoit que l'événement d'URL) ; délai de grâce 300 ms ; à la déconnexion d'un client, ses récepteurs sont retirés.
+- schema.sql (fin, lu en entier) : tables `app_doc_uti`, `app_doc_mime`, `app_doc_extension`, `bundle_url_type`, `bundle_url_type_scheme` avec clés étrangères en suppression en cascade et index par colonne de recherche.
+- CoreServices/Metadata (CMake, MDItem.c, MDQuery.c lus en entier) : Spotlight réduit à ses constantes (environ 200 noms d'attributs `kMDItem*`) et à des objets vides : `MDItemCreate*` renvoie un objet sans contenu, `MDItemCopyAttribute(s)` = NULL, `MDQuery*` = NULL/0/FALSE ; trois SPI privées de Mail sont des no-ops (aucun magasin Spotlight). CoreServices/OSServices (CMake : `Power.c` seulement) et CoreServices/SearchKit (CMake + SKIndex.c : 2 stubs) : stubs.
+- CoreServices/SharedFileList (CMake, constants.c, sharedfilelist.c [906 l] lus en entier) : listes partagées de fichiers (barre latérale, éléments récents) réellement IMPLÉMENTÉES, avec un format propre à Darling : un plist XML par type de liste dans `~/Library/Application Support/com.apple.sharedfilelist/<type>.plist` (séparateurs « / » remplacés), contenant `seed`, `items` (id 64 bits, nom, URL, propriétés sérialisables) et propriétés de liste ; écriture atomique (fichier temporaire + `rename`), verrou inter-processus (`flock` sur `<fichier>.lock`) pour les séquences lecture-modification-écriture, relecture quand l'empreinte du fichier change (appareil, inode, taille, mtime), les éléments conservés gardent leur objet (les références déjà distribuées restent valides) ; identifiant d'élément aléatoire non nul unique dans la liste ; insertion (début, fin, après un élément), suppression d'un ou de tous les éléments, propriétés de liste et d'élément, `seed` incrémenté à chaque changement ; icônes et résolution d'alias non gérées (`Resolve` = URL stockée).
+- ApplicationServices (début : ATS/CMakeLists.txt, CMakeLists.txt lus) : framework parapluie composé de HIServices, ATS, QD, ColorSyncLegacy, LangAnalysis, PrintCore, SpeechSynthesis, plus des RÉEXPORTATIONS de CoreGraphics, CoreText, ImageIO, ColorSync, ATS, ColorSyncLegacy, HIServices... : avec le composant GUI de Darling, CoreGraphics et CoreText viennent de COCOTRON (`src/external/cocotron`, lot L) et ImageIO du dossier `ImageIO` ; sans GUI (build serveur), ce sont les `dev-stubs/CoreGraphics|CoreText|ImageIO` (placeholders). C'est la preuve que le rendu 2D de Darling n'est pas dans ces dossiers mais dans Cocotron.
+
+## frameworks/ApplicationServices (suite : CMake de ColorSyncLegacy, HIServices, LangAnalysis, PrintCore, QD lus ; src de HIServices : CPS.cpp, HIServices.c, HIShape.c, Pasteboard.c, Processes.cpp lus en entier ; QD : QD.c, QDPorts.c, QDRects.c lus, QDRegions.c en cours)
+- HIServices.c (41 l + 436 fonctions stub identiques : accessibilité AX*, etc.) : constantes AX ; `SetApplicationIsDaemon` interdit les connexions au serveur de fenêtres (`CGSSetDenyWindowServerConnections`) et force la connexion LaunchServices en mode « daemon ». CPS.cpp : API CPS (CPSGetCurrentProcess, EnableForegroundOperation, SetFrontProcess) au-dessus du Process Manager ; un numéro de série nul donne l'erreur 1003 (observée sur macOS 10.14 et 26).
+- HIShape.c : forme réduite à UN seul rectangle (suffisant pour les géométries de contrôles/fenêtres), conversions standard. Pasteboard.c (301 l) : Pasteboard Manager au-dessus des pasteboards de CoreFoundation (`CFPasteboard`, mêmes éléments et mêmes compteurs de changement qu'NSPasteboard) : chaque référence mémorise le compteur vu ; lecture périmée => `badPasteboardSyncErr` sauf si le changement est un `PasteboardClear` du même processus ; `PasteboardClear` rend le processus propriétaire ; `PasteboardPutItemFlavor` : non propriétaire => `notPasteboardOwnerErr`, saveur déjà fournie => `duplicatePasteboardFlavorErr` (une saveur « promise » peut être remplacée) ; promesses (gardien de promesse qui fournit les données à la demande, résolution de toutes les promesses) ; comportements observés sur macOS 26.7.3 et 10.14.4 (test `pasteboard_interop.c`) ; les saveurs traduites automatiquement par macOS (UTF-16, textes hérités) ne sont pas fournies. Pour ipart : modèle de `UIPasteboard` (compteur de changement, éléments à saveurs multiples, données promises).
+- Processes.cpp (421 l) : Process Manager au-dessus de LaunchServices : PSN = ASN = PID ; `GetFrontProcess` demande à CoreGraphics (symbole privé `_CGSGetFrontProcess` résolu à l'exécution : fenêtre qui a le focus selon X11/Wayland), sinon le dernier processus activé par `SetFrontProcess`, sinon soi ; `SetFrontProcessWithOptions` appelle `_CGSActivateProcess` (la demande n'est qu'une demande : le gestionnaire de fenêtres décide) ; `TransformProcessType` (QUIRK : transformer vers le type courant => paramErr, observé sur macOS 10.14.4 et 26.7.3) ; `GetProcessInformation` (type/signature « ???? », nom Pascal MacRoman) ; `KillProcess` = SIGTERM ; `LaunchApplication`, `ShowHideProcess`, `WakeUpProcess` : stubs.
+- QD (QuickDraw, 32 bits seulement) : QD.c : `HideCursor`/`ShowCursor`/`InitCursor` avec compteur de masquage atomique au-dessus de `CGDisplayHideCursor` ; `QDPorts.c` : un « port » = tampon de pixels réel + PixMap, pixels 32 bits ARGB big-endian (profondeur 24/32), BGRA si profondeur 0, 16 bits 1-5-5-5 big-endian, lignes arrondies à 16 octets avec au moins 1 octet de bourrage, profondeurs indexées non supportées ; `QDFlushPortBuffer` publie la zone vidée par une notification locale `com.darlinghq.QD.PortFlushed` (haut, gauche, bas, droite) observée par AppKit (NSQuickDrawView) ; `QDRects.c` : rectangles en `short` à coin bas-droit exclu, jamais normalisés (SectRect : résultat nul si pas de recouvrement ; UnionRect ignore les vides) ; `QDRegions.c` (502 l, début lu) : régions en bandes horizontales fusionnées, calculs en 32 bits écrêtés en short.
+- QDRegions.c (502 l, lu en entier) : régions QuickDraw = liste de rectangles en bandes sans recouvrement ; opérations booléennes (union, intersection, différence, ou-exclusif) par découpage en bandes horizontales et intervalles (`combine`), fusion des bandes jointives de mêmes intervalles ; `InsetRgn` par dilatation puis érosion (QUIRK : si la zone disparaît, les bornes se réduisent au CENTRE des anciennes bornes) ; `SetRectRgn` d'un rectangle vide laisse la région vide mais garde les coordonnées données comme bornes (QUIRK observé sur Mac OS X 10.14.4, test `qd_regions.c`) ; `RectInRgn` teste l'aire de la région et non ses bornes ; `PtInRgn`, `EqualRgn`. Pour ipart : comparaison utile avec les régions de Wine (lot E : bandes y-x triées/coalescées, même invariant canonique).
+- ApplicationServices (fin : README, SpeechSynthesis/CMakeLists.txt lus ; LangAnalysis, PrintCore, ColorSyncLegacy, ATS : seuls les CMake sont dans la liste à lire, leurs sources `src/*.c|m` sont des stubs catalogués).
+- private-frameworks/UIFoundation (CMake, NSATSTypesetter.m, NSBidiHelper.h lus ; NSBidiHelper.m [1 496 l] = implémentation de RÉFÉRENCE de l'algorithme bidirectionnel Unicode UAX #9 (v26, Asmus Freytag, ASMUS Inc., licence Unicode) adaptée par un contributeur : types de caractères bidi et miroirs chargés depuis `UnicodeData.txt` et `BidiMirroring.txt` du bundle (dossier `UNIDATA`), tables d'états pour les types faibles et les neutres ; classé « tiers » : lu jusqu'à la ligne 470 de la vue [chargeur de tables, énumération des classes, niveaux explicites X1-X9, table d'états des types faibles], le reste est l'algorithme de référence publié, non lu) : UIFoundation (qui n'a rien à voir avec UIKit : c'est la bibliothèque privée d'AppKit pour la typographie/NSTextStorage/NSLayoutManager) est liée à 116 fichiers sources listés dans CMake (111 + 5 de collection view) ; `NSATSTypesetter` délègue à un `NSTypesetter_concrete` et redirige tout le reste vers un gestionnaire de stub qui journalise.
+- UIFoundation (suite ; NSCollectionViewFlowLayout.m, ...FlowLayoutInvalidationContext.m, NSCollectionViewLayout.m, ...LayoutAttributes.m, ...LayoutInvalidationContext.m, NSLayoutManager-Private.h, NSTextKit2.m, NSTypesetter.m, UIFoundation-ExtraIvars.h, UIFoundation.m, UIFoundationGraphicsContext.m lus en entier ; UINibDecoder.m en cours) : les classes de mise en page de collection d'AppKit sont des stubs sauf quelques valeurs (clés « UICollectionElementKindSection… », `initWithCoder:` qui ne restaure pas les propriétés archivées mais retourne `init`, pour que les nibs contenant un flow layout ne plantent pas [sinon : erreur de signature `NSForwardSignatureError`] ; QUIRK : un contexte d'invalidation neuf invalide métriques de délégué ET attributs, observé sur macOS 26.7.3/27.0.1). `NSTextKit2.m` (562 l) : TextKit 2 minimal « écrit à partir de la documentation publique » : `NSTextRange` (début/fin, intersection, union, contenance), `NSTextContentManager`/`NSTextContentStorage` (contenu dans un NSTextStorage), `NSTextLayoutManager` qui DÉLÈGUE la mise en page à un `NSLayoutManager` TextKit 1 ; pas d'éléments de texte, de fragments de mise en page ni de viewport ; positions = décalages de caractères. `NSTypesetter.m` (468 l) : typographe abstrait (la classe publique alloue `NSTypesetter_concrete`), accès aux variables d'instance par la macro `UIF_EXTRA_*` pour gérer l'ABI i386 (variables dans une structure « extra ») ; LIMITE : glyphes = caractères 1:1 (pas de ligatures, caractères combinants, paires de substitution), bidi/césure/tabulations simplifiés ; `UIFoundationGraphicsContext.m` : fournisseur de contexte graphique enregistré par AppKit (CGContext courant, retournement, écran/impression, couleurs de texte par rôle, police par défaut, images, cellules de pièce jointe) échangé de façon atomique. `UIFoundation.m` : constantes NIBArchive (en-tête « NIBArchive », version de format max 1, version de coder 10), `UIDataLooksLikeNibArchive` (teste l'en-tête), 50 stubs.
+- UIFoundation/UINibDecoder.m (727 l, lu en entier) : DÉCODEUR DE FICHIERS NIB (format « NIBArchive », celui des nibs/storyboards compilés d'iOS et d'AppKit), écrit à partir de descriptions publiques (liens cités dans le fichier) : en-tête « NIBArchive » + version de format (refus si > 1) + version de coder + 4 paires (nombre, décalage) pour objets, clés, valeurs, noms de classes ; entiers little-endian ; varints de 7 bits par octet, groupe de poids faible d'abord, le bit haut marque le DERNIER octet ; objet = (index de classe, premier index de valeur, nombre de valeurs) ; clé = longueur + octets UTF-8 ; valeur = (index de clé, type, charge utile) avec types Int8/16/32/64, Faux (4), Vrai (5) [relevés sur la sortie d'ibtool macOS 26.7.3 : les booléens vrais par défaut portent le type 5], Float, Double, Data, Nil, Objet (index) ; nom de classe = longueur, nombre d'extras, extras int32, octets ; l'objet 0 est la racine (ses valeurs = clés de premier niveau) ; collections = valeurs répétées sous la clé « UINibEncoderEmptyKey » (dictionnaires : clé puis valeur alternées). Fichier traité comme NON FIABLE : chaque compte, décalage, longueur et index est borné (comptes <= taille des données, profondeur <= 512, références circulaires entre collections refusées). API : sous-classe de NSCoder à codage par clés seulement (`decodeObjectForKey:`, entiers, flottants, booléens, octets ; le décodage non-keyed lève NSInvalidArchiveOperationException) ; `setClass:forClassName:` (substitution), délégué (`didDecodeObject`, `willReplaceObject`), `awakeAfterUsingCoder:`, `replaceObject:withObject:` ; chaînes (`NS.bytes`), données, nombres, tableaux/ensembles/ensembles ordonnés/dictionnaires (mutable selon le préfixe du nom) reconstruits directement ; les autres classes sont allouées par `NSClassFromString` puis `initWithCoder:` ; une classe inexistante (classes de conception d'Interface Builder) se décode en nil, comme NSKeyedUnarchiver ; état par objet (None/Decoding/Done) pour permettre les références retour. Pour ipart : brique directe pour charger les storyboards/nibs iOS (UINib, UIStoryboard) : le format, les types de valeurs et les règles de robustesse sont décrits ici ; reste à fournir les classes UIKit sur lesquelles `initWithCoder:` s'appuie.
+- frameworks/WebKit (CMake, WKNavigation.m, WKScriptMessage.m, WKStubForwarding.h, WKUnavailableWebViewBackend.m, WKUserContentController.m, WKUserScript.m, WKWebView.m lus [WKWebView.m en cours] ; 147 fichiers `src/*.m` listés dans CMake, dont 9 en ARC : implémentation réelle des classes de WKWebView ; les autres = stubs) : WKWebView de Darling = vue AppKit (`isFlipped`) dont toute la logique de chargement est déléguée à un « BACKEND » enregistrable (`+_setBackendClass:`, protocole `WKWebViewBackend` : startNavigation, stopLoading, goBack/Forward, reload, evaluateJavaScript, invalidate ; client : `backendDidStartProvisionalNavigation`, `...DidFail...`...). Sans backend, `WKUnavailableWebViewBackend` : chaque navigation signale le début puis ÉCHOUE sur la file principale avec `NSURLErrorDomain/NSURLErrorCannotConnectToHost` (une erreur réseau, que les clients traitent comme un chargement échoué plutôt que comme une demande de reconstruire la vue), l'évaluation de script échoue avec `WKErrorDomain/WKErrorWebContentProcessTerminated`, pas d'historique ni de titre. WKWebView : propriétés observables (URL, title, loading, estimatedProgress, canGoBack/Forward) qui ne notifient que si la valeur change ; `_beginNavigation` compte les navigations en cours, passe `loading` à YES, l'URL cible, progression 0,1 ; `loadHTMLString:` = `loadData:MIMEType:@"text/html"` avec base `about:blank` par défaut ; WKUserContentController (scripts utilisateur et gestionnaires de messages nommés ; double nom => exception NSInvalidArgumentException) ; WKUserScript immuable ; WKScriptMessage ; tranche 32 bits = stub. 64 bits seulement. Pour ipart : WKWebView est incontournable pour beaucoup d'applications iOS : la séparation vue/backend est le bon modèle (un moteur HTML peut être branché plus tard), avec ce comportement d'échec propre par défaut.
+- WebKit (fin : WKWebView.m, WKWebViewBackend.h, WKWebViewConfiguration.m, WKWebsiteDataStore.m, WebHistoryItem.m, WebKit.m [1 493 stubs], WebScriptObject.m lus en entier) : le client reçoit les rappels du backend (début/échec provisoire, validation [met à jour l'URL committée], fin, échec, titre, progression, historique avant/arrière, messages de script routés vers le gestionnaire du même nom) et les relaie au délégué de navigation seulement s'il répond au sélecteur ; WKWebViewBackend.h = « la couture » : tous les rappels et complétions DOIVENT arriver sur la file principale ; WKWebViewConfiguration (pool de processus, préférences, contrôleur de contenu, magasin de données, gestionnaires de schémas d'URL en minuscules ; copie qui partage les objets) ; WKWebsiteDataStore sans moteur ne contient jamais d'enregistrement (les suppressions se terminent aussitôt sur la file principale) ; `WebUndefined` = singleton immortel (retain/release sans effet).
+- frameworks/Carbon (CMake lu ; sous-frameworks CarbonSound, CommonPanels, Help, HIToolbox, ImageCapture, Ink, OpenScripting, Print, SecurityHI, SpeechRecognition, réexportés ensemble avec ApplicationServices) ; CarbonSound/SoundManager.cpp (668 l, lu en entier jusqu'à `SndDoCommand` ; fin au bloc suivant) : Sound Manager (son échantillonné seulement) au-dessus d'un AudioUnit de sortie par défaut : un canal = unité de sortie + liste de lecture ; les commandes qui produisent du son (en-têtes sonores, attente) sont converties en échantillons à la mise en file, les autres (callBackCmd, volumeCmd, flushCmd) deviennent des éléments intercalés pour que le rappel de rendu passe de l'un à l'autre sans trou ; fil de rappels séparé ; volume 8.8 par canal gauche/droite ; sons 8 bits non signés ou 16 bits signés big-endian en 1-2 canaux rééchantillonnés linéairement vers le taux de sortie ; file bornée (`stdQLength`, `queueFull` en non-attente) ; 64 bits : `parseSound` renvoie `unimpErr` (le paramètre 32 bits ne peut contenir l'adresse de l'en-tête) ; QUIRK : `SndNewChannel` sans périphérique de sortie => -2004 avant de regarder les autres arguments (observé sur macOS 10.14.4 i386).
+- SoundManager.cpp (fin) : `SndDoCommand`, `SndDoImmediate`, `SndChannelStatus` (occupé si éléments ou rappels en attente ; en pause). CommonPanels/CMakeLists (source `CommonPanels.m` = stub). HIToolbox (CMake lu : 12 sources) : CarbonEventTargets.c (653 l, lu en entier) : événements Carbon = objets comptés par références atomiques (classe, genre, temps, paramètres typés [liste, un paramètre remplacé s'il est redéfini], CGEvent éventuel : un événement créé depuis un CGEvent est de classe « raw » et de genre = type du CGEvent) ; deux CIBLES : dispatcheur (handlers vus en premier, derrière lui la cible application) et moniteur (observation) ; handlers par cible, du plus récent au plus ancien ; un même (routine, donnée) ne s'installe pas deux fois (`eventHandlerAlreadyInstalledErr`) ; un handler sans types d'événement est accepté mais ne voit rien (QUIRK macOS 26.7.3) ; suppression pendant un envoi différée (liste chaînée libérée en fin d'envoi) ; propagation : `eventNotHandledErr` passe au handler suivant, `eventPassToNextTargetErr` à la cible suivante, `CallNextEventHandler` ; option `SendToAllHandlers` ; envoyer un événement NULL = « non géré » (QUIRK). Pas de cibles de fenêtres, contrôles ou menus. CarbonEvents.c (255 l, lu) : RACCOURCIS CLAVIER GLOBAUX (`RegisterEventHotKey`) via les SPI de CoreGraphics (`CGSSetHotKeyWithExclusion`, `CGSRemoveHotKey` ; le backend X11 saisit la touche sur la fenêtre racine) ; appui/relâchement reviennent comme événements système (sous-type 6 et 9, donnée = uid du raccourci) que `_HIStandardRawEventHandler` convertit en `kEventHotKeyPressed/Released` vers la cible d'enregistrement ; une combinaison tenue par une autre application est refusée (`eventHotKeyExistsErr`, différence avec macOS) ; QUIRKS : Caps Lock dans les modificateurs => `eventInternalErr` ; code de touche inexistant accepté sans effet ; entrée sécurisée = simple compteur local. CarbonEventsCore.c : files d'événements = simples identités (rien ne peut y être posté), `GetCurrentEvent` = NULL. Events.cpp (385 l, lu) : `TickCount` (1/60 s depuis le démarrage, 32 bits), `IsCmdChar` (comportement observé sur macOS 27.0.1 : ne dépend que du code de touche et de l'octet bas du caractère testé, par couche Contrôle/Option/normal, table de 85 touches du clavier US en MacRoman), `KeyTranslate` (début).
+- Events.cpp (fin) : `KeyTranslate` (clavier 'KCHR' : table par octet de modificateurs, tables de 128 touches, enregistrements de touches mortes [table, touche, paires accent+lettre, caractère seul], état = décalage de l'enregistrement ; QUIRK : le bit « touche relevée » n'est pris en compte que pour les touches mortes : un relâchement ne change jamais l'état, donne le caractère sans accent en attente, ou l'accent seul pour une touche qui en démarre un ; observé sur macOS 10.14.4).
+- HIToolbox/HITheme.c (2 480 l vues ; lignes 1-1160 lues) : dessin et géométrie des contrôles Aqua classiques UNIQUEMENT avec CoreGraphics/CoreText (aucune image système) : repère local à l'origine du coin visuel haut-gauche, axe y vers le bas (orientation « inversée » gérée par translation + échelle -1) ; dégradés verticaux, rectangles arrondis à coins choisis, 1 pixel de bord ; états (actif, inactif, pressé, désactivé) -> couleurs de face/bord/texte ; boutons (poussoir, case, radio, biseau, flèche, menu local, triangle de déploiement, inc/dec, en-tête de liste, rond, combo), cadres, boîtes de groupe, séparateurs de volets (3 points), poignées, placards, anneau de focus (trait de 3 pt, ou ombre via `HIThemeBeginFocus`), flèches de menu, indicateur « chasing arrows » (12 traits à opacité décroissante), poignée de redimensionnement ; géométrie des boutons par TABLES (`HIThemeData.h`) : modes d'axe fixe/centré/fin/inset, surcharges de hauteur par type de bouton, rectangles contenu/fond/étiquette ; brosses de thème -> CGColor (QUIRKS : codes d'erreur de brosse inexistante -192, brosse nulle paramErr, sans couleur de texte -30568 ; observé sur macOS 10.14.4/26.7.3). Pour ipart : INTÉRESSANT comme exemple de rendu de contrôles depuis des primitives vectorielles (utile si UIKit doit dessiner UIButton/UISwitch/UISlider sans bitmaps système), mais l'apparence est Aqua, pas iOS.
+- HITheme.c (suite, lignes vues 1163-2420) : segments, tab panes et onglets (formes, rectangle d'étiquette), menus (barre, titre, fond avec ombre de 4 px, éléments, séparateurs), FENÊTRES : métriques par type (document, dialogue mobile, utilitaire...), régions (barre de titre, glisser, boutons fermer/réduire/agrandir en cercles rouge/jaune/vert, structure, contenu), test de région par ordre du plus petit au plus grand, titre centré ; PISTES (barres de défilement, curseurs, barres de progression) : calcul de géométrie en repère de piste (poucet de longueur proportionnelle à `viewsize/(plage+viewsize)` avec minimum, flèches à distances fixes de la fin, pages avant/après), dessin (rainure arrondie, poucet dégradé, barre indéterminée à rayures animées par la phase), conversions position <-> valeur (arrondi, bornage), tests de zone (flèches, poucet, pages) ; QUIRK : pour une barre de défilement, un code de partie inexistant renvoie noErr avec le rectangle de TOUTE la barre ; texte : polices thématiques -> `CTFontUIFontType`, mise en forme CoreText (`CTTypesetter`, retours à la ligne, nombre de lignes max 64, troncature milieu/fin), `HIThemeGetTextDimensions` (largeur arrondie, hauteur = somme de lignes arrondies, ligne de base) et `HIThemeDrawTextBox` (alignement vertical/horizontal, matrice de texte inversée si contexte à origine haut-gauche).
+- HITheme.c (fin : lu en entier, 2 480 l vues), HIThemeData.h (330 l, lu) : tables de données mesurées sur macOS via l'API publique HITheme : 138 métriques `kThemeMetric*`, ~60 brosses de thème (RGBA ou gris+alpha, couleurs de texte actif/inactif associées), 35 types de boutons décrits par axe (modes fixe/centré/inset/vide/fin, tailles, seuils de petite taille, décalages d'arrondi) pour contenu/fond/étiquette/artwork, et 44 surcharges par plage de hauteurs entières (relevées à largeur 100). HIToolboxInternal.h : classe `'cgs '` et genre 14 pour les événements créés depuis un CGEvent système. IBCarbonRuntime.c (stubs de nibs Carbon : tout renvoie noErr), MacWindows.cpp (fenêtres Carbon : version X11 désactivée par `NO_X11` => no-ops ; `IsWindowVisible` = 0), TextInputSources.mm (198 l, lu) : sources de saisie : une seule source, « la disposition clavier courante » : demandée au backend fenêtre par le symbole privé `_CGSCopyCurrentKeyboardLayoutInfo` (dictionnaire : données 'uchr', nom, nom complet) puis habillée en dictionnaire TIS (identifiant `com.apple.keylayout.<nom>`, ASCII, sélectionnée/activée/sélectionnable), mise en cache tant que les données ne changent pas ; sélection/activation/désactivation/enregistrement = no-ops ; enregistre le fournisseur de dispositions de clavier de CarbonCore (`CarbonCoreSetKeyboardLayoutProvider`). TextServices.c (289 l, lu) : documents TSM = objets réels (liste globale, document actif, propriétés clé/valeur) sans méthodes de saisie ; `TSMProcessRawKeyCode` = non géré. Help, ImageCapture, Ink, OpenScripting, Print, SecurityHI, SpeechRecognition : CMake seulement (sources en stubs). Carbon.c : 14 stubs. Pour ipart : le clavier matériel (UCKeyTranslate/KeyTranslate + 'uchr') et la fourniture de la disposition courante par le backend hôte sont le bon modèle pour UITextInput/UIKeyCommand côté clavier physique.
+- frameworks/dev-stubs/AppKit (CMake lu ; src/classes.m [6 390 l] = 233 classes stub identiques + 6 méthodes stub qui journalisent « Stub called » : vérifié par programme, catalogué ; src/main.m dans la file) : placeholders « de développement » d'AppKit pour les compilations sans le composant GUI (`STUB_SUFFIX`, `NO_INSTALL_ARG`), version de framework « C ». Même nature pour dev-stubs/CoreData/classes.m (400 l, 14 classes) et dev-stubs/QuartzCore/classes.m (535 l, 19 classes), cataloguées.
+
+## frameworks/dev-stubs (AppKit, AudioToolbox, Cocoa, CoreData, CoreGraphics, CoreText, ImageIO, OpenGL, QuartzCore : CMakeLists.txt, src/main.m lus ; src/classes.m = classes stub identiques vérifiées par programme, cataloguées)
+- Rôle : « stubs de développement » : bibliothèques minimales portant les noms des frameworks, compilées avec le suffixe `STUB_SUFFIX` et non installées (`NO_INSTALL_ARG`) quand le composant graphique n'est pas construit ; elles permettent de lier le reste sans AppKit/CoreGraphics/CoreText/ImageIO/OpenGL/QuartzCore réels. `main.m` : (1) types de base redéclarés à la main (CGFloat double sur 64 bits, CGPoint/CGSize/CGVector/CGRect, CATransform3D) ; (2) constructeur qui active la trace si `STUB_VERBOSE` ; (3) constantes de chaîne dont la valeur est le NOM de la constante (ex. `NSAccessibility…Attribute`, `kCGColorSpaceSRGB`, `kCTFontAttributeName`, `kCAAlignmentCenter`) et quelques constantes numériques (`CGPointZero`, `CGRectInfinite` = (0, 0, +inf, +inf), `CGRectNull` = (+inf, +inf, 0, 0), `CATransform3DIdentity`, poids de police `NSFontWeight*` en motifs binaires 64 bits écrits comme entiers hexadécimaux [valeurs douteuses : `const CGFloat X = 0x3fe3d70a40000000` convertit un entier, pas un réel : défaut du générateur]) ; (4) des centaines de fonctions C stub (319 dans CoreGraphics, 64 dans OpenGL, 40 CoreText, 17 ImageIO, 9 QuartzCore, 16 AudioToolbox) qui retournent NULL (`void*`) après une trace optionnelle : leurs signatures sont toutes `void* f(void)` : les arguments sont ignorés et un appel qui attend un flottant ou une structure reçoit zéro. `classes.m` : classes sans méthodes réelles redirigées vers `DarlingStubForwardInvocation` (AppKit 233 classes + 6 méthodes qui renvoient nil avec journal `Stub called`, CoreData 14, QuartzCore 19, AudioToolbox 4).
+- Pour ipart : ces stubs ne servent à rien pour ipart (ils sont des bouche-trous de liaison) ; ils montrent quels symboles minimaux CoreGraphics/QuartzCore doivent exister au chargement.
+
+## frameworks/CloudKit (CMakeLists.txt, CKInternal.h, CKAcceptSharesOperation.m, CKAsset.m, CKContainer.m, CKDatabase.m, CKDatabaseNotification.m, CKDatabaseSubscription.m, CKDiscoverUserIdentitiesOperation.m, CKFetch*Operation.m, CKModify*Operation.m, CKNotification.m, CKNotificationID.m lus en entier ; la suite dans la file)
+- Nature : CloudKit SANS COMPTE iCloud, 64 bits, ARC : les classes de données sont implémentées (NSSecureCoding, NSCopying, validations) et TOUTE opération qui nécessiterait le serveur se termine par l'erreur `CKErrorNotAuthenticated` (« No iCloud account is available ») avec ses blocs d'achèvement appelés sans résultat (`_performWithError:` de chaque sous-classe d'opération). CKContainer : conteneurs partagés par identifiant (`defaultContainer` = « iCloud. » + identifiant du bundle, sinon nom du processus), trois bases (public, privée, partagée), file d'opérations propre, `accountStatus` = NoAccount, permissions = CouldNotComplete + erreur, découverte d'identités et participants par opérations, longues opérations vides ; CKDatabase : méthodes de commodité (fetchRecord, saveRecord [politique « si inchangé côté serveur »], deleteRecord, performQuery, zones, abonnements) construites sur les opérations ; CKNotification.fromRemoteNotificationDictionary renvoie nil (format de charge utile non documenté) ; CKAsset exige une URL de fichier. Politique « frontière conservatrice » identique à UIKit : valeurs invalides = exception documentée.
+- Pour ipart : si une application iOS utilise CloudKit, cette implémentation donne un comportement correct de « utilisateur sans compte » (la majorité des applications savent le gérer).
+- CloudKit (fin, lu en entier : CKNotificationInfo.m, CKOperation.m, CKOperationConfiguration.m, CKOperationGroup.m, CKQuery*.m, CKRecord.m, CKRecordID.m, CKRecordZone*.m, CKReference.m, CKServerChangeToken.m, CKShare*.m, CKSubscription.m, CKUserIdentity*.m) : `CKOperation.start` marque l'opération en cours puis, sur une file globale, appelle `_performWithError:` avec `CKErrorNotAuthenticated` (ou `CKErrorOperationCancelled` si annulée avant démarrage) et termine ; identifiants d'opération et de groupe = 16 chiffres hexadécimaux aléatoires ; `CKRecord` valide clés (lettres ASCII, chiffres, soulignement, pas de chiffre initial, <= 255) et valeurs (chaîne, nombre, données, date, référence, asset, CLLocation ; tableaux homogènes non imbriqués), copie les valeurs, suit les clés modifiées (retirer un champ absent compte), exige que parent et enregistrement soient dans la même zone ; le partage (`CKShare`) a un propriétaire = utilisateur courant en lecture-écriture, un seul propriétaire, participants ajoutés/retirés ; jetons de changement et curseurs = données opaques comparables ; archivage sécurisé partout (refus de décodage si champ obligatoire absent). Aucune persistance locale.
+
+## frameworks/OpenDirectory (CFOpenDirectory/CMakeLists.txt, CFOpenDirectoryLocal.c [1 384 l, lignes vues 1-1100] lus ; suite en cours)
+- CFOpenDirectoryLocal.c : annuaire LOCAL au-dessus de Libinfo : sessions, nœuds (« /Local/Default » et « /Search », qui ne cherche que dans le local), enregistrements (instantanés de l'entrée de compte au moment de la copie : utilisateurs [nom, UID, GID primaire, gecos découpé en nom complet/bâtiment/téléphones, répertoire, shell, GUID par `mbr_uid_to_uuid`] et groupes [GID, GUID, membres]), requêtes. Types CF réels (`_CFRuntimeRegisterClass`). Mots de passe : jamais stockés ni renvoyés ; `ODRecordVerifyPassword` redemande le hachage à Libinfo et compare en temps constant avec `crypt` (compte sans hachage utilisable : « * », « ! » ou vide : jamais vérifié). Modifications : seuls shell et parties du gecos d'un utilisateur, par le propriétaire du compte ou root, écrites par `ODRecordSynchronize` dans /etc/master.passwd puis /etc/passwd (via `od_passwd_file`), valeurs sans « : » ni sauts de ligne, sans « , » pour le gecos ; identifiants de nœud via `ODRecordSetNodeCredentials` : un compte sans mot de passe utilisable est accepté pour son propriétaire et root (cas des préfixes Darling).
+- Pour ipart : l'annuaire local n'a aucune valeur pour iOS ; exemple de CF types propres.
+- OpenDirectory (suite, lu en entier : CFOpenDirectoryLocal.c [requêtes : correspondances égal/début/fin/contient, insensibles à la casse si bit 0x100 ou nom d'enregistrement ; recherche directe par nom sans énumération ; résultats synchrones ; livraison asynchrone sur une file de dispatch : tous les résultats en un appel puis un appel de fin], legacy_errors.c [table kODError* -> statuts de l'ancien DirectoryService, 0 et négatifs inchangés], od_passwd_file.c/.h [réécriture atomique d'une entrée de /etc/master.passwd (10 champs) ou /etc/passwd (7 champs) : fichier temporaire voisin, propriétaire/permissions conservés, fsync + rename, autres lignes inchangées], OpenDirectory/CMakeLists.txt, ODInternal.h, ODNode.m, ODQuery.m, ODRecord.m, ODSession.m [enveloppes Objective-C des objets CF ; ODRecord sans variables d'instance donc sous-classe privée `_ODRecordWrapper`]).
+
+## frameworks/AVFoundation (CMakeLists.txt, constants.m, AVCaptureDevice.m lus ; AVSampleBufferAudioRenderer.m en cours ; 504 fichiers src listés dans CMake = en majorité stubs)
+- CMake : dépend de Foundation, QuartzCore, CoreMedia, CoreVideo, CoreGraphics, AudioToolbox ; RÉEXPORTE AVFAudio (sur Darwin AVFAudio est un sous-framework d'AVFoundation : des jeux importent `AVAudioEngine` & co depuis AVFoundation et plantent sans cela). constants.m : constantes de chaîne (presets de capture, types de fichiers `public.mpeg-4`, `com.apple.quicktime-movie`, types de médias `soun`/`vide`/`muxx`, codecs vidéo `avc1`/`hvc1`/`jpeg`/ProRes, clés de métadonnées) et trois classes minimales : `AVCaptureDeviceDiscoverySession` (aucun périphérique), `AVCapturePhotoOutput`, `AVCapturePhotoSettings`.
+- AVCaptureDevice.m : AUCUNE caméra (`devices` vide, `defaultDeviceWithMediaType:` = nil) ; autorisation : vidéo => `Restricted` toujours ; audio => `Authorized` seulement si CoreAudio (chargé à la demande par dlopen) trouve un périphérique d'entrée par défaut, sinon `Restricted` ; type de média autre qu'audio/vidéo = exception ; `requestAccess` rappelle le gestionnaire sur une file globale (jamais dans l'appel).
+- AVSampleBufferAudioRenderer.m (346 l, début) : joue le PCM linéaire entrelacé des `CMSampleBuffer` mis en file par l'unité de sortie par défaut d'AudioToolbox : environ une demi-seconde de données en file avant de cesser de demander ; joue seulement tant que le taux du synchroniseur n'est pas nul (silence sinon ; sans synchroniseur : tout de suite) ; rappel de rendu qui copie les morceaux, applique volume/muet (float 32 ou entier 16 bits), signale le silence et demande davantage de données sur la file de requête ; autres formats que PCM entrelacé => échec avec erreur `AVErrorUnknown` (-11800) + erreur sous-jacente OSStatus.
+- AVFoundation (suite, lu en entier : AVSampleBufferAudioRenderer.m [fin : l'unité de sortie est (ré)ouverte quand le format change ; échec sans réessai ; `flush` vide la file mais un renderer en échec le reste (observé sur macOS 26.7.3 et 10.14.4) ; `requestMediaData…` replanifie une demande quand la file passe sous la demi-seconde], AVSampleBufferDisplayLayer.m [affiche chaque image mise en file comme CONTENU de la couche : formats 32 bits BGRA/ARGB/RGBA/ABGR en CGImage sans copie de chaîne (CFData) ; YCbCr biplanaire => échec avec `AVErrorDecodeFailed` (-11821) et notification ; pose du contenu sur le fil principal sans animation implicite ; gravité vidéo -> `contentsGravity`], AVSampleBufferRenderSynchronizer.m [horloge propre : temps média = ancre + (temps hôte courant - ancre hôte) x taux, résolution nanoseconde ; `setRate:time:atHostTime:` ; notification de changement de taux ; observateurs périodiques et de frontières par minuteries dispatch (10 ms pour les frontières) ; un renderer ne peut être ajouté qu'une fois (exception)], AVTime.m [NSValue <-> CMTime/CMTimeRange]).
+- VideoToolbox (CMake, VTPixelRotationSession.c, VTSessions.c, VideoToolbox.m lus en entier) : AUCUN codec : `VTDecompressionSessionCreate` => `kVTCouldNotFindVideoDecoderErr`, `VTCompressionSessionCreate` => `kVTCouldNotFindVideoEncoderErr`, pixel transfer et rotation => non supportés, `VTIsHardwareDecodeSupported` = faux, propriétés de session => `kVTInvalidSessionErr` ; ~220 stubs C + constantes ; les clients passent alors à leurs chemins logiciels. Pour ipart : les apps qui décodent par VideoToolbox (lecteurs vidéo) devront avoir un décodeur logiciel (ex. FFmpeg) branché ici.
+
+## frameworks/Accelerate (CMake, Accelerate.c, tests/vImageTest.c lus ; sous-dossier vecLib dans la file)
+- Accelerate.c (495 l, lu en entier) : seulement une poignée de fonctions vImage réellement écrites : `vImageBufferFill_ARGB8888` (QUIRK : les flags ne sont pas validés ; observé sur macOS 26.7 niveau 2), `vImageScale_ARGB8888` (BILINÉAIRE aux centres de pixels avec bords répétés, tableau de colonnes précalculé [pile jusqu'à 256 colonnes, sinon malloc], chemin 1:1 par `memmove`, `kvImageLeaveAlphaUnchanged`, requête de taille de tampon = 0, validations de paramètres), `vImageBoxConvolve_ARGB8888` (moyenne exacte par sommes préfixes séparables, arrondi au plus proche, quatre styles de bord exclusifs : étendre, couleur de fond, tronquer le noyau, copier en place ; ROI ; noyau impair obligatoire), `vImageBuffer_InitWithCGImage` et `vImagePermuteChannels_ARGB8888` et `vImageUnpremultiplyData_ARGB8888` : retournent `kvImageUnsupportedConversion` (ne prétendent pas avoir fait le travail). tests/vImageTest.c : test hôte natif (constantes d'erreur et de flags de vImage, validation, mise à l'échelle 2x1->4x1 attendue {0, 25, 75, 100}, aplat conservé).
+- Pour ipart : vImage sert au traitement d'images CoreGraphics/UIImage ; la mise à l'échelle bilinéaire à centres de pixels est une base réutilisable.
+- Accelerate/vecLib (suite : CMakeLists de vecLib, BLAS, BNNS, LAPACK, LinearAlgebra, Quadrature, Sparse, SparseBLAS, vDSP, vMisc ; vDSP/arith.c, convert.c, fft.c, tests/vDSPTest.c lus en entier) : vecLib = sous-framework d'Accelerate qui réexporte neuf bibliothèques (vMisc, vDSP, BLAS, LAPACK, LinearAlgebra, SparseBLAS, Quadrature, BNNS, Sparse) ; seules vDSP et vMisc ont du code réel de Darling, BLAS/LAPACK/BNNS... sont des bibliothèques de stubs (LAPACK.c : 5 890 fonctions stub). vDSP : `vadd`, `vsub` (A - B, B passé en premier), `vmul`, `vsmul`, `vsadd`, `vsma`, `svesq`, `vclip`, `conv` (corrélation, convolution si le pas du filtre est négatif), `deq22/deq22D` (filtre biquad à historique fourni), `ctoz/ztoc` (le pas d'un vecteur DSPComplex compte des flottants), `zvmul` avec conjugaison ; FFT réelle (`vDSP_create_fftsetup` radix 2 seulement, `vDSP_fft_zrip` : algorithme de Cooley-Tukey itératif en place avec inversion de bits ; sortie = deux fois la DFT mathématique avec les bins 0 et N/2 dans realp[0]/imagp[0] ; l'inverse multiplie par 2N ; tables de twiddle calculées en double puis converties) ; test hôte : comparé à une DFT directe jusqu'à 2^12, y compris avec un pas.
+- UniformTypeIdentifiers (CMake, UTType.m [375 l], UTTypeConstants.h [135 l], UniformTypeIdentifiers.apinotes lus en entier) : `UTType` = vue sur la base de types de LaunchServices (donc cohérente avec `UTTypeConformsTo`) ; constantes `UTTypeXxx` définies modifiables et affectées au chargement par un constructeur (125 identifiants de `public.item` à `public.windows-executable`) ; types déclarés/dynamiques/non déclarés ; recherche par tag (extension, MIME) : un tag sans type déclaré donne un type dynamique conforme à `public.data` ; `exported/imported…` créent un type « déclaré » même pour un identifiant inconnu, conforme seulement à lui-même (QUIRK observé sur macOS 27.0.1, sonde `v157`, test `uttype_conformance_and_tags.m`) ; description localisée héritée des parents ; supertypes par parcours borné à 1 024 ; égalité insensible à la casse ; archivage sécurisé par identifiant ; apinotes Swift : classe importée sous le nom `UTTypeReference`, fabriques = initialiseurs. Pour ipart : couche mince réutilisable au-dessus d'une base de types.
+
+## frameworks/AVFAudio (CMakeLists.txt, AVAudioEngine.m, AVAudioPlayerNode.m lus ; AVAudioSession.m en cours ; 55 fichiers src listés dans CMake)
+- AVAudioEngine : classe stub (journalise « Stub called »), pas de moteur audio réel. AVAudioPlayerNode : seulement les propriétés avec bornes (volume >= 0, pan [-1,1], rate [0.5,2], reverbBlend [0,1], obstruction/occlusion [-100,0], algorithme de rendu 3D, position) ; les nœuds ne sont pas connectés, `destinationForMixer` = nil.
+- AVFAudio (suite, lu en entier : AVAudioSession.m, AVFAudioStub.h, AVSpeechSynthesis.m) : AVAudioSession = état global simple (catégorie par défaut SoloAmbient, mode Default, options/politique de partage enregistrés mais sans effet, activation toujours réussie ; 44 100 Hz, 1 entrée, 2 sorties ; constantes de catégories, modes, types de ports, orientations, motifs polaires) ; `AVFAudioStub.h` : fabrique la signature d'un sélecteur de stub en comptant les « : » (chaque argument typé objet : ne convient qu'aux classes qui ne lisent jamais l'argument, sinon valeurs mal lues) ; AVSpeechSynthesis : aucune voix (`speechVoices` vide, `voiceWithLanguage` nil), le synthétiseur fait « démarrer et finir » chaque énoncé immédiatement sur la file principale (délégué : didStart, didFinish, didPause, didContinue, didCancel), énoncé avec valeurs par défaut (rythme 0,5, hauteur 1, volume 1), voix personnelles `Unsupported`.
+
+## frameworks/CoreML (CMakeLists.txt, CoreML.m [842 l] lus en entier)
+- 64 bits seulement. Réellement implémentés : `MLMultiArray` (formes, pas, types Double/Float32/Float16/Int32/Int8, allocation zéro ou pointeur fourni avec désallocation, accès indexé ou par clé avec exception hors bornes, conversions demi-précision exactes avec arrondi au plus proche pair, sous-normaux, infinis, NaN), `MLFeatureValue` (Int64, Double, String, MultiArray, Dictionary, Image par CVPixelBuffer, valeur indéfinie), `MLFeatureDescription`, `MLDictionaryFeatureProvider`, `MLArrayBatchProvider`, `MLModelConfiguration` (compute units All), `MLPredictionOptions`. `MLModel` : AUCUN modèle ne peut être chargé (« Core ML is not available in Darling ») : toutes les créations renvoient nil avec `MLModelErrorGeneric`, les prédictions échouent, les complétions asynchrones sont appelées sur une file globale avec l'erreur. Pour ipart : un moteur d'inférence (ex. ONNX Runtime/tflite) devra se brancher derrière `MLModel` ; les types de données sont prêts.
+
+## frameworks/ColorSync (CMakeLists.txt, ColorSync.c lus en entier)
+- 107 fonctions stub + constantes CFString (clés de périphériques, classes « mntr »/« prtr », identifiants de profils génériques et sRGB, intentions de rendu, balises de transformation) ; aucune conversion colorimétrique : CoreGraphics (Cocotron) fait ce qu'il peut seul.
+
+## frameworks/DiskArbitration (CMakeLists.txt, DADisk.c, DADissenter.c, DASession.c, README lus en entier)
+- Implémentation « factice » (README) : types CF réels (DADisk = session + chemin/nom BSD, DADissenter = statut + chaîne, DASession, DAApprovalSession), clés de description, objets de correspondance prédéfinis (remplis seulement à la création de la première session : QUIRK observé sur macOS 27.0.1, test `diskarbitration_match.c`), AUCUN disque : description vide, claim/eject/unmount appellent leur rappel avant de retourner avec un dissenter `kDAReturnBadArgument` (QUIRK observé sur macOS 26.7.3), enregistrements de rappels acceptés et ignorés. Piste notée au README : se brancher sur polkit/udisks. Sans objet pour ipart.
+
+## frameworks/CoreImage (CMakeLists.txt, DO NOT RE-GENERATE.txt, CIColor.m, CIContext.m, CIDetector.m, CIFeature.m, CIFilter.m, CIImage.m, CIQRCodeFeature.m lus ; 421 fichiers src listés = stubs)
+- Fichiers modifiés à la main (ne pas régénérer avec le générateur de stubs). `CIColor` réel : encapsule un `CGColor` (RGB 4 composantes ou gris 2 composantes gardés tels quels, autres modèles convertis en RVB périphérique ou, à défaut, formule CMYK/gris manuelle) ; `CIImage` : seulement un `CGImage` et `extent` (image vide = `CGRectNull`, observé sur macOS 27, test `coreimage_values.m`) ; `CIFilter` : constantes (clés d'entrée/attributs/catégories, formats pixel), `setDefaults` vide ; `CIDetector` : accepte les types visage/rectangle/QR/texte, ne trouve JAMAIS rien (`featuresInImage` = tableau vide) ; `CIFeature`/`CIQRCodeFeature` : valeurs nulles ; `CIContext` : seulement trois clés d'options. Aucun filtre ne s'applique.
+- Pour ipart : CoreImage est utilisé pour les filtres d'image, QR et détection de visages : à fournir (blur, couleurs, composition, détecteur QR) par un moteur logiciel au-dessus de la surface de pixels.
+
+## frameworks/Quartz (CMakeLists.txt, TODO.md, ImageKit/CMakeLists.txt, ImageKit/IKImageBrowserView.m, IKImageView.m, QuartzComposer/CMakeLists.txt, QuartzFilters/CMakeLists.txt lus)
+- Quartz = parapluie qui RÉEXPORTE QuickLook, ImageKit, QuartzComposer, QuartzFilters, PDFKit (si le composant « gui_stubs » est construit) et QuartzCore : avec le composant GUI c'est le `QuartzCore` de COCOTRON (`src/external/cocotron`, lot L), sinon celui de `dev-stubs/QuartzCore` ; TODO : framework imbriqués. ImageKit (428 sources), QuartzComposer (518), QuartzFilters (61) = stubs ; IKImageBrowserView/IKImageView lèvent `NSUnimplementedMethod`. Donc CALayer/CA* (QuartzCore) vient de Cocotron, pas de ce lot.
+
+## frameworks/OSAKit (CMakeLists.txt, OSAKitPrivate.h, OSALanguage.m, OSALanguageInstance.m [début] lus)
+- OSAKit : un seul langage « AppleScript » (version 2.8, features = 0 : rien ne peut compiler/exécuter/enregistrer), `OSAKitPrivate.h` déclare les membres privés (date, état « compilation », undo, cible par défaut, assistant de script toujours nil). 93 sources dans CMake. Sans objet pour ipart.
+- OSAKit (suite, lu en entier : OSALanguageInstance.m [aucune instance de composant : `NULL`], OSARecordingController.m, OSAScript.m [scripts = texte source seulement ; compiler/exécuter/charger du compilé échouent avec un dictionnaire d'erreur « AppleScript is not available on Darling » (`errOSACantOpenComponent`) ; seuls les scripts texte UTF-8 s'ouvrent ; `compiledDataForType` en texte renvoie la source ; écriture atomique], OSAScriptController.m [compile/exécute via OSAScript puis affiche l'erreur dans la vue de résultat ; enregistrer/arrêter = no-ops], OSAScriptElement.m, OSAScriptParser.m [un seul élément racine couvrant la source], OSAScriptView.m, OSATerminologyManager.m, OSATextStorage.m [NSTextStorage adossé à un NSMutableAttributedString, date de modification, annulation par `registerUndoWithTarget`]). 
+- Automator (CMake, AMTemplateChooserItem.m, Automator.m lus : 59 stubs C + constantes d'identifiants de types de workflow/documents/variables ; 607 sources dans CMake = stubs) : sans objet pour ipart.
+- OpenCL (CMake, OpenCL.m lus) : 157 stubs ; `clSetKernelArg` => `CL_INVALID_KERNEL`, variantes Apple (va_list/liste) bouclent dessus ; aucun runtime OpenCL.
+- QTKit (CMake, QTKitConstants.m lus ; 205 sources = stubs) : constantes de données de QTKit, `QTZeroTime`/`QTIndefiniteTime` ; framework hérité (macOS 32 bits), sans objet.
+- AddressBook (CMake, ABAddressBook.m [début : singleton, carte « moi » créée avec le nom complet de l'utilisateur (prénom/nom), aucune personne ni groupe, `save` = OUI]) ; 477 sources dans CMake.
+- AddressBook (fin : ABAddressBook.m, ABRecord.m [propriétés et identifiant unique UUID stockés en objets associés, en mémoire seulement]) ; private-frameworks/ProtocolBuffer (CMake, PBDataReader.h/PBHashUtil.h [fonctions inline factices], ProtocolBuffer.m : ~140 stubs d'écriture/lecture protobuf) ; private-frameworks/ConfigurationProfiles (CMake, ConfigurationProfiles.m : 96 stubs, `CP_GetBootstrapToken` = nil) ; AGL (CMake, AGL.c : 75 stubs sur l'API OpenGL de Carbon, version 2.0, `aglDescribePBuffer` = 640x480) ; AVKit (CMake, AVPlayerView.m : classe de redirection) ; Accounts, AudioVideoBridging, AuthenticationServices [ASAuthorizationController.performRequests vide, ASWebAuthenticationSession constante de domaine d'erreur], CalendarStore, Collaboration, Contacts, ContactsUI, CoreAudioKit, CoreBluetooth [CBCentralManager : redirection], CoreDisplay : CMake lus (sources = stubs).
+- frameworks/CMakeLists.txt (211 l, lu en entier) : organisation en COMPOSANTS de construction : `system` (OpenDirectory, DirectoryServices), `cli`/`dev_gui_common` (CoreServices, Accounts, CoreLocation, CloudKit, CryptoTokenKit, LocalAuthentication, NetFS, Network, OpenDirectory, SecurityFoundation, vmnet, CoreDisplay, JavaVM, JavaRuntimeSupport, dev-stubs/CoreData), `iokitd` (IOSurface), `dev_gui_common` (ApplicationServices, ColorSync, Carbon, CoreImage, CoreVideo), `dev_gui_stubs_common` (Accelerate, AVFAudio avant AVFoundation [AVFoundation ne réexporte AVFAudio que si la cible existe], AVFoundation, Contacts, CoreMedia, DiskArbitration, GLKit, PubSub, ScriptingBridge, SecurityInterface, ServiceManagement, Quartz, QuickLook, SafariServices, SceneKit, SpriteKit, UniformTypeIdentifiers, UserNotifications, VideoToolbox), `gui` (OpenGL, ImageIO, UIKit, OpenGLES : « l'OpenGL ES d'iOS est celui de l'hôte, atteint par mldr »), `gui_stubs` (environ 75 frameworks : AddressBook, AGL, AuthenticationServices, AVKit, CoreBluetooth, CoreHaptics, CoreML, CoreMIDI, CoreTelephony, CoreWLAN, EventKit, GameController, GameKit, MapKit, MediaPlayer, MediaToolbox, ModelIO, MultipeerConnectivity, OpenAL, Photos, PDFKit, ShazamKit, Speech, StoreKit, Vision, VisionKit...), WebKit (stub) construit si `dev_gui_common` ou `webkit`, et `dev-stubs/*` seulement pour `cli_dev` sans GUI (ou composant explicite) ; quand le GUI (Cocotron) est construit, les stubs de dev sont suffixés `_stub` et non installés. Conséquence : UIKit, OpenGLES, OpenGL, ImageIO sont dans le composant « gui » (avec Cocotron) et tous les autres frameworks iOS (CoreML, CoreHaptics, MapKit, GameController...) sont des stubs ou des implémentations partielles du composant « gui_stubs ».
+- CoreHaptics (CMake, CoreHaptics.m [427 l, début] : 64 bits seulement ; constantes de paramètres/événements/clés de motifs AHAP ; classes de valeur réelles `CHHapticEventParameter`, `...DynamicParameter`, `...ParameterCurve(ControlPoint)`, `CHHapticEvent`, `CHHapticPattern` [durée = fin du dernier événement ou de la dernière courbe ; création depuis dictionnaire ou fichier AHAP = « non supporté »]) ; capacités matérielles : ni haptique ni audio.
+- CoreHaptics (fin, lu en entier) : `CHHapticEngine` : `capabilitiesForHardware` = ni haptique ni audio ; création du moteur, démarrage, lecteurs de motifs, enregistrement de ressources audio : toujours « non supporté » (`CHHapticErrorCodeNotSupported`), complétions asynchrones sur file globale. Les apps qui testent `supportsHaptics` prennent donc leur chemin sans vibration.
+- CoreLocation (CMake, CLLocation.h/.m, CLLocationManager.m, CoreLocation.m lus ; 32 sources = stubs) : `CLLocationManager.authorizationStatus` = `Restricted`, `locationServicesEnabled` = NON, constantes de précision (-2, -1, 10, 100, 1 000, 3 000), `CLLocationCoordinate2DMake`/`IsValid` (NaN et infinis invalides) ; `CLLocation` stub. Aucune position n'est jamais fournie : comportement correct pour une app sur appareil sans localisation.
+- CoreMIDI, CoreMediaIO, CoreTelephony (82 sources), CoreWLAN (46), DiscRecording(UI), EventKit (156), GLUT, ICADevices, IOBluetooth (70) / IOBluetoothUI, ForceFeedback, DeviceCheck : CMake lus, sources = stubs ; DrawSprocket.c (34 stubs) ; DirectoryServices/CMake (compile les sources de `src/external/OpenDirectory/DirectoryService`, Apple, hors périmètre) ; CryptoTokenKit (CMake, TKTokenWatcher.m [aucun jeton jamais inséré], ctkclient.c et ctkloginhelper.c : toutes les opérations renvoient NULL/0/-1) ; ExceptionHandling (CMake, ExceptionHandler.m : `NSExceptionHandler` : masque par défaut 0xffffffff, gestionnaire d'exception non interceptée qui journalise puis `abort()` selon le masque, ou `SIGTRAP` si « hang » ; délégué consulté) ; FinderSync (FinderSync.m : extension désactivée, badges conservés en mémoire) ; IOBluetooth/OBEXFileTransferServices.m (clés `kFTS*`, dont l'orthographe fautive « Precentage » reproduite).
+- GameController (CMake, GCColor.m, GCController.m, GCMouse.m lus ; 39 sources) : `GCController.controllers` = tableau vide, `extendedGamepad`/`microGamepad`/`physicalInputProfile` = nil, `playerIndex` non défini ; `GCMouse.mice` vide ; classes de valeur `GCColor`. Pour ipart : une manette tactile/clavier virtuelle devra se brancher ici pour les jeux.
+- GameKit (CMake, GameKit.m lu en entier) : Game Center INDISPONIBLE : `GKLocalPlayer.isAuthenticated` = NON ; `setAuthenticateHandler:` appelle immédiatement (sur la file principale) le gestionnaire avec `nil` et `GKErrorNotSupported` (les apps attendent sinon indéfiniment) ; chargements de joueurs/succès/matchs échouent avec la même erreur (asynchrone, file globale) ; `GKDialogController.presentViewController` = NON. Pour ipart : bon comportement par défaut pour les apps de jeu hors ligne.
+
+## frameworks/ImageIO (CMakeLists.txt, DO NOT REGENERATE.txt, CGImageDestination.m, CGImageSource.m lus en entier)
+- ImageIO est une FINE COUCHE sur les décodeurs/encodeurs d'ONYX2D (le moteur 2D de Cocotron, lot L) : `CGImageSourceCreateWithData/URL` -> `O2ImageSource`, `CGImageSourceCreateImageAtIndex`, `CopyPropertiesAtIndex`, `GetCount`, `GetType` ; `CGImageDestinationCreateWithData/URL/DataConsumer`, `AddImage`, `AddImageFromSource`, `Finalize` -> `O2ImageDestination`. Limites assumées : types lisibles = PNG, TIFF, JPEG, BMP, GIF, ICNS, PSD (macOS en liste 62) ; options de destination acceptées sans effet ; métadonnées d'image conservées dans un simple dictionnaire par chemin et JAMAIS écrites dans l'image (`AddImageAndMetadata` ajoute l'image et jette les métadonnées) ; `CopyProperties` = propriétés de la première image ; `CreateWithDataProvider` = stub qui affiche « STUB » et renvoie nil ; données auxiliaires (profondeur, gain map) = NULL ; statut : complet pour une source existante, `InvalidData` (-4) pour NULL (observé macOS 26.7.3).
+- Vignettes (`CGImageSourceCreateThumbnailAtIndex`) : pas de vignette intégrée dans les décodeurs : seulement à partir de l'image complète si `CreateThumbnailFromImageAlways`/`IfAbsent` ; taille maximale du plus grand côté (jamais agrandie) ; avec `CreateThumbnailWithTransform`, applique l'orientation EXIF/TIFF 1-8 (table de correspondance pixel affiché -> pixel stocké, transposition pour 5-8) : mise à l'échelle sur un contexte bitmap RGBA 32 bits prémultiplié « big-endian » puis recopie pixel par pixel pour l'orientation. Pour ipart : c'est EXACTEMENT la fonction `UIImage`/`CGImageSource` que les apps utilisent pour charger des images (PNG/JPEG) ; la dépendance à Onyx2D indique que le décodage est à chercher côté Cocotron (lot L) ; HEIC/WebP absents.
+
+## frameworks/ImageCaptureCore, InputMethodKit (187 sources), InstantMessage, JavaVM (3), JavaRuntimeSupport (11), LocalAuthentication, MapKit, MediaAccessibility, MediaLibrary, MediaPlayer, MediaToolbox, Message, ModelIO, MultipeerConnectivity, NetFS, NotificationCenter, OpenAL, PDFKit (CMake et fichiers lus)
+- ImageCaptureCore/ICCameraItem.m, ICDevice.m (constantes ICDownload*/ICTransportType : valeurs relevées sur macOS 26 « rung 4 »), InstantMessage/IMService.m (notifications) : stubs. JavaRuntimeSupport est installé en lien symbolique dans `Frameworks/` (nouveaux JDK).
+- LocalAuthentication (CMake, LACFSupport.c, stubs.c lus) : contextes NULL, `LAEvaluatePolicy` = faux (aucune biométrie : les apps recevront « non disponible »).
+- MapKit (CMake [374 sources stubs], include/MapKit/MKGeometry.h, MKGeometry.m lus) : seulement la géométrie : `MKCoordinateSpan`/`MKCoordinateRegion` (typedefs de structures ANONYMES : encodage de type `{?=dd}` observé sur macOS 26.7.3 x86_64, test `mapkit_geometry_nsvalue.m`), catégorie NSValue (`valueWithMKCoordinate`, `MKCoordinateValue`, lecture bornée si la valeur stockée est plus petite). Aucune carte.
+- MediaPlayer (CMake, MediaPlayer.m [330 l] lus en entier) : `MPNowPlayingInfoCenter` (informations stockées, état de lecture), `MPMediaItemArtwork`, constantes de propriétés `MPMediaItem*`/`MPNowPlayingInfo*`, `MPRemoteCommandCenter` avec 20 commandes (play, pause, stop, bascule, piste suivante/précédente, saut avant/arrière [intervalle préféré 10 s], recherche, changement de vitesse/position/répétition/lecture aléatoire, note, j'aime, je n'aime pas, signet) : chaque `MPRemoteCommand` garde ses cibles (objet+action non retenus, ou bloc ; jeton de retrait) et un `invokeWithEvent:` (rien si désactivée) ; mais RIEN ne déclenche ces événements (pas de touches multimédia ni d'écran verrouillé). Pour ipart : relier ces commandes aux touches média de l'hôte si l'on veut le contrôle depuis le système.
+- OpenAL (OpenAL.exp, config/config.h, config/version.h lus ; autres fichiers dans la file) : le framework exporte l'API OpenAL 1.1, ALC (capture), alut et les extensions Apple (`alcMacOSX*`, `alBufferDataStatic`, `alcASA*`) ; implémentation = OpenAL Soft 1.20.1 (config.h : HAVE_COREAUDIO, pthread, cpuid x86 seulement) compilée depuis les sources externes (hors périmètre).
+- ModelIO/MDLVertexDescriptor.m (attributs de vertex nommés), MultipeerConnectivity, NetFS, NotificationCenter, Message, MediaToolbox, MediaLibrary, MediaAccessibility : CMake et stubs. PDFKit (CMake [163 sources], PDFDocument.m [clés d'attributs], PDFThumbnailView.m [début]) : stubs.
+- PDFKit (fin : PDFThumbnailView.m, PDFView.m : redirection + `NSUnimplementedMethod`), Photos (263 sources), PubSub (CMake : lien symbolique vers PrivateFrameworks), QuickLook (8), QuickTime (QuickTime.c : stubs), SafariServices (CMake, SFUniversalLink.m [aucun lien universel : toute URL est « sans application »]), SceneKit (255 sources, dépend de ModelIO/QuartzCore), ScreenSaver (24), ScriptingBridge (CMake, SBApplication.m, SBElementArray.m, SBObject.m : tout renvoie nil), SecurityFoundation (161), SecurityInterface (50), Shazamkit (78), Speech (15), SpriteKit (122), StoreKit (32), SyncServices (100), UserNotificationsUI, VideoDecodeAcceleration, Vision (309 sources ; VNDetectBarcodesRequest.m : constantes de symbologies, valeurs relevées sur macOS 27.0.1, détection non implémentée), VisionKit : CMake lus.
+- ScreenCaptureKit (CMake, ScreenCaptureKit.m [247 l] lus en entier) : capture d'écran INDISPONIBLE : classes de valeur (SCRunningApplication, SCWindow, SCDisplay, SCContentFilter, SCStreamConfiguration [~30 propriétés], SCRecordingOutput(Configuration), SCScreenshotConfiguration/Output), contenu partageable vide, démarrage de flux/captures d'images échouent (asynchrones, erreur `SCStreamErrorUserDeclined`), ajout de sorties de flux refusé.
+- ServiceManagement (CMake, SMAppService.m [322 l], ServiceManagement.c lus en entier) : API macOS 13+ implémentée sur le LAUNCHD du conteneur : agents, démons et éléments de connexion sont soumis comme jobs launchd (`LAUNCH_KEY_SUBMITJOB`/`REMOVEJOB`/`GETJOB`, conversion NSObject -> `launch_data_t`) ; `BundleProgram` converti en `Program` absolu ; élément de connexion : exécutable dans `Contents/Library/LoginItems/<id>` lancé à la mise en chargement et relancé s'il sort en erreur ; statut : Enabled si chargé, NotRegistered si absent (ESRCH), NotFound sinon ; le service principal de l'app (`mainAppService`) n'est pas enregistrable (« pas de session de connexion ») ; `openSystemSettingsLoginItems` ouvre une URL de réglages ; l'ancienne API (`SMJobSubmit`, `SMJobBless`, `SMLoginItemSetEnabled`, `SMCopyAllJobDictionaries`) = stubs qui renvoient vrai/NULL. Un enregistrement dure tant que le conteneur tourne (pas de base BTM, pas d'approbation).
+- vmnet (CMake, vmnet.c lu en entier) : aucun service de réseau virtuel : `vmnet_start_interface` renvoie un handle factice et signale `VMNET_FAILURE` à la complétion ; read/write = `VMNET_SETUP_INCOMPLETE`.
+- private-frameworks (début) : AOSAccounts, AOSKit (AOSKit.c : aucun compte iCloud : create/retrieve/transaction = NULL/faux, clés constantes), AVConference, AccessibilitySharedUISupport, AccessibilitySupport, ActionKit, ActionKitUI (CMake seulement ; sources `src/*.c|m` stubs).
+
+## private-frameworks (suite : lus en entier dans ce bloc)
+- AppSupport (CMake, AppSupport.m) : `RadiosPreferences` (aucune station), `ALCityManager` (aucune ville : tableau vide plutôt que nil), `CPLoggingFlush` (no-op), `CPBitmapCreateImagesFromPath`/`WriteImagesToPath` (NULL/faux : « pas de lecteur de bitmaps »). AppleFSCompression (AppleFSCompression.c : 19 stubs ; `queryCompressionInfo` met à zéro et renvoie -1). AppleSRP (AppleSRP.exp [78 symboles BigInteger/SRP/cstr], CMake, config.h) : le SEUL framework privé non stub de ce groupe : compile la bibliothèque SRP de Stanford (`src/external/stanford-srp`, sources externes) sur le libcrypto LibreSSL 2.8.3 de Darling, avec liste de symboles exportés explicite. AppleSauce.cpp (stubs C++ de `applesauce::xpc`/`dispatch`/docopt qui journalisent). AppleSystemInfo (AppleSystemInfo.c : modèle « UNIMPLEMENTED », 1 CPU). AssetCacheServicesExtensions.m (service de cache de contenu jamais activé, chemin de la base de métriques). AuthKit/AKAccountManager.m (clés devinées). CPAnalytics.m (événements de vue = no-ops ; toute classe répond à tout message par un zéro avec signature devinée par comptage des « : », limite flottants/grandes structures). AOSKit, AppleAccount (235 sources), AssertionServices, AssistantServices (249), AuthKitUI (95), BackBoardServices, Bom, CardKit, ClassroomKit, CloudKitCodeProtobuf, ContactsMetrics, CoreAnalytics (3 sources ; CoreAnalytics.mm : stubs C++ du client d'analytique [`AnalyticsSendEvent`, `CoreAnalytics::Client`...] : rien n'est envoyé).
+- private-frameworks/CMakeLists.txt (176 l, lu) : même organisation en composants que frameworks/ : `cli_gui_common` (AppleAccount, AppleFSCompression, AppleSystemInfo, AuthKit, ConfigurationProfiles, CPAnalytics, CrashReporterSupport, login, MobileAsset, ProtocolBuffer, TrustedPeers, DisplayServices, MonitorPanel, OSD, CoreSymbolication), `dev_gui_common` (DebugSymbols, iLifeMediaBrowser), `dev_gui_stubs_common` (AppleSauce, AssetCacheServices, AssistantServices, AuthKitUI, CoreAnalytics, CoreSimulator, CoreUI, DataDetectors*, DeviceLink, DiskImages, DiskManagement, Espresso, IconServices, kperf, LoggingSupport, MobileDevice, NetworkStatistics, PackageKit, PlugInKit, PowerLog, PubSub, SkyLight, SpotlightIndex, StreamingZip, TCC, ViewBridge), `system` (AppleSRP seul), `gui_stubs` (~90 frameworks privés dont UIFoundation), `gui` (ConsoleKit).
+- Calculate (CMake, Calculate.c lus en entier) : VRAIE implémentation : évaluateur d'expressions arithmétiques (récursif, profondeur max 256, locale « C » pour les nombres via `strtod_l`) : + - * / %, puissance ^ (associative à droite), factorielle ! (n entier <= 170), parenthèses, fonctions (sqrt, cbrt, sin, cos, tan, asin, acos, atan, ln, log [base 10], log2, exp, abs, fact), division par zéro = erreur ; `CalculateExpression(expr, base, flags, buffer, taille)` : sortie en hexadécimal (16) ou octal (8) pour |résultat| <= 9e18, sinon entier si exact et < 1e15, sinon `%.10g` ; faux sur erreur, NaN ou infini.
+- ConsoleKit (CMake [64 bits seulement, ARC], CSKAppKitAdditions.m, CSKDevice.m, CSKDirectoryObserver.m, CSKFileSystem.m, CSKMessage.m, CSKStreamASLSource.m, CSKStreamViewController.m, CSKTableColumnLayout.m lus en entier) : morceaux de l'application « Console » : icônes de barre latérale par types de fichier, appareil unique = l'hôte, observateur de répertoires par FSEvents, validation de fichiers (ASL via `asl_open_path`, archives `.logarchive` = dossier à cette extension, journaux ktrace : jamais), `CSKMessage` (noms de niveaux observés sur macOS 27 : types 2-5 = info, debug, error, fault ; autre = « default », test `v153-consolekit-messagetype.m`), source ASL (messages les plus récents d'abord, lit « Subsystem »/« Category » écrits par l'os_log de Darling), contrôleur de table AppKit (colonnes date/sender/pid/subsystem/category/message). Sans objet pour ipart.
+- private-frameworks (suite, lus en entier) : CoreCDP, CoreFollowUp, CoreParsec, CoreUtils (131 sources), CrashReporterSupport, DataDetectors (52), DataDetectorsCore (45), DataDetectorsNaturalLanguage (24), DeauthorizationKit, DeviceIdentity, DeviceLink, DiskImages, DiskManagement, DistributedEvaluation, Espresso (75), FaceTimeTouchBarProtocols, FontServices, GenerativeAssistantSettings, HomeKitFeatures, IASUtilities, IOPlatformPluginFamily, IdleTimerServices, IntentsFoundation, InternationalSupport, KerberosHelper, LinkServices, LocalAuthenticationRecoveryUI, LoggingSupport (58), Marco, MediaExperience, MessagesKit, MobileAsset (13), MobileDevice, MonitorPanel, NLP, NetworkStatistics, NewDeviceOutreachMacUI, NewsAnalyticsUpload, OSD, CoreUI (149 sources : le catalogue d'images `.car` d'AppKit/UIKit n'est PAS implémenté), IconServices (120) : CMake seulement (sources stubs) ; CoreAnalytics.mm (stubs C++ : rien n'est envoyé), CoreSimulator/SimServiceContext.m (aucun contexte : erreur et nil), IconServices/ISResourceMetaData.m et _ISImage.m, MobileAsset/ASAsset.m et MAAssetQuery.m (`queryMetaDataSync` journalise et renvoie succès) : stubs.
+- CoreSymbolication (CMake, daemon.c, functions.c lus en entier) : ~280 fonctions stub (CSSymbolicator*, CSSymbol*...) ; `coresymbolicationd` (service Mach `com.apple.coresymbolicationd`, écouteur XPC) qui répond à chaque message par une réponse VIDE ; plist de lancement. DebugSymbols (CMake, DebugSymbols.c, functions.c lus) : `DBGCopyFullDSYMURLForUUID` cherche `<UUID>.dSYM` dans /System/Library/Caches/dsym/uuid puis à côté de l'exécutable (journal stderr sinon) ; le reste = no-ops. DisplayServices.c (luminosité toujours 1.0, non modifiable). GeoKit.m (aucun lieu : latitude/longitude 0). OnBoardingKit.m (198 l, lu) : framework d'accueil/consentement : classes présentes mais VIDES (aucun service de confidentialité, `OBPrivacyPresenter.servicesRequiringConsent` = [], `presentConsent` = succès : l'appelant continue comme si le consentement était donné). 
+- PackageKit (CMake [123 sources], PKSignedContainer.m [295 l, lecture jusqu'à `startUnarchivingAtPath` ; fin au bloc suivant]) : lecture d'un XIP (conteneur XAR contenant `Content` en flux « pbzx » compressé LZMA) par libxar/libarchive/liblzma, pour des outils comme xip_extract : validation (ouverture XAR, vérification de signature `xar_verify`, en-tête « pbzx ») ; `read_cb` est un TODO (le décompresseur de blocs n'est pas écrit).
+- PackageKit (fin, lu en entier : PKSignedContainer.m, functions.h) : `startUnarchivingAtPath:` : un seul désarchivage à la fois ; décodeur LZMA concaténé, lecture de l'en-tête pbzx (drapeaux 64 bits), libarchive en format cpio, écriture sur disque dans le répertoire cible (fchdir), annulable, progression = TODO ; `functions.h` : 74 prototypes `void* f(void)` des fonctions privées de PackageKit (BXPatch, ParallelArchive*, ParallelCompression*, `compression_*`, lzvn/lz4 décodeurs...) tous en stubs. PerformanceAnalysis, PhoneNumbers, PlugInKit (14 sources), PowerLog (10), PrintingPrivate, PubSub (32 ; PSFeed.m), QueryParser, ShazamCore (26), ShazamEvents (7), ShazamInsights (31), ShazamKitUI (20), SkyLight (14 sources : le compositeur privé de macOS n'est pas implémenté ici), SpeechDictionary, SpeechObjects, Spotlight (52), SpotlightDaemon (24), SpotlightIndex, SpotlightReceiver, SpotlightServerKit (12), SpotlightServices (86), StocksKit, StreamingZip, Suggestions, SyncedDefaults, SystemUIPlugin, TCC (13 : pas de base de consentements), TextComposer, TextInputUI, TextToSpeechVoiceBankingUI, TimeMachine, TimeSync, Timeline, TrustedPeers (40), UserActivity, ViewBridge (82), iLifeMediaBrowser, icloudMCCKit, kperf : CMake seulement ; PubSub/PSFeed.m, TrustedPeers/TPPBPeerStableInfo.m et TPPolicy.m : redirection de stubs.
+- SystemAdministration.m (macro `SA_STUB_CLASS` : toute classe répond à tout message par un zéro, signature devinée par comptage des « : » : limite flottants/structures), RecapPerformanceTesting.m (237 l : harnais de tests de performance d'interface : paramètres de tests (redimensionnement, défilement, balayage directionnel, glissement) construits et mémorisés mais RIEN ne s'exécute : `run` = NON ; géométrie vide), RemoteServiceDiscovery.c (aucun appareil distant), SoftLinking.m (`_sl_dlopen` = `dlopen`, résolution de fonction de framework = NULL), SoftwareUpdate.m (aucune mise à jour : complétion avec nil, application = NON), RTTUtilities.m (TTY logiciel désactivé), login/functions.c (209 l : environ 200 fonctions vides de la session de connexion macOS (SAC*, LF*, SA*, SLO*, SM*), `SASSessionStateForUser` = -1). Ces frameworks privés existent pour que les binaires de dépendances se chargent.
