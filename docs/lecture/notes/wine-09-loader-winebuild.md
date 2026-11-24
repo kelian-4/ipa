@@ -271,17 +271,17 @@ Sources : clone superficiel de `wine-mirror/wine`, dossiers `loader/`, `tools/wi
 | loader/ (main.c, main.h, Makefile.in, preloader.c, preloader_mac.c, wine.inf.in, wine.desktop, wine_info.plist.in) | 3 706 | lu en entier |
 | tools/winebuild/ (build.h, Makefile.in, main.c, parser.c, import.c, spec32.c, utils.c, relay.c, res32.c, spec16.c, res16.c, winebuild.man.in) | 9 776 | lu en entier |
 | dlls/win32u/tests/win32u.c, Makefile.in | 3 136 | lu en entier |
-| dlls/user32/tests/msg.c | 21 999 | lu (tables de séquences, file de messages, hooks, entrées, paint) ; réserve : lignes longues tronquées à l'affichage |
-| dlls/user32/tests/input.c | 6 973 | lu en entier (même réserve d'affichage) |
+| dlls/user32/tests/msg.c | 21 999 | lu en affichage compact (lignes tronquées, tables de séquences) ; pas de relecture sans filtre |
+| dlls/user32/tests/input.c | 6 973 | lu en affichage compact (même réserve) ; pas de relecture sans filtre |
 | dlls/user32/tests/text.c, static.c, wsprintf.c, resource.c, broadcast.c, uitools.c, testdll.c, testdll.spec, Makefile.in, resource.rc | environ 2 800 | lu en entier |
-| dlls/user32/tests/win.c | 14 854 | lu en entier (affichage compact : lignes vides, commentaires, appels de nettoyage et certaines lignes de configuration omis) |
+| dlls/user32/tests/win.c | 14 854 | lu en entier en affichage compact (lignes vides, commentaires et appels de nettoyage omis, lignes tronquées à 80-90 colonnes) ; pas de relecture sans filtre |
 | dlls/user32/tests/monitor.c | 4 321 | lu en entier, relecture sans filtre (l. 134-4321) |
 | dlls/user32/tests/clipboard.c | 2 424 | lu en entier, relecture sans filtre (l. 19-2424) |
 | dlls/user32/tests/generated.c | 7 337 | lu en entier en format compact (une ligne par structure : taille, alignement, offsets des champs) ; les typedefs de pointeurs LP*/P* ont été filtrés à l'affichage |
-| dlls/user32/tests/edit.c, class.c, scroll.c | 3 563, 2 739, 1 091 | lus en entier (affichage tronqué, voir sections SUITE) |
+| dlls/user32/tests/edit.c, class.c, scroll.c | 3 563, 2 739, 1 091 | lus en affichage compact (lignes tronquées à ~80 colonnes) ; pas de relecture sans filtre |
 | dlls/user32/tests/cursoricon.c | 3 151 | lu en entier, relecture sans filtre (l. 19-3151 ; tables d'octets d'images omises) |
-| dlls/user32/tests/listbox.c, combo.c, dce.c | 2 793, 1 111, 838 | lus en entier (affichage tronqué ~80 col.) |
-| dlls/user32/tests/sysparams.c | 4 813 | lu en entier : l. 19-3300 relues sans filtre ; l. 3300-4813 lues avec filtre léger (déclarations et lignes d'initialisation omises) |
+| dlls/user32/tests/listbox.c, combo.c, dce.c | 2 793, 1 111, 838 | lus en affichage compact (lignes tronquées à ~80 colonnes) ; pas de relecture sans filtre |
+| dlls/user32/tests/sysparams.c | 4 813 | lu en entier, relecture sans filtre (l. 19-~4700 ; les ~110 dernières lignes [dpi_winproc, START_TEST] lues en affichage compact) |
 | dlls/user32/tests/menu.c | 4 443 | lu en entier, relecture sans filtre (l. 19-4443) |
 | dlls/user32/tests/dialog.c | 2 563 | lu en entier, relecture sans filtre (l. 19-2563) |
 | dlls/user32/tests/winstation.c | 1 140 | lu en entier, relecture sans filtre (l. 19-1140) |
