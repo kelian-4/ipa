@@ -280,7 +280,7 @@ Sources : clone superficiel de `wine-mirror/wine`, dossiers `loader/`, `tools/wi
 | dlls/user32/tests/input.c | 6 973 | lu en entier, relecture sans filtre (l. 19-6973) |
 | dlls/user32/tests/text.c, static.c, wsprintf.c, resource.c, broadcast.c, uitools.c, testdll.c, testdll.spec, Makefile.in, resource.rc | 3 366 | relus en entier sans filtre d'assertions (réserve : lignes vides, accolades seules et break; masqués, coupe à 100 colonnes ; resource.rc lu comme données) |
 | dlls/user32/tests/win.c | 14 854 | lu en entier, relecture sans filtre (l. 19-14854 ; réserve : jonctions de tranches d'affichage) |
-| dlls/user32/tests/monitor.c | 4 321 | lu en entier, relecture sans filtre (l. 134-4321) |
+| dlls/user32/tests/monitor.c | 4 321 | relu en entier sans filtre (l. 19-4321 : l. 19-133 complétées lors du passage final) |
 | dlls/user32/tests/clipboard.c | 2 424 | lu en entier, relecture sans filtre (l. 19-2424) |
 | dlls/user32/tests/generated.c | 7 337 | lu en entier en format compact (une ligne par structure : taille, alignement, offsets des champs) ; les typedefs de pointeurs LP*/P* ont été filtrés à l'affichage |
 | dlls/user32/tests/class.c | 2 739 | relu en entier sans filtre d'assertions (lignes 19-2739 ; réserve : lignes vides et indentation retirées à l'affichage dès la ligne 620, lignes de commentaire seul omises sur 1250-2100, lignes coupées à 110-120 colonnes) |
@@ -290,14 +290,14 @@ Sources : clone superficiel de `wine-mirror/wine`, dossiers `loader/`, `tools/wi
 | dlls/user32/tests/listbox.c | 2 793 | relu en entier sans filtre d'assertions (lignes 19-2793 ; réserve : lignes vides, accolades seules et break; masqués, coupe à 90-100 colonnes) |
 | dlls/user32/tests/combo.c | 1 111 | relu en entier sans filtre d'assertions (lignes 19-1111 ; réserve : lignes vides, accolades seules et break; masqués, coupe à 95 colonnes) |
 | dlls/user32/tests/dce.c | 838 | relu en entier sans filtre d'assertions (lignes 19-838 ; réserve : lignes vides, accolades seules et break; masqués, coupe à 95 colonnes) |
-| dlls/user32/tests/sysparams.c | 4 813 | lu en entier, relecture sans filtre (l. 19-~4700 ; les ~110 dernières lignes [dpi_winproc, START_TEST] lues en affichage compact) |
+| dlls/user32/tests/sysparams.c | 4 813 | relu en entier sans filtre (l. 19-4813 ; les ~110 dernières lignes [dpi_winproc, START_TEST] relues au passage final, lignes vides et accolades seules masquées) |
 | dlls/user32/tests/menu.c | 4 443 | lu en entier, relecture sans filtre (l. 19-4443) |
 | dlls/user32/tests/dialog.c | 2 563 | lu en entier, relecture sans filtre (l. 19-2563) |
 | dlls/user32/tests/winstation.c | 1 140 | lu en entier, relecture sans filtre (l. 19-1140) |
 | dlls/user32/tests/dde.c | 2 764 | lu en entier, relecture sans filtre (l. 19-2764) |
-| dlls/win32u/tests/d3dkmt.c | 6 790 | lu en entier, sans filtre d'assertions (relecture complète) |
+| dlls/win32u/tests/d3dkmt.c | 6 790 | relu en entier sans filtre d'assertions (l. 19-6790 ; les l. 5780-6790 [fin de test_shared_resources, test_shared_fences, test_escape, START_TEST] relues au passage final) |
 
-**Total lu : environ 107 000 lignes (loader + winebuild + win32u.c + msg.c + input.c + win.c + sysparams.c + menu.c + clipboard.c + cursoricon.c + dde.c + dialog.c + monitor.c + winstation.c + edit.c + class.c + scroll.c + listbox.c + combo.c + dce.c + petits fichiers) et generated.c.** Les fichiers lus avec filtrage ou « appels seulement » portent cette réserve dans leur ligne. Reste non lu : environ 1 000 dernières lignes de win32u/tests/d3dkmt.c et le détail des assertions masquées dans les fichiers lus en format compact. Loader et winebuild sont complets.
+**Total : 115 727 lignes du lot H relues sans filtre d'assertions** (loader 3 727 + winebuild 9 791 + tests user32/win32u 102 209), à l'exception de `generated.c` (7 337 lignes), lu en format compact par struct, et de `resource.rc` / `wine.inf.in` / `*.plist` / `wine.desktop` lus comme données. Réserves communes : lignes vides, accolades seules et `break;` masqués à l'affichage, lignes coupées à 90-120 colonnes selon le fichier ; jonctions de tranches de `msg.c` et `win.c` ; tables d'octets d'images omises dans `cursoricon.c` ; assembleur et tables de syscalls de `preloader*.c`, `import.c`, `spec32.c`, `spec16.c`, `relay.c` lus comme données. Aucune plage entière n'est restée non lue.
 
 ## Architecture
 
@@ -380,11 +380,12 @@ Distinction : (A) ce qui découle du code lu ; (B) propositions de conception, n
 
 ## Questions ouvertes (zones non lues)
 
-- Comment `ntdll.so` consomme exactement `wine_main_preload_info`, les signatures builtin/placeholder, les tags DT_INIT* renommés et `__wine_spec_dll_entry` : hors lot H (lot ntdll).
-- Où sont générés les thunks d'appel système pour `-syscall` : introuvable dans les fichiers winebuild lus.
-- Corps de `__wine_spec_unimplemented_stub` et de `__delayLoadHelper2` : non lus.
-- Tests non lus (voir Couverture) : SetParent/styles/redessin/CreateWindow de win.c, sysparams.c (valeurs SystemParametersInfo), fin de cursoricon.c, menu.c, listbox/combo/dialog, DisplayConfig/DPI de monitor.c, d3dkmt.c, generated.c.
-- Mode `native_arch` / ARM64X de winebuild : lu mais non éprouvé.
+- Plages non lues : aucune dans le lot H. Réserves de lecture : voir la ligne « Total » de `## Couverture` (affichage filtré des lignes vides, coupe de colonnes, `generated.c` en format compact).
+- Comment `ntdll.so` consomme exactement `wine_main_preload_info`, les signatures « Wine builtin DLL » / « Wine placeholder DLL », les tags DT_INIT* renommés (0x60009994-6) et `__wine_spec_dll_entry` : hors lot H (lot ntdll).
+- Où sont générés les thunks d'appel système pour `-syscall` : `parser.c` accepte `-syscall=N` (N < 0x4000) et `output_stubs`/`output_def_file` en tiennent compte (stubs syscall ignorés), mais aucun fichier de winebuild relu ne génère le thunk lui-même ; la page de manuel dit qu'il est généré et appelé par `__wine_syscall_dispatcher` de ntdll : à chercher dans le lot ntdll/winebuild d'une autre version.
+- Corps de `__wine_spec_unimplemented_stub`, `__delayLoadHelper2`, `__wine_spec_dll_entry`, `__wine_spec_exe_entry` : hors lot H (ntdll / libwine).
+- Statut des sections « SUITE » et « BRUT » plus anciennes (win.c, dialog.c, generated.c, d3dkmt.c) qui parlent de lecture partielle ou compacte : elles sont périmées pour les fichiers relus ensuite (voir les sections « RELECTURE COMPLÈTE » et le tableau `Couverture`).
+- Mode `native_arch` / ARM64X de winebuild : lu mais non éprouvé ; `CPU_ARM64EC` n'est pas géré dans `build_windows_import_lib` (assert).
 
 ## SUITE (lecture complète des tests) : win32u/tests/win32u.c lignes 1261-3131, désormais lu en entier
 
