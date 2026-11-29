@@ -116,16 +116,16 @@ Voir l'annexe (rubriques « Algorithmes et flux »). Flux principal : appel de d
 - Notes QuartzCore et O2Context*/Context_builtin à revérifier ligne à ligne.
 - Parité exacte des modes de mélange et du lissage de police avec iOS à mesurer ; le clip masque est-il appliqué dans le chemin de glyphes ?
 - Faut-il décoder les PNG CgBI avec un décodeur maison (deflate brut) ou convertir à l'installation de l'IPA ?
-
----
-
-# Annexe A : notes brutes Onyx2D (par fichier)
-
 - **Reste non lu du lot L (état de ce passage)** : AppKit `include/AppKit` partie 2 (79 fichiers NSSlider.h à NSWorkspace.h, 7 493 lignes), `private-include` (612 lignes), ressources (images, `.tiff`, `.png`, polices, `.lproj`, `.nib` d'AppKit hors ColorPicker), `O2Context.m` et `O2Context_builtin.m` et 39 fichiers QuartzCore lus par sous-agent (à revérifier), tableau de glyphes de `O2Font.m` (vérifié par motif), `tests/` : 960 `.m`, 178 `.c`, 144 `.sh`, 37 `.py`, 9 `.swift`, 7 `.rb`, fixtures binaires (≈ 169 600 lignes, catalogués).
 - **Lectures « comme données »** (pas ligne à ligne) : `designable.nib` (XML Interface Builder) de ColorPicker (en/de/fr) et d'examples/TextEditor, `keyedobjects.nib` (plist binaires : classes, connecteurs, chaînes extraits par programme), `classes.nib`/`info.nib` (en-têtes), images ColorPicker (métadonnées).
 - **Instantané** : le dépôt a avancé depuis les premières annexes (ces annexes ont lu le commit `26c3bee` du 2026-11-29 ; `nib.subproj` compte 3 995 lignes contre 3 906 à l'instantané `a1c938e2c`) ; relever le commit exact avant toute comparaison.
 - Comment les NIB compilés par un Xcode récent (NIBArchive) se comportent pour les outlets de sous-classes Swift (noms décorés) : non établi par cette lecture.
 - Core Data : le comportement exact de la migration automatique (annoncée par défaut dans `NSPersistentStoreDescription`, mais `migratePersistentStore…` n'est pas implémenté) et des politiques de fusion (cinq singletons sans comportement propre) : à vérifier contre les tests `coredata-*`.
+
+---
+
+# Annexe A : notes brutes Onyx2D (par fichier)
+
 
 ## BRUT : O2Context.m (1627 lignes ; lu par sous-agent, NON revérifié par moi)
 ### Rôle
