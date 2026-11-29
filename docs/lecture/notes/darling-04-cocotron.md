@@ -32,7 +32,8 @@ Périmètre du lot : le dépôt `darling-cocotron` (Onyx2D = CoreGraphics logici
 | AppKit : `defaultBindingOptions.plist` (51) et `StandardKeyBindings.keybindings` (102) | 153 | lus dans les lots a69/a70 (101 lignes pour le second à l'époque) ; non relus, 1 ligne de dérive |
 | AppKit : `UNIDATA/BidiMirroring.txt` (604) et `UnicodeData.txt` (10 613) | 11 217 | lu comme données (format des champs vérifié par script ; 1 ligne mal formée, trou U+01CE–01D1) ; non lu ligne à ligne |
 | AppKit : nib compilés hors ColorPicker (33 fichiers, 14 paquets : NSColorPanel, NSFontPanel, NSToolbarCustomizationPalette en/de/fr ; NSOpenPanel et NSSavePanel en ; NSSystemInfoPanel en/de/fr) | non applicable (binaire et XML structuré) | lu comme données structurées (objets, classes, connecteurs, chaînes, rectangles) ; `objects.nib` (typedstream) catalogué seulement ; non lu ligne à ligne |
-| AppKit : images (`.png`, `.tiff`, `.tif`, `.pdf`, `.ai`, `SystemImages/`) et polices | à compter | non lu (étape 4 en cours) |
+| AppKit : images et binaires (23 `.png` dont 17 dans `SystemImages/`, 21 `.tiff`, 3 `.tif`, 19 `.pdf`, 18 `.ai`) ; polices : aucune | 84 fichiers | catalogué (métadonnées seulement : type, dimensions ou pages, taille, rôle déduit du nom) ; non décodé |
+| AppKit : `SystemSymbols/` (65 SVG, `COPYING.Adwaita`, `LICENSE.Tabler`) | 67 fichiers (92 lignes de licence lues) | licences lues en entier ; SVG catalogués par viewBox seulement |
 | Racine (`README.md`, `CMakeLists.txt`), `Cocoa/` (4 fichiers), `formatting/` (3), `CoreAutoLayout/` (8), `CollectionViewCore/` (2) | 2 112 | lus en entier |
 | `LICENSE` (28), `THIRD-PARTY-NOTICES.md` (250) | 278 | lus en entier : MIT (Cocotron et contributeurs) ; protocoles Wayland (MIT/LGPL-2.1 pour plasma-shell) ; police DejaVu ; icônes Tabler (MIT) ; un emprunt de forme d'appel `SiliconForest` (MIT) dans `NSMenuView.m` ; aucun code Apple |
 | `CoreData/` (78 fichiers) | 8 071 | lu en entier (en-têtes, sources, plist, CMake) |
@@ -2950,3 +2951,97 @@ Méthode : `plistlib` sur les 14 `keyedobjects.nib` (archives NSKeyedArchiver, o
 - **`classes.nib` et `info.nib`.** `classes.nib` : descriptions IB (19 classes en NSColorPanel, 23 en NSFontPanel, 21 en NSToolbarCustomizationPalette et en NSSystemInfoPanel : NSApplication 14 actions, NSControl 6, NSWindow 15, NSText 9…). `info.nib` : IBFramework 677 (672 pour la palette), système de conception 9J61 ou 9G55 (Mac OS X 10.5), `IBOldestOS` entre -100 et 5, chemin relatif d'un projet Xcode `AppKit.xcodeproj` ; les `designable.nib` sont du XML IB3 avec le même contenu en deux formes. Pour ipart : ce sont des nibs macOS ; seul le format NSKeyedArchiver est commun avec les nibs iOS.
 - **Allemand et français : différences par rapport à l'anglais (hors identifiants d'objets qui changent d'un fichier à l'autre).** **NSColorPanel : de et fr ont 206 objets contre 224, aucun bouton « Set » et aucun connecteur `setColorButton` / `setColorButtonClicked:` (8 connecteurs au lieu de 10)** : les versions localisées ont été faites avant l'ajout du bouton, ou sans lui. **Le titre de fenêtre allemand est « Couleurs » (français, erreur de localisation)** ; les libellés d'opacité sont « Deckkraft » (de) et « Opacité » (fr) ; le pourcentage et le texte de conception « Box » sont inchangés ; les rectangles de la rangée de sélecteurs diffèrent (209 de large au lieu de 45 et 161). NSFontPanel : de « Schriftfenster », « Zurücksetzen », « Anwenden », « Größe », « Familie », « Stil » ; fr « Panneau des polices », « Revenir », « Appliquer », « Taille », « Famille », « Style » ; les largeurs des boutons et des colonnes changent (boutons de 99 et 77 en de, 77 en fr à la place de 66) ; l'archive allemande est plus grosse (356 objets, 10 NSArray au lieu de 5) et la française quasi identique (295). NSToolbarCustomizationPalette : toutes les chaînes traduites (de : « Symbol und Text », « Nur Symbol », « Nur Text », « Kleine Symbole verwenden », « Fertig » ; fr : « Icône et texte », « Icône seulement », « Texte seulement », « Utiliser de petites icônes », « Fait ») ; l'item de menu « OtherViews » reste non traduit ; l'écran de conception est 1920×1178 au lieu de 1680×1028. NSSystemInfoPanel : mêmes chaînes de conception dans les trois langues ; **la version allemande n'a ni NSImage ni NSURL archivés, la française contient deux NSBitmapImageRep archivés** (image embarquée) ; la zone des crédits allemande est plus petite (267×56 au lieu de 282×148).
 - **Réserves.** (1) Les noms de chaînes à extraire sont une liste fixe de clés connues : un libellé stocké sous une autre clé n'aurait pas été vu. (2) Je n'ai pas décodé le contenu des NSAttributedString, des NSTextStorage ni des images archivées. (3) La comparaison de/fr compare des listes ordonnées : les décalages de rectangle dans NSColorPanel viennent de l'absence du bouton, pas de modifications indépendantes. (4) `designable.nib` n'a été parcouru que pour les décomptes, connecteurs, chaînes et rectangles.
+
+### Famille « images et autres binaires » : catalogué (métadonnées seulement ; aucune image décodée ni regardée)
+Énumération par `find` sous `AppKit/` en excluant `include/`, `private-include/`, `tests/`, `NSColorPicker.subproj/` et `third_party/` (les 5 `.tiff` et 4 `.png` de ColorPicker sont déjà traités dans l'annexe correspondante). Outils : `file`, `identify` (ImageMagick), `pdfinfo` (poppler), Pillow pour une image que `identify` n'a pas pu lire. Résultat : **PNG 23** (dont 17 dans `SystemImages/`), **TIFF 21** (`.tiff`) et **3** `.tif`, **PDF 19**, **AI 18**, plus **65 SVG** dans `SystemSymbols/` (non prévus par la tâche, voir plus bas). **Polices : aucune** (`find -iname '*.ttf' -o -iname '*.otf'` ne renvoie rien ; aucun `.pfb`/`.woff` non plus). Aucun `.icns`, `.car`, `.jpg` ni `.gif` hors des tests. Le rôle est **déduit du nom du fichier** et jamais vérifié visuellement ; les dimensions des PDF/AI sont celles de la boîte de page en points (1 page chacun). Les `.ai` sont en fait des PDF 1.4 (Illustrator), de 88 à 117 Ko, contre 2,9 à 4,5 Ko pour les `.pdf` voisins (PDF 1.3) : mêmes noms et mêmes dimensions, un `.pdf` de plus (`NSToolbar.subproj/NSToolbarOverflowArrow.pdf`, PDF 1.4) sans `.ai`. Remarque d'exactitude : `identify` s'est arrêté sur `NSSystemInfoPanel/NSApplicationIcon.tiff` (erreur d'allocation mémoire de l'outil) ; **Pillow donne 64×64, RGBA, 1 seule trame**.
+
+| Fichier (sous `AppKit/`) | Type | Dimensions | Octets | Rôle déduit du nom |
+|---|---|---|---|---|
+| `NSActionTemplate.ai` | PDF 1.4 | 1 page, 15x15 pt | 93566 | icône « action » de barre d’outils/bouton, gabarit monochrome (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSActionTemplate.pdf` | PDF 1.3 | 1 page, 15x15 pt | 3104 | icône « action » de barre d’outils/bouton, gabarit monochrome |
+| `NSAddTemplate.ai` | PDF 1.4 | 1 page, 8x8 pt | 89539 | bouton « + » gabarit (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSAddTemplate.pdf` | PDF 1.3 | 1 page, 8x8 pt | 2910 | bouton « + » gabarit |
+| `NSAdvanced.ai` | PDF 1.4 | 1 page, 32x32 pt | 114933 | icône de préférences « Avancé » (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSAdvanced.pdf` | PDF 1.3 | 1 page, 32x32 pt | 3873 | icône de préférences « Avancé » |
+| `NSAlertPanelExclamation.tiff` | TIFF (petit-boutiste) | 32x32 | 6270 | icône d’alerte (point d’exclamation) |
+| `NSBrowserCellArrow.tiff` | TIFF (petit-boutiste) | 7x7 | 1800 | flèche de cellule de navigateur |
+| `NSButtonCell_disclosure_highlighted.tif` | TIFF (petit-boutiste) | 13x13 | 27000 | triangle de déploiement, enfoncé |
+| `NSButtonCell_disclosure_normal.tif` | TIFF (petit-boutiste) | 13x13 | 26976 | triangle de déploiement, normal |
+| `NSButtonCell_disclosure_selected.tif` | TIFF (petit-boutiste) | 13x13 | 26980 | triangle de déploiement, sélectionné |
+| `NSComboBoxCellDown.tiff` | TIFF (petit-boutiste) | 7x4 | 1710 | flèche de liste déroulante |
+| `NSEnterFullScreenTemplate.ai` | PDF 1.4 | 1 page, 16x15 pt | 91218 | entrer en plein écran (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSEnterFullScreenTemplate.pdf` | PDF 1.3 | 1 page, 16x15 pt | 3046 | entrer en plein écran |
+| `NSExitFullScreenTemplate.ai` | PDF 1.4 | 1 page, 16x15 pt | 91150 | quitter le plein écran (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSExitFullScreenTemplate.pdf` | PDF 1.3 | 1 page, 16x15 pt | 3047 | quitter le plein écran |
+| `NSGoLeftTemplate.ai` | PDF 1.4 | 1 page, 9x9 pt | 89880 | flèche gauche (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSGoLeftTemplate.pdf` | PDF 1.3 | 1 page, 9x9 pt | 2900 | flèche gauche |
+| `NSGoRightTemplate.ai` | PDF 1.4 | 1 page, 9x9 pt | 90337 | flèche droite (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSGoRightTemplate.pdf` | PDF 1.3 | 1 page, 9x9 pt | 2902 | flèche droite |
+| `NSHighlightedBrowserCellArrow.tiff` | TIFF (petit-boutiste) | 7x7 | 1752 | flèche de cellule de navigateur, surlignée |
+| `NSHighlightedRadioButton.tiff` | TIFF (petit-boutiste) | 12x12 | 2260 | bouton radio surligné |
+| `NSHighlightedSwitch.tiff` | TIFF (petit-boutiste) | 13x13 | 2380 | interrupteur surligné |
+| `NSInfo.ai` | PDF 1.4 | 1 page, 32x32 pt | 113738 | icône « Informations » (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSInfo.pdf` | PDF 1.3 | 1 page, 32x32 pt | 3076 | icône « Informations » |
+| `NSInvalidDataFreestandingTemplate.ai` | PDF 1.4 | 1 page, 18x18 pt | 101386 | indicateur de donnée invalide (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSInvalidDataFreestandingTemplate.pdf` | PDF 1.3 | 1 page, 18x18 pt | 3036 | indicateur de donnée invalide |
+| `NSLockLockedTemplate.ai` | PDF 1.4 | 1 page, 9x12 pt | 90707 | cadenas fermé (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSLockLockedTemplate.pdf` | PDF 1.3 | 1 page, 9x12 pt | 3040 | cadenas fermé |
+| `NSLockUnlockedTemplate.ai` | PDF 1.4 | 1 page, 9x12 pt | 91082 | cadenas ouvert (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSLockUnlockedTemplate.pdf` | PDF 1.3 | 1 page, 9x12 pt | 3123 | cadenas ouvert |
+| `NSMenu.subproj/NSMenuArrow.tiff` | TIFF (petit-boutiste) | 7x7 | 1784 | flèche de sous-menu |
+| `NSMenu.subproj/NSMenuCheckmark.png` | PNG RGBA 8 bits | 16x16 | 161 | coche de menu |
+| `NSMenu.subproj/NSMenuMixedState.png` | PNG RGBA 8 bits | 16x16 | 88 | état mixte de menu |
+| `NSMenu.subproj/NSMenuMixedStateTemplate.png` | PNG RGBA 8 bits | 16x16 | 88 | état mixte de menu, gabarit |
+| `NSMenu.subproj/NSMenuOnState.png` | PNG RGBA 8 bits | 16x16 | 161 | état coché de menu |
+| `NSMenu.subproj/NSMenuOnStateTemplate.png` | PNG RGBA 8 bits | 16x16 | 161 | état coché de menu, gabarit |
+| `NSMenu.subproj/NSMenuViewDoubleRightArrow.tiff` | TIFF (petit-boutiste) | 8x5 | 1756 | double flèche de menu débordant |
+| `NSMenu.subproj/NSMenuViewDoubleRightArrowGray.tiff` | TIFF (petit-boutiste) | 8x5 | 1746 | double flèche de menu débordant, grisée |
+| `NSPoof.png` | PNG RGBA 8 bits | 485x97 | 49747 | planche d’animation « poof » (fumée de disparition) |
+| `NSPopUpButtonCellPopUp.tiff` | TIFF (petit-boutiste) | 12x10 | 2110 | chevrons de menu local |
+| `NSPopUpButtonCellPullDown.tiff` | TIFF (petit-boutiste) | 12x10 | 2078 | chevron de menu déroulant |
+| `NSPreferencesGeneral.ai` | PDF 1.4 | 1 page, 32x32 pt | 116255 | icône de préférences « Général » (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSPreferencesGeneral.pdf` | PDF 1.3 | 1 page, 32x32 pt | 4495 | icône de préférences « Général » |
+| `NSRadioButton.tiff` | TIFF (petit-boutiste) | 12x12 | 2254 | bouton radio |
+| `NSRefreshTemplate.ai` | PDF 1.4 | 1 page, 12x12 pt | 11967 | actualiser (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSRefreshTemplate.pdf` | PDF 1.3 | 1 page, 12x12 pt | 3047 | actualiser |
+| `NSRemoveTemplate.ai` | PDF 1.4 | 1 page, 8x8 pt | 87799 | bouton « − » gabarit (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSRemoveTemplate.pdf` | PDF 1.3 | 1 page, 8x8 pt | 2892 | bouton « − » gabarit |
+| `NSRulerMarkerTab.tiff` | TIFF (gros-boutiste) | 6x11 | 15260 | marque de tabulation de règle |
+| `NSSearchGlass.ai` | PDF 1.4 | 1 page, 32x32 pt | 93403 | loupe du champ de recherche (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSSearchGlass.pdf` | PDF 1.3 | 1 page, 32x32 pt | 3300 | loupe du champ de recherche |
+| `NSStopProgressFreestandingTemplate.ai` | PDF 1.4 | 1 page, 32x32 pt | 112211 | arrêt de progression (isolé) (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSStopProgressFreestandingTemplate.pdf` | PDF 1.3 | 1 page, 32x32 pt | 3079 | arrêt de progression (isolé) |
+| `NSStopProgressTemplate.ai` | PDF 1.4 | 1 page, 11x11 pt | 92689 | arrêt de progression (dans une barre) (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSStopProgressTemplate.pdf` | PDF 1.3 | 1 page, 11x11 pt | 3047 | arrêt de progression (dans une barre) |
+| `NSSwitch.tiff` | TIFF (petit-boutiste) | 13x13 | 2352 | interrupteur |
+| `NSSystemInfoPanel/NSApplicationIcon.tiff` | TIFF (gros-boutiste) | 64x64 | 44140 | icône d’application par défaut du panneau « À propos » |
+| `NSToolbar.subproj/NSToolbarCustomizeToolbarItem.tiff` | TIFF (gros-boutiste) | 32x32 | 7618 | item « Personnaliser » |
+| `NSToolbar.subproj/NSToolbarMoreToolbarItems.tiff` | TIFF (gros-boutiste) | 32x32 | 7618 | item « plus d’items » |
+| `NSToolbar.subproj/NSToolbarOverflowArrow.pdf` | PDF 1.4 | 1 page, 14x9 pt | 2958 | flèche de débordement de barre d’outils |
+| `NSToolbar.subproj/NSToolbarOverflowArrow.tiff` | TIFF (gros-boutiste, LZW) | 24x16 | 3290 | flèche de débordement de barre d’outils |
+| `NSToolbar.subproj/NSToolbarPrintItem.tiff` | TIFF (gros-boutiste) | 32x32 | 7618 | item « Imprimer » |
+| `NSToolbar.subproj/NSToolbarShowColorsItem.tiff` | TIFF (gros-boutiste) | 32x32 | 7618 | item « Couleurs » |
+| `NSToolbar.subproj/NSToolbarShowFontsItem.tiff` | TIFF (gros-boutiste) | 32x32 | 7618 | item « Polices » |
+| `NSUser.ai` | PDF 1.4 | 1 page, 32x32 pt | 90378 | icône « Utilisateur » (préférences) (source Illustrator, PDF 1.4 ; sa version `.pdf` voisine est la forme livrée) |
+| `NSUser.pdf` | PDF 1.3 | 1 page, 32x32 pt | 3059 | icône « Utilisateur » (préférences) |
+| `SystemImages/NSComputer.png` | PNG RGBA 8 bits | 32x32 | 758 | icône système : ordinateur |
+| `SystemImages/NSDiskImage.png` | PNG RGBA 8 bits | 32x32 | 511 | icône système : image disque |
+| `SystemImages/NSFolder.png` | PNG RGBA 8 bits | 32x32 | 437 | icône système : dossier |
+| `SystemImages/NSMultipleDocuments.png` | PNG RGBA 8 bits | 32x32 | 637 | icône système : documents multiples |
+| `SystemImages/NSNetwork.png` | PNG RGBA 8 bits | 32x32 | 921 | icône système : réseau |
+| `SystemImages/NSTrashEmpty.png` | PNG RGBA 8 bits | 32x32 | 844 | icône système : corbeille vide |
+| `SystemImages/NSTrashFull.png` | PNG RGBA 8 bits | 32x32 | 1052 | icône système : corbeille pleine |
+| `SystemImages/NSUser.png` | PNG RGBA 8 bits | 32x32 | 821 | icône système : utilisateur |
+| `SystemImages/NSVolumeInternal.png` | PNG RGBA 8 bits | 32x32 | 912 | icône système : volume interne |
+| `SystemImages/NSVolumeRemovable.png` | PNG RGBA 8 bits | 32x32 | 401 | icône système : volume amovible |
+| `SystemImages/application-x-executable.png` | PNG RGBA 8 bits | 32x32 | 1180 | icône système : type MIME exécutable |
+| `SystemImages/application-x-generic.png` | PNG RGBA 8 bits | 32x32 | 321 | icône système : type MIME application |
+| `SystemImages/audio-x-generic.png` | PNG RGBA 8 bits | 32x32 | 1257 | icône système : type MIME audio |
+| `SystemImages/image-x-generic.png` | PNG RGBA 8 bits | 32x32 | 695 | icône système : type MIME image |
+| `SystemImages/package-x-generic.png` | PNG RGBA 8 bits | 32x32 | 1112 | icône système : type MIME paquet |
+| `SystemImages/text-x-generic.png` | PNG RGBA 8 bits | 32x32 | 374 | icône système : type MIME texte |
+| `SystemImages/video-x-generic.png` | PNG RGBA 8 bits | 32x32 | 688 | icône système : type MIME vidéo |
+
+- **`SystemImages/` (17 PNG 32×32 RGBA + `COPYING.Adwaita`)** : la tâche annonçait 13 PNG ; il y en a **17**, ce qui correspond à la liste de `COPYING.Adwaita` (13 + 4 rendus depuis la version 51.0). Icônes du thème Adwaita (GNOME) rendues en 32×32, sous LGPL v3 ou CC-BY-SA 3.0 ; voir la famille « texte » pour la table nom → icône source. Pour ipart : ce sont les icônes de fichiers/volumes que le moteur affiche à la place de celles d'Apple ; elles viennent du thème du bureau, pas d'un jeu Apple.
+- **`SystemSymbols/` (67 fichiers : 65 SVG, `COPYING.Adwaita` 71 lignes, `LICENSE.Tabler` 21 lignes ; 44 993 octets au total ; lu pour les deux licences, SVG catalogués par viewBox seulement).** `COPYING.Adwaita` : copies non modifiées de 60 icônes symboliques d'Adwaita (LGPL v3 ou CC-BY-SA 3.0), utilisées pour dessiner les symboles système qui n'ont pas de dessin propre dans `NSImageSymbolGlyphs.m` ; la liste du fichier (60 noms, de `avatar-default-symbolic` à `zoom-out-symbolic`) correspond aux 60 `*-symbolic.svg` présents. 5 fichiers `tabler-*.svg` (atome, filtre, règle, pile, balayage de texte) sous licence MIT (copyright 2020–2026 Paweł Kuna, texte MIT standard). ViewBox : 57 icônes en 0 0 16 16 (largeur et hauteur 16px), 2 en 15.9844×16, 1 en 16×15.9805, 5 (Tabler) en 24×24. Le renvoi de `NSImageSymbolGlyphs.m` n'a pas été rouvert ici (déjà lu avec le noyau).
+- **Pour ipart** : (1) le dépôt n'embarque ni police ni jeu de symboles SF ; les polices système viennent de fontconfig (cf. `DarlingDisplay`) ; (2) tout le décor de contrôles (flèches, coches, radios, interrupteurs, états de menu) est livré en TIFF/PNG/PDF de 4 à 32 pixels sans variante @2x, donc à redessiner ou à mettre à l'échelle pour un moteur iOS à fort ratio de pixels ; (3) les gabarits monochromes (`*Template`) sont destinés à être teintés à l'exécution.
