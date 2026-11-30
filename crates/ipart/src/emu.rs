@@ -132,12 +132,12 @@ fn is_data_symbol(raw: &str) -> bool {
         && (n.ends_with("Name") || n.ends_with("Key") || n.starts_with("AVMediaType") || n.starts_with("AVLayerVideoGravity") || n.starts_with("kCF") || n.starts_with("NSFont") || n.starts_with("NSForeground") || n.starts_with("NSRunLoop"))
 }
 
-pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Host, Box<dyn std::error::Error>> {
-    let mut uc = start(m, trace, events)?;
+pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Host, Box<dyn std::error::Error>> {
+    let mut uc = start(m, trace, events, exe_path)?;
     Ok(std::mem::take(uc.get_data_mut()))
 }
 
-pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
+pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
     let base = m.text_base();
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
@@ -395,11 +395,12 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>) -> Result<Un
         uc.reg_write(R::X0, ret as u64).ok();
     })?;
 
-    let path = b"/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000/Gamepad.app/Gamepad\0";
+    let mut path = exe_path.as_bytes().to_vec();
+    path.push(0);
     let mut sp = STACK_TOP - 0x1000;
     sp -= path.len() as u64;
     let argv0 = sp;
-    uc.mem_write(argv0, path)?;
+    uc.mem_write(argv0, &path)?;
     sp &= !0xf;
     sp -= 0x40;
     let argv = sp;

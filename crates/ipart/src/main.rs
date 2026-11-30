@@ -15,6 +15,18 @@ mod render;
 use macho::{fmt_version, FixupKind, MachO};
 use std::{env, fs, process::exit};
 
+const BUNDLE_ROOT: &str = "/private/var/containers/Bundle/Application/00000000-0000-0000-0000-000000000000";
+
+fn exe_path(ipa: &Option<ipa::Ipa>, path: &str) -> String {
+    match ipa {
+        Some(i) => format!("{BUNDLE_ROOT}/{}{}", i.app_dir.trim_start_matches("Payload/"), i.exe_name),
+        None => {
+            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("app");
+            format!("{BUNDLE_ROOT}/{name}.app/{name}")
+        }
+    }
+}
+
 fn load(path: &str) -> Result<(Option<ipa::Ipa>, Vec<u8>), Box<dyn std::error::Error>> {
     let bytes = fs::read(path)?;
     if bytes.starts_with(b"PK") {
@@ -53,6 +65,7 @@ fn main() {
     };
     let trace = args.iter().any(|a| a == "--trace");
     let (ipa, exe) = load(path).unwrap_or_else(|e| { eprintln!("erreur: {e}"); exit(1) });
+    let exe_path = exe_path(&ipa, path);
     if let Some(i) = &ipa {
         let g = |k: &str| i.info.get(k).and_then(|v| v.as_string()).unwrap_or("?").to_string();
         println!("IPA : {}  id={}  version={}  minOS={}", i.app_dir, g("CFBundleIdentifier"), g("CFBundleShortVersionString"), g("MinimumOSVersion"));
@@ -81,7 +94,7 @@ fn main() {
                 else { None }
             }).collect()).unwrap_or_default();
             let sys = if args.iter().any(|a| a == "--session") {
-                let mut uc = emu::start(&m, trace, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+                let mut uc = emu::start(&m, trace, Vec::new(), &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
                 for ev in events {
                     emu::deliver(&mut uc, ev);
                     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -89,7 +102,7 @@ fn main() {
                 }
                 std::mem::take(uc.get_data_mut())
             } else {
-                emu::run(&m, trace, events).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
+                emu::run(&m, trace, events, &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
             };
             use std::io::Write;
             std::io::stdout().write_all(&sys.stdout).ok();
@@ -114,7 +127,7 @@ fn main() {
         }
         "gui" => {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
-            gui(&m, &args)
+            gui(&m, &args, &exe_path)
         }
         _ => { eprintln!("commande inconnue"); exit(2) }
     }
@@ -147,12 +160,12 @@ fn key_allowed(kb: u64, c: char) -> bool {
     }
 }
 
-fn gui(m: &macho::MachO, args: &[String]) {
+fn gui(m: &macho::MachO, args: &[String], exe_path: &str) {
     use host::{Driver, Input};
     let (mut w, mut h) = (390usize, 844usize);
     let mut drv = host::X11Driver::new("ipart");
     drv.resize(w, h).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
-    let mut uc = emu::start(m, false, Vec::new()).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+    let mut uc = emu::start(m, false, Vec::new(), exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
     let mut texts: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut focus: Option<usize> = None;
     let mut buf = vec![0u32; w * h];
