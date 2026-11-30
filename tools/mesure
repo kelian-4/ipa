@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+ETATS = ["ne charge pas", "charge", "démarre", "affiche", "interactive", "fidèle"]
+DIMS = [(390, 844), (844, 390)]
+
+
+def lancer(cmd, env=None, delai=120):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    try:
+        p = subprocess.run(cmd, capture_output=True, env=e, timeout=delai)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as t:
+        out = (t.stdout or b"").decode("utf-8", "replace")
+        err = (t.stderr or b"").decode("utf-8", "replace")
+        return -9, out, err
+
+
+def ecrire_png(rgb, w, h, chemin):
+    brut = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def bloc(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    with open(chemin, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(bloc(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)))
+        f.write(bloc(b"IDAT", zlib.compress(brut, 6)))
+        f.write(bloc(b"IEND", b""))
+
+
+def analyser_capture(rgb):
+    n = len(rgb) // 3
+    for w, h in DIMS:
+        if w * h == n:
+            pixels = [rgb[i:i + 3] for i in range(0, len(rgb), 3 * 7)]
+            couleurs = len(set(pixels))
+            return w, h, couleurs
+    return 0, 0, 0
+
+
+def serveur_x(num):
+    if not shutil.which("Xvfb"):
+        return None
+    p = subprocess.Popen(["Xvfb", f":{num}", "-screen", "0", "1280x1024x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.0)
+    return p
+
+
+def premiere(regex, texte):
+    m = re.search(regex, texte, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def mesurer(ipa, binaire, sortie, display, delai):
+    nom = os.path.splitext(os.path.basename(ipa))[0]
+    res = {"app": nom, "etat": ETATS[0], "cause": "", "imports": [], "crash": "", "capture": ""}
+    rc, out, err = lancer([binaire, "inspect", ipa], delai=60)
+    if rc != 0:
+        res["cause"] = (err.strip().splitlines() or ["inspection impossible"])[0]
+        return res
+    res["etat"] = ETATS[1]
+    rc, out, err = lancer([binaire, "run", ipa], env={"IPART_UNIMPL": "1"}, delai=delai)
+    res["imports"] = re.findall(r'^\[unimpl\] \("([^"]+)"', err, re.M)
+    premier = premiere(r"NON IMPLÉMENTÉ: (\S+)", err)
+    if premier and premier not in res["imports"]:
+        res["imports"].insert(0, premier)
+    pc =re.search(r"arrêt CPU: (\w+) à pc=(\S+)", err)
+    if pc:
+        res["crash"] = f"{pc.group(1)} pc={pc.group(2)}"
+    if rc == -9:
+        res["crash"] = "délai dépassé"
+    if re.search(r"^\[ipart\] \[app\] App\.main|^\[swiftui #|^\[arbre de vues\]", err, re.M) or rc == 0:
+        res["etat"] = ETATS[2]
+    if display is not None:
+        brut = os.path.join(sortie, nom + ".rgb")
+        rc2, _, err2 = lancer([binaire, "gui", ipa, "--shot", brut], env={"DISPLAY": f":{display}"}, delai=delai)
+        if os.path.exists(brut):
+            rgb = open(brut, "rb").read()
+            os.remove(brut)
+            w, h, couleurs = analyser_capture(rgb)
+            if w:
+                png = os.path.join(sortie, nom + ".png")
+                ecrire_png(rgb, w, h, png)
+                res["capture"] = png
+                if couleurs > 4:
+                    res["etat"] = ETATS[3]
+                else:
+                    res["cause"] = "capture uniforme"
+    if res["etat"] != ETATS[3]:
+        if res["imports"]:
+            res["cause"] = "import non implémenté : " + res["imports"][0]
+        elif res["crash"]:
+            res["cause"] = "arrêt CPU : " + res["crash"]
+        elif not res["cause"]:
+            res["cause"] = "rien d'affiché"
+    return res
+
+
+def tableau(resultats):
+    l = ["| App | État | Cause bloquante | Imports non implémentés | Capture |", "|---|---|---|---|---|"]
+    for r in resultats:
+        imps = ", ".join(f"`{i}`" for i in r["imports"][:3]) or "-"
+        l.append(f"| {r['app']} | {r['etat']} | {r['cause'] or '-'} | {imps} | {os.path.basename(r['capture']) or '-'} |")
+    return "\n".join(l)
+
+
+def principal():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dossier")
+    ap.add_argument("--bin", default=None)
+    ap.add_argument("--sortie", default="target/mesure")
+    ap.add_argument("--delai", type=int, default=120)
+    ap.add_argument("--ecrire", default=None)
+    ap.add_argument("--sans-capture", action="store_true")
+    a = ap.parse_args()
+    racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    binaire = a.bin or next((p for p in (os.path.join(racine, "target/release/ipart"), os.path.join(racine, "target/debug/ipart")) if os.path.exists(p)), None)
+    if not binaire:
+        sys.exit("binaire ipart introuvable : lancer cargo build")
+    os.makedirs(a.sortie, exist_ok=True)
+    ipas = sorted(os.path.join(a.dossier, f) for f in os.listdir(a.dossier) if f.endswith(".ipa"))
+    num = 90 + os.getpid() % 9
+    xv = None if a.sans_capture else serveur_x(num)
+    resultats = []
+    try:
+        for ipa in ipas:
+            resultats.append(mesurer(ipa, binaire, a.sortie, num if xv else None, a.delai))
+    finally:
+        if xv:
+            xv.terminate()
+    t = tableau(resultats)
+    compte = {e: sum(1 for r in resultats if r["etat"] == e) for e in ETATS}
+    resume = " · ".join(f"{e} : {n}" for e, n in compte.items())
+    print(t)
+    print()
+    print(resume)
+    if a.ecrire:
+        with open(a.ecrire, "w") as f:
+            f.write("# État des apps\n\nGénéré par `tools/mesure`. Les états `interactive` et `fidèle` se constatent à la main sous Xvfb.\n\n")
+            f.write(t + "\n\n" + resume + "\n")
+
+
+principal()
