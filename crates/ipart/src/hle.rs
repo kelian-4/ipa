@@ -383,6 +383,18 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out + 8, 0);
             Action::Void
         },
+        "_$s7SwiftUI9LazyStateV12wrappedValueACyxGxyXA_tcfC" => |uc| {
+            let (f, ctx, meta) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let out = uc.reg_read(R::X8).unwrap();
+            let rec = alloc(uc, 32, 16);
+            wr_u64(uc, rec, f);
+            wr_u64(uc, rec + 8, ctx);
+            wr_u64(uc, rec + 16, 0);
+            wr_u64(uc, rec + 24, meta);
+            wr_u64(uc, out, rec);
+            wr_u64(uc, out + 8, 0);
+            Action::Void
+        },
         "_$s7SwiftUI11StateObjectV12wrappedValuexvg" => |uc| {
             let (f, ctx) = (x(uc, 0), x(uc, 1));
             if !in_app(uc, f) { return Action::Ret(f); }
