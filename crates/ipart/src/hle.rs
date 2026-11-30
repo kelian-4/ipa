@@ -252,7 +252,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
-        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
+        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContext2" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
             let (n, l) = (x(uc, 0), x(uc, 1));
             let l = if l > 0x1000 { 0x21 } else { l };
             Action::Ret(meta_from_mangled(uc, n, l))
