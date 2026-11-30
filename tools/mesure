@@ -77,8 +77,11 @@ def mesurer(ipa, binaire, sortie, display, delai):
     if premier and premier not in res["imports"]:
         res["imports"].insert(0, premier)
     pc =re.search(r"arrêt CPU: (\w+) à pc=(\S+)", err)
+    ex = re.search(r"exception CPU (\d+) à pc=(\S+)", err)
     if pc:
         res["crash"] = f"{pc.group(1)} pc={pc.group(2)}"
+    elif ex:
+        res["crash"] = f"exception {ex.group(1)} pc={ex.group(2)}"
     if rc == -9:
         res["crash"] = "délai dépassé"
     if re.search(r"^\[ipart\] \[app\] App\.main|^\[swiftui #|^\[arbre de vues\]", err, re.M) or rc == 0:
