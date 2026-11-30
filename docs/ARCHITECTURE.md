@@ -46,5 +46,3 @@ Voir `docs/CORRESPONDANCE.md` pour la table complète. En résumé :
 4. Fidélité du rendu : BGRA prémultiplié, zones sales, clip typé, couches.
 5. Pilote Wayland natif.
 6. Sondes `IPART_*` derrière une fonctionnalité Cargo.
-
-La suite orientée « 20 apps réelles » est dans `docs/PROMPT_REPRISE.md`.
