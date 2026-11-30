@@ -74,7 +74,7 @@ pub struct Host {
     pub handlers: Vec<Option<hle::Handler>>,
     pub heap_next: u64,
     pub sizes: HashMap<u64, u64>,
-    pub cont: Vec<(u64, Option<hle::Handler>)>,
+    pub cont: Vec<(u64, Option<hle::Handler>, u64)>,
     pub unimpl: HashMap<String, u32>,
     pub trace: bool,
     pub calls: u64,
@@ -95,7 +95,8 @@ pub fn apply(uc: &mut Unicorn<'_, Host>, act: Action, lr: u64) {
         Action::Tail(t) => { uc.reg_write(R::X17, t).ok(); }
         Action::Call { target, args, x8, x20, then } => {
             if std::env::var("IPART_CONT").is_ok() { eprintln!("[cont] push lr={lr:#x} target={target:#x} depth={}", uc.get_data_mut().cont.len() + 1); }
-            uc.get_data_mut().cont.push((lr, then));
+            let saved_x20 = uc.reg_read(R::X20).unwrap_or(0);
+            uc.get_data_mut().cont.push((lr, then, saved_x20));
             for (i, a) in args.iter().enumerate() { uc.reg_write(R::X0 as i32 + i as i32, *a).ok(); }
             uc.reg_write(R::X8, x8).ok();
             uc.reg_write(R::X20, x20).ok();
@@ -338,7 +339,8 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
             uc.get_data_mut().calls += 1;
             if idx == 0 {
                 if std::env::var("IPART_CONT").is_ok() { eprintln!("[cont] pop lr={lr:#x} depth={}", uc.get_data_mut().cont.len()); }
-                let (r, then) = uc.get_data_mut().cont.pop().unwrap_or((0, None));
+                let (r, then, saved_x20) = uc.get_data_mut().cont.pop().unwrap_or((0, None, 0));
+                uc.reg_write(R::X20, saved_x20).ok();
                 match then {
                     Some(h) => { let a = h(uc); apply(uc, a, r); }
                     None => { uc.reg_write(R::X17, r).ok(); }
