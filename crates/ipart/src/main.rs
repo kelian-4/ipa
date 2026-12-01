@@ -11,6 +11,8 @@ mod conn;
 mod host;
 mod swiftlib;
 mod render;
+mod car;
+mod res;
 
 use macho::{fmt_version, FixupKind, MachO};
 use std::{env, fs, process::exit};
@@ -66,6 +68,8 @@ fn main() {
     let trace = args.iter().any(|a| a == "--trace");
     let (ipa, exe) = load(path).unwrap_or_else(|e| { eprintln!("erreur: {e}"); exit(1) });
     let exe_path = exe_path(&ipa, path);
+    let symbols = args.iter().position(|a| a == "--symboles").and_then(|p| args.get(p + 1).cloned()).or_else(|| env::var("IPART_SYMBOLES").ok()).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    res::init(ipa.as_ref().and_then(|i| car::parse(&i.assets)).unwrap_or_default(), symbols);
     if let Some(i) = &ipa {
         let g = |k: &str| i.info.get(k).and_then(|v| v.as_string()).unwrap_or("?").to_string();
         println!("IPA : {}  id={}  version={}  minOS={}", i.app_dir, g("CFBundleIdentifier"), g("CFBundleShortVersionString"), g("MinimumOSVersion"));
@@ -74,6 +78,24 @@ fn main() {
     let m = MachO::parse(&exe).unwrap_or_else(|e| { eprintln!("Mach-O invalide: {e}"); exit(1) });
     match cmd {
         "inspect" => print_macho(&m),
+        "assets" => {
+            let Some(i) = &ipa else { eprintln!("une archive .ipa est nécessaire"); exit(1) };
+            let Some(cat) = car::parse(&i.assets) else { eprintln!("Assets.car absent ou illisible"); exit(1) };
+            let out = args.iter().position(|a| a == "--sortie").and_then(|p| args.get(p + 1));
+            if let Some(d) = out { fs::create_dir_all(d).ok(); }
+            for (n, it) in cat.items.iter().enumerate() {
+                let kind = match &it.data {
+                    car::Data::Svg(b) => format!("vecteur {} octets", b.len()),
+                    car::Data::Bitmap { .. } => "raster".to_string(),
+                    car::Data::Absent(why) => format!("non décodé : {why}"),
+                };
+                println!("{:<40} @{}x {}x{}  {kind}", it.name, it.scale, it.width, it.height);
+                if let (Some(d), Some(px)) = (out, car::render_item(it, 256.0, 256.0)) {
+                    let safe: String = it.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+                    car::save_png(&px, &format!("{d}/{n:03}-{safe}.png")).ok();
+                }
+            }
+        }
         "imports" => {
             let cf = m.chained_fixups().ok().flatten().unwrap_or_else(|| { eprintln!("pas de fixups chaînés"); exit(1) });
             for (loc, f) in &cf.fixups {

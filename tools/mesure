@@ -63,9 +63,9 @@ def premiere(regex, texte):
     return m.group(1).strip() if m else ""
 
 
-def mesurer(ipa, binaire, sortie, display, delai):
+def mesurer(ipa, binaire, sortie, display, delai, symboles=None):
     nom = os.path.splitext(os.path.basename(ipa))[0]
-    res = {"app": nom, "etat": ETATS[0], "cause": "", "imports": [], "crash": "", "capture": ""}
+    res = {"app": nom, "etat": ETATS[0], "cause": "", "imports": [], "crash": "", "capture": "", "manques": []}
     rc, out, err = lancer([binaire, "inspect", ipa], delai=60)
     if rc != 0:
         res["cause"] = (err.strip().splitlines() or ["inspection impossible"])[0]
@@ -88,7 +88,9 @@ def mesurer(ipa, binaire, sortie, display, delai):
         res["etat"] = ETATS[2]
     if display is not None:
         brut = os.path.join(sortie, nom + ".rgb")
-        rc2, _, err2 = lancer([binaire, "gui", ipa, "--shot", brut], env={"DISPLAY": f":{display}"}, delai=delai)
+        extra = ["--symboles", symboles] if symboles else []
+        rc2, _, err2 = lancer([binaire, "gui", ipa, "--shot", brut] + extra, env={"DISPLAY": f":{display}"}, delai=delai)
+        res["manques"] = sorted(set(re.findall(r"^\[manque\] (.+)$", err2, re.M)))
         if os.path.exists(brut):
             rgb = open(brut, "rb").read()
             os.remove(brut)
@@ -112,10 +114,11 @@ def mesurer(ipa, binaire, sortie, display, delai):
 
 
 def tableau(resultats):
-    l = ["| App | État | Cause bloquante | Imports non implémentés | Capture |", "|---|---|---|---|---|"]
+    l = ["| App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |", "|---|---|---|---|---|---|"]
     for r in resultats:
         imps = ", ".join(f"`{i}`" for i in r["imports"][:3]) or "-"
-        l.append(f"| {r['app']} | {r['etat']} | {r['cause'] or '-'} | {imps} | {os.path.basename(r['capture']) or '-'} |")
+        mq = ", ".join(f"`{m}`" for m in r["manques"]) or "-"
+        l.append(f"| {r['app']} | {r['etat']} | {r['cause'] or '-'} | {imps} | {os.path.basename(r['capture']) or '-'} | {mq} |")
     return "\n".join(l)
 
 
@@ -127,6 +130,7 @@ def principal():
     ap.add_argument("--delai", type=int, default=120)
     ap.add_argument("--ecrire", default=None)
     ap.add_argument("--sans-capture", action="store_true")
+    ap.add_argument("--symboles", default=None)
     a = ap.parse_args()
     racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     binaire = a.bin or next((p for p in (os.path.join(racine, "target/release/ipart"), os.path.join(racine, "target/debug/ipart")) if os.path.exists(p)), None)
@@ -139,7 +143,7 @@ def principal():
     resultats = []
     try:
         for ipa in ipas:
-            resultats.append(mesurer(ipa, binaire, a.sortie, num if xv else None, a.delai))
+            resultats.append(mesurer(ipa, binaire, a.sortie, num if xv else None, a.delai, a.symboles))
     finally:
         if xv:
             xv.terminate()

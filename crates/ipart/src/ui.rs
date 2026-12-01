@@ -92,7 +92,7 @@ fn add_mod(uc: &mut Uc, name: &str) {
 }
 
 pub fn lookup(name: &str) -> Option<Handler> {
-    if !name.starts_with("_$s7SwiftUI") && !name.starts_with("_swift_getOpaque") { return None; }
+    if !name.starts_with("_$s7SwiftUI") && !name.starts_with("_swift_getOpaque") && !name.starts_with("_$s21DeveloperToolsSupport13ImageResourceV4name6bundle") { return None; }
     Some(match name {
         "_swift_getOpaqueTypeConformance" | "_swift_getOpaqueTypeConformance2" => |uc| {
             let key = "opaque_wt".to_string();
@@ -113,7 +113,16 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("9AlignmentV8trailing") => |_| Action::Ret2(1, 4),
         n if n.contains("5ImageV10systemName") => |uc| {
             let s = swift_string(uc, x(uc, 0), x(uc, 1));
-            Action::Ret(new_node(uc, "Image", &s, vec![]))
+            let p = new_node(uc, "Image", &s, vec![]);
+            if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.mods.push("symbole".into()); }
+            Action::Ret(p)
+        },
+        n if n.contains("13ImageResourceV4name6bundle") => |_| Action::Void,
+        n if n.contains("5ImageV_6bundle") || n.contains("5ImageVyAC21DeveloperToolsSupport0C8ResourceVcfC") => |uc| {
+            let s = swift_string(uc, x(uc, 0), x(uc, 1));
+            let p = new_node(uc, "Image", &s, vec![]);
+            if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.mods.push("asset".into()); }
+            Action::Ret(p)
         },
         n if n.contains("4FontV6system4size") => |uc| {
             let sz = uc.reg_read(R::D0).unwrap_or(0);

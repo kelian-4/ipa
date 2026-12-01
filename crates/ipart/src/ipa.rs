@@ -5,6 +5,7 @@ pub struct Ipa {
     pub info: plist::Dictionary,
     pub exe_name: String,
     pub exe: Vec<u8>,
+    pub assets: Vec<u8>,
     pub frameworks: Vec<String>,
     pub has_fairplay_dir: bool,
 }
@@ -37,6 +38,7 @@ pub fn open(bytes: &[u8]) -> Result<Ipa, Box<dyn std::error::Error>> {
         .ok_or("CFBundleExecutable absent")?
         .to_string();
     let exe = read(&format!("{app_dir}{exe_name}"))?;
+    let assets = read(&format!("{app_dir}Assets.car")).unwrap_or_default();
     let fw_prefix = format!("{app_dir}Frameworks/");
     let mut frameworks: Vec<String> = names
         .iter()
@@ -48,5 +50,5 @@ pub fn open(bytes: &[u8]) -> Result<Ipa, Box<dyn std::error::Error>> {
     frameworks.sort();
     frameworks.dedup();
     let has_fairplay_dir = names.iter().any(|n| n.starts_with(&format!("{app_dir}SC_Info/")));
-    Ok(Ipa { app_dir, info, exe_name, exe, frameworks, has_fairplay_dir })
+    Ok(Ipa { app_dir, info, exe_name, exe, assets, frameworks, has_fairplay_dir })
 }

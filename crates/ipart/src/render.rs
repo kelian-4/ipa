@@ -139,6 +139,23 @@ impl Canvas {
         let i = (y as usize * self.w + x as usize) * 4;
         for k in 0..3 { self.px[i + k] = (self.px[i + k] as f32 * (1.0 - a) + c[k] as f32 * a) as u8; }
     }
+    pub fn blit(&mut self, px: &crate::car::Pixels, x: f64, y: f64, tint: Option<[u8; 3]>) {
+        let (x0, y0) = ((x * self.scale as f64).round() as i64, (y * self.scale as f64).round() as i64);
+        for iy in 0..px.height as i64 {
+            for ix in 0..px.width as i64 {
+                let (dx, dy) = (x0 + ix, y0 + iy);
+                if dx < 0 || dy < 0 || dx as usize >= self.w || dy as usize >= self.h { continue; }
+                let s = ((iy as u32 * px.width + ix as u32) * 4) as usize;
+                let a = px.rgba[s + 3] as u32;
+                if a == 0 { continue; }
+                let d = (dy as usize * self.w + dx as usize) * 4;
+                for k in 0..3 {
+                    let src = match tint { Some(c) => c[k] as u32 * a / 255, None => px.rgba[s + k] as u32 };
+                    self.px[d + k] = (src + self.px[d + k] as u32 * (255 - a) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
     pub fn rrect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, c: [u8; 3], fill: bool, stroke: f64) {
         let s = self.scale as f64;
         let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
@@ -289,6 +306,7 @@ impl<'a> Layout<'a> {
                         let w = text_width(f, &l.text, s2.size);
                         if w <= avail { (w, s2.size as f64 * 1.25) } else { (avail, s2.size as f64 * 1.25 * (w / avail).ceil()) }
                     }
+                    "Image" if l.mods.iter().any(|m| m == "asset") => crate::res::asset_size(&l.text).map(|(w, h)| (w as f64, h as f64)).unwrap_or((0.0, 0.0)),
                     "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
                     "Shape" => (9.0, 9.0),
                     "TextField" => (avail, 40.0),
@@ -357,7 +375,21 @@ impl<'a> Layout<'a> {
                         let tx = x + ((w - tw) / 2.0).max(0.0);
                         cv.text(f, &l.text, tx, y + s2.size as f64 * 1.0, s2.size, col);
                     }
-                    "Image" => {}
+                    "Image" if l.mods.iter().any(|m| m == "asset") => {
+                        let k = cv.scale as f64;
+                        if let Some(p) = crate::res::asset(&l.text, (w.max(h) * k).ceil() as u32) {
+                            let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
+                            cv.blit(&p, x + (w - iw) / 2.0, y + (h - ih) / 2.0, None);
+                        }
+                    }
+                    "Image" => {
+                        let k = cv.scale as f64;
+                        let side = s2.size as f64 * 1.2;
+                        if let Some(p) = crate::res::symbol(&l.text, (side * k).ceil() as u32) {
+                            let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
+                            cv.blit(&p, x + (w - iw) / 2.0, y + (h - ih) / 2.0, Some(col));
+                        }
+                    }
                     "Shape" => {
                         let base = l.text.split('@').next().unwrap_or("");
                         let c = match base {
@@ -382,6 +414,13 @@ impl<'a> Layout<'a> {
                     "Label" => {
                         let is = s2.size as f64 * 1.3;
                         let c2 = if s2.prominent && st.prominent { [255, 255, 255] } else { [0, 122, 255] };
+                        if let Some(name) = l.mods.iter().find_map(|m| m.strip_prefix("icone:")) {
+                            let k = cv.scale as f64;
+                            if let Some(p) = crate::res::symbol(name, (is * k).ceil() as u32) {
+                                let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
+                                cv.blit(&p, x + (is - iw) / 2.0, y + (s2.size as f64 * 1.3 - ih) / 2.0, Some(c2));
+                            }
+                        }
                         cv.text(f, &l.text, x + is + 8.0, y + s2.size as f64 * 1.0, s2.size, c2);
                     }
                     _ => {}
@@ -448,4 +487,19 @@ pub fn save_png(cv: &Canvas, path: &str) -> std::io::Result<()> {
         data[i * 4 + 3] = 255;
     }
     wr.write_image_data(&data).map_err(std::io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tinted_blit_uses_the_mask_alpha_and_the_given_color() {
+        let mut cv = Canvas::new(4, 4, 1.0);
+        let mask = crate::car::Pixels { width: 2, height: 2, rgba: vec![0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255] };
+        cv.blit(&mask, 1.0, 1.0, Some([10, 20, 30]));
+        assert_eq!(&cv.px[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 3], &[10, 20, 30]);
+        assert_eq!(&cv.px[(1 * 4 + 2) * 4..(1 * 4 + 2) * 4 + 3], &[255, 255, 255]);
+        assert_eq!(&cv.px[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 3], &[10, 20, 30]);
+    }
 }
