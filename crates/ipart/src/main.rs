@@ -69,7 +69,16 @@ fn main() {
     let (ipa, exe) = load(path).unwrap_or_else(|e| { eprintln!("erreur: {e}"); exit(1) });
     let exe_path = exe_path(&ipa, path);
     let symbols = args.iter().position(|a| a == "--symboles").and_then(|p| args.get(p + 1).cloned()).or_else(|| env::var("IPART_SYMBOLES").ok()).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-    res::init(ipa.as_ref().and_then(|i| car::parse(&i.assets)).unwrap_or_default(), symbols);
+    let info = ipa.as_ref().map(|i| i.info.iter().filter_map(|(k, v)| {
+        let text = match v {
+            plist::Value::String(s) => s.clone(),
+            plist::Value::Integer(n) => n.to_string(),
+            plist::Value::Boolean(b) => (*b as u8).to_string(),
+            _ => return None,
+        };
+        Some((k.clone(), text))
+    }).collect()).unwrap_or_default();
+    res::init(ipa.as_ref().and_then(|i| car::parse(&i.assets)).unwrap_or_default(), symbols, info);
     if let Some(i) = &ipa {
         let g = |k: &str| i.info.get(k).and_then(|v| v.as_string()).unwrap_or("?").to_string();
         println!("IPA : {}  id={}  version={}  minOS={}", i.app_dir, g("CFBundleIdentifier"), g("CFBundleShortVersionString"), g("MinimumOSVersion"));

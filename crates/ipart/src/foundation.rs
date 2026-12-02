@@ -11,6 +11,7 @@ pub enum HObj {
     Url(String),
     Data(Vec<u8>),
     FileManager,
+    Bundle,
 }
 
 pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
@@ -19,6 +20,17 @@ pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
     wr_u64(uc, p, c);
     uc.get_data_mut().objc.hobjs.insert(p, o);
     p
+}
+
+pub fn url_append(uc: &mut Uc, base: u64, component: &str, directory: bool) -> u64 {
+    let current = match uc.get_data_mut().objc.hobjs.get(&base) { Some(HObj::Url(u)) => u.clone(), _ => String::new() };
+    let joined = format!("{}/{}{}", current.trim_end_matches('/'), component.trim_matches('/'), if directory { "/" } else { "" });
+    new_obj(uc, "NSURL", HObj::Url(joined))
+}
+
+pub fn empty_dictionary(uc: &mut Uc) -> u64 {
+    let found = uc.get_data_mut().data_names.iter().find(|(_, n)| n.as_str() == "_swiftEmptyDictionarySingleton").map(|(a, _)| *a);
+    found.unwrap_or_else(|| alloc(uc, 0x40, 16))
 }
 
 pub fn new_str(uc: &mut Uc, s: &str) -> u64 {
@@ -206,7 +218,31 @@ pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> 
             let u = new_obj(uc, "NSURL", HObj::Url(format!("file:///var/mobile/Containers/Data/Application/APP/{dir}/")));
             Action::Ret(new_obj(uc, "NSArray", HObj::Arr(vec![u])))
         }
-        ("NSFileManager", false, "fileExistsAtPath:") | ("NSFileManager", false, "fileExistsAtPath:isDirectory:") => Action::Ret(0),
+        ("NSFileManager", false, "fileExistsAtPath:") | ("NSFileManager", false, "fileExistsAtPath:isDirectory:") => {
+            let p = str_of(uc, a2).unwrap_or_default();
+            Action::Ret(uc.get_data_mut().objc.dirs.contains(p.trim_end_matches('/')) as u64)
+        }
+        ("NSFileManager", false, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:") => {
+            let u = match uc.get_data_mut().objc.hobjs.get(&a2) { Some(HObj::Url(u)) => u.trim_start_matches("file://").trim_end_matches('/').to_string(), _ => return None };
+            uc.get_data_mut().objc.dirs.insert(u);
+            Action::Ret(1)
+        }
+        ("NSFileManager", false, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:") => {
+            let p = str_of(uc, a2).unwrap_or_default();
+            uc.get_data_mut().objc.dirs.insert(p.trim_end_matches('/').to_string());
+            Action::Ret(1)
+        }
+        ("NSFileManager", false, "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") | ("NSFileManager", false, "contentsOfDirectoryAtPath:error:") => {
+            Action::Ret(new_obj(uc, "NSArray", HObj::Arr(vec![])))
+        }
+        ("NSBundle", false, "infoDictionary") => {
+            let mut entries = vec![];
+            for (k, v) in crate::res::info_all() {
+                let (kk, vv) = (new_str(uc, &k), new_str(uc, &v));
+                entries.push((kk, vv));
+            }
+            Action::Ret(new_obj(uc, "NSDictionary", HObj::Dict(entries)))
+        }
         ("NSURL", false, "path") => {
             let u = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Url(u)) => u.clone(), _ => return None };
             Action::Ret(new_str(uc, u.trim_start_matches("file://")))
@@ -218,6 +254,27 @@ pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> 
         ("NSURL", true, "fileURLWithPath:") => {
             let p = str_of(uc, a2).unwrap_or_default();
             Action::Ret(new_obj(uc, "NSURL", HObj::Url(format!("file://{p}"))))
+        }
+        ("NSBundle", true, "mainBundle") => {
+            if let Some(p) = uc.get_data_mut().objc.main_bundle { return Some(Action::Ret(p)); }
+            let p = new_obj(uc, "NSBundle", HObj::Bundle);
+            uc.get_data_mut().objc.main_bundle = Some(p);
+            Action::Ret(p)
+        }
+        ("NSBundle", false, "bundleIdentifier") => match crate::res::info("CFBundleIdentifier") {
+            Some(s) => Action::Ret(new_str(uc, &s)),
+            None => Action::Ret(0),
+        },
+        ("NSBundle", false, "objectForInfoDictionaryKey:") => {
+            let k = str_of(uc, a2).unwrap_or_default();
+            match crate::res::info(&k) {
+                Some(s) => Action::Ret(new_str(uc, &s)),
+                None => Action::Ret(0),
+            }
+        }
+        ("NSBundle", false, "bundlePath") | ("NSBundle", false, "resourcePath") => {
+            let exe = crate::res::info("CFBundleExecutable").unwrap_or_default();
+            Action::Ret(new_str(uc, &format!("{}/{exe}.app", crate::BUNDLE_ROOT)))
         }
         ("NSRunLoop", true, "mainRunLoop") | ("NSRunLoop", true, "currentRunLoop") => {
             if let Some(p) = uc.get_data_mut().objc.run_loop { return Some(Action::Ret(p)); }

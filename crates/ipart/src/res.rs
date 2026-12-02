@@ -6,14 +6,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct Resources {
     pub catalog: Catalog,
     pub symbols: Option<PathBuf>,
+    pub info: HashMap<String, String>,
 }
 
 static RESOURCES: OnceLock<Resources> = OnceLock::new();
 static MISSING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static CACHE: OnceLock<Mutex<HashMap<(String, u32), Option<Arc<Pixels>>>>> = OnceLock::new();
 
-pub fn init(catalog: Catalog, symbols: Option<PathBuf>) {
-    let _ = RESOURCES.set(Resources { catalog, symbols });
+pub fn init(catalog: Catalog, symbols: Option<PathBuf>, info: HashMap<String, String>) {
+    let _ = RESOURCES.set(Resources { catalog, symbols, info });
+}
+
+pub fn info_all() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = RESOURCES.get().map(|r| r.info.iter().map(|(k, x)| (k.clone(), x.clone())).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub fn info(key: &str) -> Option<String> {
+    RESOURCES.get().and_then(|r| r.info.get(key).cloned())
 }
 
 pub fn missing(kind: &str, name: &str) {

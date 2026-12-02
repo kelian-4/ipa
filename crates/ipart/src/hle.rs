@@ -617,7 +617,18 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out + 0x18, 0xA55A_0002);
             Action::Void
         },
-        "_$s10Foundation3URLV22appendingPathComponentyACSSF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(s) },
+        "_$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF" => |uc| {
+            let (base, comp, dir) = (uc.reg_read(R::X20).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)), x(uc, 2) & 1 == 1);
+            Action::Ret(crate::foundation::url_append(uc, base, &comp, dir))
+        },
+        n if n.starts_with("_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveC") => |uc| Action::Ret(crate::foundation::empty_dictionary(uc)),
+        "_$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(s) },
+        "_$s10Foundation22_convertNSErrorToErrorys0E0_pSo0C0CSgF" => |uc| { let e = x(uc, 0); Action::Ret(e) },
+        n if n.starts_with("_$ss15_print_unlocked") => |_| Action::Void,
+        "_$s10Foundation3URLV22appendingPathComponentyACSSF" => |uc| {
+            let (base, comp) = (uc.reg_read(R::X20).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)));
+            Action::Ret(crate::foundation::url_append(uc, base, &comp, false))
+        },
         "_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC" => |uc| { uc.reg_write(R::X21, 0).ok(); Action::Ret2(0, 0xc000_0000_0000_0000) },
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
@@ -914,14 +925,16 @@ pub fn make_meta(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32]) ->
 pub fn make_meta_at(uc: &mut Uc, desc: u64, size: u64, align: u64, offs: &[u32], start: u64) -> u64 {
     let block = alloc(uc, 0x200, 16);
     fill_meta(uc, block, size, align, desc);
-    let m = block + 0x80;
+    let m = block + META_OFFSET;
     if desc == 0 && std::env::var("IPART_MK").is_ok() { let cn = uc.get_data_mut().cur_name.clone(); eprintln!("[mk0] {m:#x} size={size} align={align} par {cn}"); }
     for (i, o) in offs.iter().enumerate() { uc.mem_write(m + start + i as u64 * 4, &o.to_le_bytes()).ok(); }
     m
 }
 
+pub const META_OFFSET: u64 = 0x80;
+
 fn fill_meta(uc: &mut Uc, block: u64, size: u64, align: u64, desc: u64) {
-    let m = block + 0x80;
+    let m = block + META_OFFSET;
     let h = uc.get_data_mut();
     let (copy, destroy, tag, inject) = (h.stub_by_name["__vw_copy"], h.stub_by_name["__vw_destroy"], h.stub_by_name["__vw_enumtag"], h.stub_by_name["__vw_inject"]);
     let (getsp, storesp) = (h.stub_by_name["__vw_getsp"], h.stub_by_name["__vw_storesp"]);
@@ -2061,7 +2074,7 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
             "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
             _ => continue,
         };
-        fill_meta(uc, addr, size, align, 0);
+        fill_meta(uc, addr - META_OFFSET, size, align, 0);
     }
 }
 
