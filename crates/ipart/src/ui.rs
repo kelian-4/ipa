@@ -67,10 +67,35 @@ fn find_node(uc: &mut Uc) -> Option<u64> {
     cands.into_iter().find(|c| h.nodes.contains_key(c))
 }
 
+const STORAGE_STRING: u64 = 0xA55A_0001;
+const STORAGE_WORD: u64 = 0xA55A_0002;
+const STORAGE_BOOL: u64 = 0xA55A_0003;
+const ENVIRONMENT_OBJECT: u64 = 0xE17E_0001;
+
+#[derive(Debug, PartialEq)]
+enum StorageKind { Bool, Int, Double, Text }
+
+fn storage_value_kind(name: &str) -> Option<StorageKind> {
+    let at = name.find("ACy")? + 3;
+    let tail = &name[at..];
+    let end = tail.find('G')?;
+    match &tail[..end] {
+        "Sb" => Some(StorageKind::Bool),
+        "Si" => Some(StorageKind::Int),
+        "Sd" => Some(StorageKind::Double),
+        "SS" => Some(StorageKind::Text),
+        _ => None,
+    }
+}
+
 fn pass_self(uc: &mut Uc) {
+    pass_self_with(uc, R::X1);
+}
+
+fn pass_self_with(uc: &mut Uc, meta_reg: R) {
     let out = uc.reg_read(R::X8).unwrap();
     let selfp = uc.reg_read(R::X20).unwrap();
-    let m = uc.reg_read(R::X1).unwrap_or(0);
+    let m = uc.reg_read(meta_reg).unwrap_or(0);
     let sz = if m > 0x2_0000_0000 { size_of_meta(uc, m) } else { 8 }.min(65536) as usize;
     let mut b = vec![0u8; sz];
     uc.mem_read(selfp, &mut b).ok();
@@ -231,9 +256,41 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.mem_write(dst, &b).ok();
             Action::Void
         },
-        n if n.contains("10AppStorageV12wrappedValuexvg") => |uc| {
+        n if n.contains("10AppStorageV12wrappedValue_5store") || n.contains("12SceneStorageV12wrappedValue_") => |uc| {
+            let name = uc.get_data_mut().cur_name.clone();
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (kind, marker) = match storage_value_kind(&name) {
+                Some(StorageKind::Bool) => (0, STORAGE_BOOL),
+                Some(StorageKind::Int) => (0, STORAGE_WORD),
+                _ => return Action::Ret(0),
+            };
+            let value = if kind == 0 && marker == STORAGE_BOOL { x(uc, 0) & 1 } else { x(uc, 0) };
+            let base = if out != 0 { out } else { alloc(uc, 64, 16) };
+            uc.mem_write(base, &[0u8; 64]).ok();
+            wr_u64(uc, base, value);
+            wr_u64(uc, base + 0x18, marker);
+            if out != 0 { Action::Void } else { Action::Ret(base) }
+        },
+        n if n.contains("11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC") => |uc| {
+            let (meta, out) = (x(uc, 0), uc.reg_read(R::X8).unwrap_or(0));
+            if out != 0 {
+                wr_u64(uc, out, meta);
+                wr_u64(uc, out + 8, ENVIRONMENT_OBJECT);
+                Action::Void
+            } else {
+                Action::Ret2(meta, ENVIRONMENT_OBJECT)
+            }
+        },
+        n if n.contains("ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF") => |uc| {
+            let (obj, meta) = (x(uc, 0), x(uc, 2));
+            if obj != 0 { uc.get_data_mut().env_by_type.insert(meta, obj); }
+            pass_self(uc);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE8onChange2of7initial_") => |uc| { pass_self_with(uc, R::X4); Action::Void },
+        n if n.contains("10AppStorageV12wrappedValuexvg") || n.contains("12SceneStorageV12wrappedValuexvg") => |uc| {
             let (selfp, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
-            let n = match rd_u64(uc, selfp + 0x18) { 0xA55A_0001 => 16, 0xA55A_0002 => 8, _ => 16 };
+            let n = match rd_u64(uc, selfp + 0x18) { STORAGE_STRING => 16, STORAGE_WORD => 8, STORAGE_BOOL => 1, _ => 16 };
             let mut b = vec![0u8; n];
             uc.mem_read(selfp, &mut b).ok();
             uc.mem_write(out, &b).ok();
@@ -348,4 +405,17 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_value_type_is_read_from_the_mangled_initializer() {
+        assert_eq!(storage_value_kind("_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySbGSb_SSSo14NSUserDefaultsCSgtcSbRszlufC"), Some(StorageKind::Bool));
+        assert_eq!(storage_value_kind("_$s7SwiftUI12SceneStorageV12wrappedValue_ACySiGSi_SStcSiRszlufC"), Some(StorageKind::Int));
+        assert_eq!(storage_value_kind("_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufC"), Some(StorageKind::Double));
+        assert_eq!(storage_value_kind("_$s7SwiftUI10AppStorageV12wrappedValue_5storeACyxGxSS"), None);
+    }
 }
