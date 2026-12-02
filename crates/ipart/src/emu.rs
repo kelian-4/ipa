@@ -133,6 +133,10 @@ fn stub_code(idx: u32) -> [u8; 16] {
     o
 }
 
+pub fn is_type_metadata_symbol(raw: &str) -> bool {
+    raw.strip_prefix('_').and_then(|n| n.strip_prefix("$s")).map_or(false, |n| n.ends_with('N') && !n.ends_with("Mn") && !n.ends_with("Ma"))
+}
+
 fn is_data_symbol(raw: &str) -> bool {
     let n = raw.strip_prefix('_').unwrap_or(raw);
     if n.starts_with("OBJC_CLASS_$_") || n.starts_with("OBJC_METACLASS_$_") || n.starts_with("OBJC_EHTYPE_$_") { return true; }
@@ -188,7 +192,7 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
                     afps.push((a, stub));
                     a
                 } else if is_data_symbol(&imp.name) {
-                    let a = data_next;
+                    let a = data_next + if is_type_metadata_symbol(&imp.name) { hle::META_OFFSET } else { 0 };
                     data_next += 0x100;
                     data_names.insert(a, imp.name.clone());
                     if imp.name.ends_with("WC") {
