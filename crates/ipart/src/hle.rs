@@ -53,6 +53,100 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_malloc" => |uc| { let n = x(uc, 0); Action::Ret(alloc(uc, n, 16)) },
         "_calloc" => |uc| { let n = x(uc, 0) * x(uc, 1); Action::Ret(alloc(uc, n, 16)) },
         "_free" => |_| Action::Void,
+        "_swift_slowAlloc" => |uc| {
+            let (n, mask) = (x(uc, 0), x(uc, 1));
+            let align = if mask == u64::MAX { 16 } else { (mask + 1).max(16) };
+            Action::Ret(alloc(uc, n.max(1), align))
+        },
+        "_swift_slowDealloc" => |_| Action::Void,
+        "_swift_willThrow" | "_swift_errorRelease" | "_swift_errorRetain" => |_| Action::Void,
+        "_$ss22_minimumMergeRunLengthyS2iF" => |uc| Action::Ret(minimum_merge_run_length(x(uc, 0))),
+        "_$s10Foundation4DateV21timeIntervalSince1970Sdvg" => |uc| {
+            let v = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)) + REFERENCE_DATE_UNIX;
+            uc.reg_write(R::D0, v.to_bits()).ok();
+            Action::Void
+        },
+        "_$s8Dispatch0A3QoSV7utilityACvgZ" => |_| Action::Ret2(3, 0),
+        "_$s10Foundation4UUIDVACycfC" => |uc| {
+            let (a, b) = fresh_uuid(uc);
+            Action::Ret2(a, b)
+        },
+        "_$s10Foundation4UUIDV10uuidStringSSvg" => |uc| {
+            let (a, b) = (x(uc, 0), x(uc, 1));
+            let s = format_uuid(a, b);
+            let (p, q) = make_swift_string(uc, &s);
+            Action::Ret2(p, q)
+        },
+        "_$s11Observation0A9RegistrarVACycfC" => |uc| {
+            let p = alloc(uc, 32, 16);
+            Action::Ret(p)
+        },
+        "_posix_memalign" => |uc| {
+            let (out, align, n) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            if align < 8 || !align.is_power_of_two() { return Action::Ret(22); }
+            let p = alloc(uc, n.max(1), align);
+            wr_u64(uc, out, p);
+            Action::Ret(0)
+        },
+        "_write" => |uc| {
+            let (fd, buf, n) = (x(uc, 0), x(uc, 1), x(uc, 2).min(1 << 24));
+            let mut b = vec![0u8; n as usize];
+            uc.mem_read(buf, &mut b).ok();
+            let h = uc.get_data_mut();
+            match fd {
+                1 => h.stdout.extend_from_slice(&b),
+                2 => h.stderr.extend_from_slice(&b),
+                _ => return Action::Ret(u64::MAX),
+            }
+            Action::Ret(n)
+        },
+        "_abort" => |uc| {
+            let h = uc.get_data_mut();
+            h.log.push("[abort] abort() appelé par l'app".into());
+            h.exit = Some(134);
+            uc.emu_stop().ok();
+            Action::Void
+        },
+        "_pthread_mutexattr_init" | "_pthread_mutexattr_settype" | "_pthread_mutexattr_destroy" | "_pthread_mutex_init" | "_pthread_mutex_destroy"
+        | "_pthread_mutex_lock" | "_pthread_mutex_unlock" | "_pthread_mutex_trylock" => |_| Action::Ret(0),
+        "__tlv_bootstrap" | "_tlv_get_addr" => |uc| {
+            let desc = x(uc, 0);
+            let off = rd_u64(uc, desc + 16);
+            let t = uc.get_data_mut().tls;
+            if t.block == 0 {
+                let block = alloc(uc, t.total.max(16), 16);
+                if t.data_size > 0 {
+                    let mut init = vec![0u8; t.data_size as usize];
+                    uc.mem_read(t.data_addr, &mut init).ok();
+                    uc.mem_write(block + (t.data_addr - t.start), &init).ok();
+                }
+                uc.get_data_mut().tls.block = block;
+            }
+            Action::Ret(uc.get_data_mut().tls.block + off)
+        },
+        "_setenv" => |uc| {
+            let (k, v, over) = (rd_cstr(uc, x(uc, 0)), rd_cstr(uc, x(uc, 1)), x(uc, 2) as u32 != 0);
+            if k.is_empty() || k.contains('=') { return Action::Ret(u64::MAX); }
+            let env = &mut uc.get_data_mut().environ;
+            if over || !env.contains_key(&k) { env.insert(k, v); }
+            Action::Ret(0)
+        },
+        "_unsetenv" => |uc| {
+            let k = rd_cstr(uc, x(uc, 0));
+            uc.get_data_mut().environ.remove(&k);
+            Action::Ret(0)
+        },
+        "_getenv" => |uc| {
+            let k = rd_cstr(uc, x(uc, 0));
+            match uc.get_data_mut().environ.get(&k).cloned() {
+                Some(v) => {
+                    let p = alloc(uc, v.len() as u64 + 1, 1);
+                    uc.mem_write(p, v.as_bytes()).ok();
+                    Action::Ret(p)
+                }
+                None => Action::Ret(0),
+            }
+        },
         "_realloc" => |uc| {
             let (old, n) = (x(uc, 0), x(uc, 1));
             let p = alloc(uc, n, 16);
@@ -99,6 +193,40 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_retain" | "_swift_release" | "_swift_bridgeObjectRetain" | "_swift_bridgeObjectRelease"
         | "_swift_unknownObjectRetain" | "_swift_unknownObjectRelease" | "_swift_beginAccess" | "_swift_endAccess" => |uc| Action::Ret(x(uc, 0)),
+        n if n.starts_with("_swift_retain_x") || n.starts_with("_swift_release_x") => |_| Action::Void,
+        "___isPlatformVersionAtLeast" => |uc| {
+            let want = (x(uc, 1), x(uc, 2), x(uc, 3));
+            Action::Ret(u64::from(want <= ENGINE_OS_VERSION))
+        },
+        n if task_priority(n).is_some() => |uc| {
+            let v = task_priority(&uc.get_data_mut().cur_name.clone()).unwrap_or(0x15);
+            Action::Ret(v)
+        },
+        "_$s7SwiftUI9LazyStateV12wrappedValuexvg" => |uc| {
+            let (this, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
+            let rec = rd_u64(uc, this);
+            let (f, ctx, cache, meta) = (rd_u64(uc, rec), rd_u64(uc, rec + 8), rd_u64(uc, rec + 16), rd_u64(uc, rec + 24));
+            let sz = size_of_meta(uc, meta).min(65536);
+            if cache != 0 {
+                let mut b = vec![0u8; sz as usize];
+                uc.mem_read(cache, &mut b).ok();
+                uc.mem_write(out, &b).ok();
+                return Action::Void;
+            }
+            let buf = alloc(uc, sz.max(8), 16);
+            wr_u64(uc, rec + 16, buf);
+            uc.get_data_mut().cont_slot = rec;
+            uc.get_data_mut().cont_ctx = out;
+            Action::Call { target: f, args: [0; 6], x8: buf, x20: ctx, then: Some(|uc| {
+                let (rec, out) = (uc.get_data_mut().cont_slot, uc.get_data_mut().cont_ctx);
+                let (cache, meta) = (rd_u64(uc, rec + 16), rd_u64(uc, rec + 24));
+                let sz = size_of_meta(uc, meta).min(65536);
+                let mut b = vec![0u8; sz as usize];
+                uc.mem_read(cache, &mut b).ok();
+                uc.mem_write(out, &b).ok();
+                Action::Void
+            }) }
+        },
         "_swift_once" => |uc| {
             let (pred, f, ctx) = (x(uc, 0), x(uc, 1), x(uc, 2));
             if rd_u64(uc, pred) as u32 == 0xffff_ffff || rd_u64(uc, pred) & 0xffff_ffff == 1 {
@@ -252,7 +380,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
-        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContext2" | "_swift_getTypeByMangledNameInContextInMetadataState" => |uc| {
+        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContext2" | "_swift_getTypeByMangledNameInContextInMetadataState" | "_swift_getTypeByMangledNameInContextInMetadataState2" => |uc| {
             let (n, l) = (x(uc, 0), x(uc, 1));
             let l = if l > 0x1000 { 0x21 } else { l };
             Action::Ret(meta_from_mangled(uc, n, l))
@@ -883,6 +1011,63 @@ fn real_leaf_size(name: &str) -> Option<u64> {
     T.iter().find(|(k, _)| name.contains(k)).map(|(_, v)| *v)
 }
 
+const REFERENCE_DATE_UNIX: f64 = 978_307_200.0;
+
+fn minimum_merge_run_length(mut count: u64) -> u64 {
+    while count >= 64 { count = count.div_ceil(2); }
+    count
+}
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn fresh_uuid(uc: &mut Uc) -> (u64, u64) {
+    let h = uc.get_data_mut();
+    h.uuid_counter += 1;
+    let mut st = h.now_ns ^ h.uuid_counter.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    let (mut a, mut b) = (splitmix(&mut st), splitmix(&mut st));
+    a = (a & 0xFFFF_FFFF_FFFF_0FFF) | 0x0000_0000_0000_4000;
+    b = (b & 0x3FFF_FFFF_FFFF_FFFF) | 0x8000_0000_0000_0000;
+    let bytes: Vec<u8> = a.to_be_bytes().into_iter().chain(b.to_be_bytes()).collect();
+    (u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..].try_into().unwrap()))
+}
+
+fn format_uuid(lo: u64, hi: u64) -> String {
+    let b: Vec<u8> = lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()).collect();
+    let h = |r: std::ops::Range<usize>| b[r].iter().map(|v| format!("{v:02X}")).collect::<String>();
+    format!("{}-{}-{}-{}-{}", h(0..4), h(4..6), h(6..8), h(8..10), h(10..16))
+}
+
+const ENGINE_OS_VERSION: (u64, u64, u64) = (18, 0, 0);
+
+fn task_priority(name: &str) -> Option<u64> {
+    let tail = name.strip_prefix("_$sScP")?.strip_suffix("ScPvgZ")?;
+    match tail.trim_start_matches(|c: char| c.is_ascii_digit()) {
+        "userInitiated" | "high" => Some(0x19),
+        "medium" => Some(0x15),
+        "utility" | "low" => Some(0x11),
+        "background" => Some(0x09),
+        _ => None,
+    }
+}
+
+fn lazy_state_layout(name: &str, sa: &[(u64, u64)]) -> Option<(u64, u64)> {
+    if sa.len() != 1 { return None; }
+    let storage = (sa[0].0.max(16) + 1, sa[0].1.max(8));
+    if name.contains("9LazyStateV7StorageOMn") {
+        Some(storage)
+    } else if name.contains("9LazyStateVMn") {
+        Some((align_up(storage.0, 8) + 8, storage.1))
+    } else {
+        None
+    }
+}
+
 fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     let key = format!("{d:x}{args:x?}");
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return *m; }
@@ -897,6 +1082,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     } else if name.contains("7SwiftUI5LabelVMn") && sa.len() == 2 {
         let off = align_up(sa[0].0, sa[1].1);
         (off + sa[1].0, sa[0].1.max(sa[1].1))
+    } else if let Some(l) = lazy_state_layout(&name, &sa) {
+        l
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
     } else if name.contains("GeometryReaderVMn") {
@@ -941,12 +1128,21 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     m
 }
 
+fn any_object_meta(uc: &mut Uc) -> u64 {
+    if let Some(m) = uc.get_data_mut().gmetas.get("AnyObject") { return *m; }
+    let m = make_meta(uc, 0, 8, 8, &[]);
+    uc.get_data_mut().meta_list.push((m, "AnyObject".into()));
+    uc.get_data_mut().gmetas.insert("AnyObject".into(), m);
+    m
+}
+
 pub fn has_xi(uc: &mut Uc, inner: u64) -> bool {
     let (s, a) = meta_size_align(uc, inner);
     let name = type_name(uc, inner);
     is_class_meta(uc, inner)
         || (s == 16 && a == 8 && !uc.get_data_mut().gargs.contains_key(&inner))
         || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
+        || name == "AnyObject"
         || (s == 1 && name.contains("Sb"))
         || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn")
 }
@@ -1071,6 +1267,18 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             let first = metas.first().copied().unwrap_or(0);
             uc.get_data_mut().pending.extend(metas.into_iter().skip(1));
             first
+        }
+        b'y' if byte_at(uc, *pos + 1) == b'X' && byte_at(uc, *pos + 2) == b'l' => {
+            *pos += 3;
+            any_object_meta(uc)
+        }
+        b'y' if byte_at(uc, *pos + 1) == b'p' => {
+            *pos += 2;
+            make_meta(uc, 0, 32, 8, &[])
+        }
+        b'y' if byte_at(uc, *pos + 1) == b't' => {
+            *pos += 2;
+            make_meta(uc, 0, 0, 1, &[])
         }
         b'S' => {
             let k = byte_at(uc, *pos + 1);
@@ -1854,5 +2062,34 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
             _ => continue,
         };
         fill_meta(uc, addr, size, align, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_run_length_stays_between_half_and_full_window() {
+        assert_eq!(minimum_merge_run_length(10), 10);
+        assert_eq!(minimum_merge_run_length(63), 63);
+        for c in [64u64, 65, 100, 1000, 123_456] {
+            let r = minimum_merge_run_length(c);
+            assert!((32..64).contains(&r), "{c} -> {r}");
+        }
+    }
+
+    #[test]
+    fn uuid_text_has_the_canonical_shape_and_version_bits() {
+        let lo = u64::from_le_bytes([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0x4d, 0xef]);
+        let hi = u64::from_le_bytes([0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+        assert_eq!(format_uuid(lo, hi), "12345678-9ABC-4DEF-8011-223344556677");
+    }
+
+    #[test]
+    fn task_priorities_use_the_documented_raw_values() {
+        assert_eq!(task_priority("_$sScP13userInitiatedScPvgZ"), Some(0x19));
+        assert_eq!(task_priority("_$sScP10backgroundScPvgZ"), Some(0x09));
+        assert_eq!(task_priority("_$sScP7unknownScPvgZ"), None);
     }
 }

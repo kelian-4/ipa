@@ -16,6 +16,17 @@ const MARK: u64 = 0x7fff;
 #[derive(Default, Clone)]
 pub struct AppState { pub meta: u64, pub wt: u64, pub self_buf: u64, pub ret_buf: u64, pub content_fn: u64, pub content_ctx: u64, pub content_meta: u64, pub root_buf: u64 }
 
+#[derive(Default, Clone, Copy)]
+pub struct TlsTemplate { pub start: u64, pub data_addr: u64, pub data_size: u64, pub total: u64, pub block: u64 }
+
+fn tls_template(m: &MachO) -> TlsTemplate {
+    let secs: Vec<&macho::Section> = m.segments.iter().flat_map(|s| s.sections.iter()).filter(|x| x.sectname == "__thread_data" || x.sectname == "__thread_bss").collect();
+    let Some(start) = secs.iter().map(|x| x.addr).min() else { return TlsTemplate::default() };
+    let end = secs.iter().map(|x| x.addr + x.size).max().unwrap_or(start);
+    let data = secs.iter().find(|x| x.sectname == "__thread_data");
+    TlsTemplate { start, data_addr: data.map(|d| d.addr).unwrap_or(0), data_size: data.map(|d| d.size).unwrap_or(0), total: end - start, block: 0 }
+}
+
 pub struct Host {
     pub data_names: HashMap<u64, String>,
     pub stub_by_name: HashMap<String, u64>,
@@ -65,6 +76,10 @@ pub struct Host {
     pub types_section: (u64, u64),
     pub meta_list: Vec<(u64, String)>,
     pub env_objs: Vec<u64>,
+    pub environ: HashMap<String, String>,
+    pub tls: TlsTemplate,
+    pub uuid_counter: u64,
+    pub env_by_type: HashMap<u64, u64>,
     pub class_metas: HashMap<u64, u64>,
     pub exit: Option<i32>,
     pub stdout: Vec<u8>,
@@ -82,7 +97,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], opaque_flag: false, pending: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), environ: HashMap::new(), tls: TlsTemplate::default(), uuid_counter: 0, env_by_type: HashMap::new(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -216,6 +231,7 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
         h.objc.classlist = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.proto_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_proto").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.types_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_types").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
+        h.tls = tls_template(m);
         h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
     }
 
