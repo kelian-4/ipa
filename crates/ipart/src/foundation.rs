@@ -12,6 +12,7 @@ pub enum HObj {
     Data(Vec<u8>),
     FileManager,
     Bundle,
+    Service,
 }
 
 pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
@@ -22,10 +23,35 @@ pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
     p
 }
 
+fn singleton(uc: &mut Uc, class: &'static str) -> u64 {
+    if let Some(p) = uc.get_data_mut().objc.singletons.get(class) { return *p; }
+    let p = new_obj(uc, class, HObj::Service);
+    uc.get_data_mut().objc.singletons.insert(class, p);
+    p
+}
+
 pub fn url_append(uc: &mut Uc, base: u64, component: &str, directory: bool) -> u64 {
     let current = match uc.get_data_mut().objc.hobjs.get(&base) { Some(HObj::Url(u)) => u.clone(), _ => String::new() };
     let joined = format!("{}/{}{}", current.trim_end_matches('/'), component.trim_matches('/'), if directory { "/" } else { "" });
     new_obj(uc, "NSURL", HObj::Url(joined))
+}
+
+pub fn sandbox_file(path: &str) -> Option<std::path::PathBuf> {
+    if path.split('/').any(|c| c == "..") { return None; }
+    let id = crate::res::info("CFBundleIdentifier").unwrap_or_else(|| "app".into());
+    Some(std::env::temp_dir().join("ipart-sandbox").join(id).join(path.trim_start_matches('/')))
+}
+
+pub fn write_url_value(uc: &mut Uc, out: u64, obj: u64) {
+    wr_u64(uc, out, obj);
+    wr_u64(uc, out + 8, 0);
+}
+
+pub fn url_path(uc: &Uc, obj: u64) -> String {
+    match uc.get_data().objc.hobjs.get(&obj) {
+        Some(HObj::Url(u)) => u.strip_prefix("file://").unwrap_or(u).to_string(),
+        _ => String::new(),
+    }
 }
 
 pub fn empty_dictionary(uc: &mut Uc) -> u64 {
@@ -255,6 +281,20 @@ pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> 
             let p = str_of(uc, a2).unwrap_or_default();
             Action::Ret(new_obj(uc, "NSURL", HObj::Url(format!("file://{p}"))))
         }
+        ("NSProcessInfo", true, "processInfo") => Action::Ret(singleton(uc, "NSProcessInfo")),
+        ("NSNotificationCenter", true, "defaultCenter") => Action::Ret(singleton(uc, "NSNotificationCenter")),
+        ("UIApplication", true, "sharedApplication") => Action::Ret(singleton(uc, "UIApplication")),
+        ("NSProcessInfo", false, "isLowPowerModeEnabled") | ("NSProcessInfo", false, "thermalState") => Action::Ret(0),
+        ("NSProcessInfo", false, "processName") => Action::Ret(new_str(uc, &crate::res::info("CFBundleExecutable").unwrap_or_default())),
+        ("NSNotificationCenter", false, "addObserver:selector:name:object:") | ("NSNotificationCenter", false, "removeObserver:") | ("NSNotificationCenter", false, "removeObserver:name:object:") | ("NSNotificationCenter", false, "postNotificationName:object:") | ("NSNotificationCenter", false, "postNotificationName:object:userInfo:") | ("NSNotificationCenter", false, "postNotification:") => Action::Void,
+        ("NSNotificationCenter", false, "addObserverForName:object:queue:usingBlock:") => Action::Ret(new_obj(uc, "NSObject", HObj::Service)),
+        ("UIApplication", false, "applicationState") => Action::Ret(0),
+        ("UIApplication", false, "setIdleTimerDisabled:") | ("UIApplication", false, "beginReceivingRemoteControlEvents") | ("UIApplication", false, "endReceivingRemoteControlEvents") => Action::Void,
+        ("NSOperationQueue", false, "setName:") | ("NSOperationQueue", false, "setMaxConcurrentOperationCount:") | ("NSOperationQueue", false, "setQualityOfService:") => Action::Void,
+        ("NSLock", false, "lock") | ("NSLock", false, "unlock") | ("NSRecursiveLock", false, "lock") | ("NSRecursiveLock", false, "unlock") => Action::Void,
+        ("NSLock", false, "tryLock") | ("NSRecursiveLock", false, "tryLock") => Action::Ret(1),
+        ("NSOperationQueue", true, "mainQueue") => Action::Ret(singleton(uc, "NSOperationQueue")),
+        ("NSProcessInfo", false, "operatingSystemVersionString") => Action::Ret(new_str(uc, "Version 18.0")),
         ("NSBundle", true, "mainBundle") => {
             if let Some(p) = uc.get_data_mut().objc.main_bundle { return Some(Action::Ret(p)); }
             let p = new_obj(uc, "NSBundle", HObj::Bundle);
@@ -297,9 +337,11 @@ pub fn bridge_array(uc: &mut Uc) -> Action {
     let o = x(uc, 0);
     let items = arr_of(uc, o);
     if items.is_empty() { return Action::Ret(empty_array_storage(uc)); }
-    let buf = alloc(uc, 0x20 + 8 * items.len() as u64, 16);
+    let meta = x(uc, 1);
+    let stride = if meta > 0x2_0000_0000 { crate::hle::size_of_meta(uc, meta).clamp(8, 64).next_multiple_of(8) } else { 8 };
+    let buf = alloc(uc, 0x20 + stride * items.len() as u64, 16);
     wr_u64(uc, buf + 0x10, items.len() as u64);
     wr_u64(uc, buf + 0x18, (items.len() as u64) << 1);
-    for (i, it) in items.iter().enumerate() { wr_u64(uc, buf + 0x20 + 8 * i as u64, *it); }
+    for (i, it) in items.iter().enumerate() { wr_u64(uc, buf + 0x20 + stride * i as u64, *it); }
     Action::Ret(buf)
 }

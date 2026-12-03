@@ -19,6 +19,32 @@ pub fn hash_string(seed: u64, s: &str) -> u64 {
     mix(h, s.len() as u64)
 }
 
+const UTF8_ENCODING: u64 = 4;
+const DISTANT_PAST: f64 = -63_114_076_800.0;
+
+const OBJECT_REFERENCE_SIZE: u64 = 8;
+
+fn array_count(uc: &Uc, arr: u64) -> u64 {
+    let buf = rd_u64(uc, arr);
+    if buf == 0 { 0 } else { rd_u64(uc, buf + 0x10) }
+}
+
+fn array_reserve(uc: &mut Uc, arr: u64, wanted: u64, size: u64) {
+    let old = rd_u64(uc, arr);
+    let count = array_count(uc, arr);
+    let have = if old == 0 { 0 } else { rd_u64(uc, old + 0x18) >> 1 };
+    if old != 0 && have >= wanted && have > 0 && rd_u64(uc, old + 0x20 - 8) != 0 { return; }
+    let cap = wanted.max(count * 2).max(4);
+    let buf = alloc(uc, 0x20 + size * cap, 16);
+    let mut items = vec![0u8; (size * count) as usize];
+    if count > 0 { uc.mem_read(old + 0x20, &mut items).ok(); }
+    uc.mem_write(buf + 0x20, &items).ok();
+    wr_u64(uc, buf + 8, 3);
+    wr_u64(uc, buf + 0x10, count);
+    wr_u64(uc, buf + 0x18, cap << 1);
+    wr_u64(uc, arr, buf);
+}
+
 pub fn make_data(uc: &mut Uc, bytes: &[u8]) -> (u64, u64) {
     let st = alloc(uc, 64, 16);
     let buf = alloc(uc, bytes.len() as u64 + 1, 16);
@@ -229,6 +255,84 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let (_, w1) = make_data(uc, &b);
             Action::Ret(w1 & 0x00ff_ffff_ffff_ffff)
         },
+        "_$s10Foundation4DataV5write2to7optionsyAA3URLV_So20NSDataWritingOptionsVtKF" => |uc| {
+            let (url, (w0, w1)) = (x(uc, 0), (x(uc, 2), x(uc, 3)));
+            let bytes = data_bytes(uc, w0, w1);
+            let path = crate::foundation::url_path(uc, rd_u64(uc, url));
+            let ok = crate::foundation::sandbox_file(&path).map_or(false, |f| {
+                f.parent().map_or(true, |d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&f, &bytes).is_ok()
+            });
+            let err = if ok { 0 } else { new_obj(uc, "NSError", HObj::Service) };
+            uc.reg_write(R::X21, err).ok();
+            Action::Void
+        },
+        "_swift_defaultActor_initialize" | "_swift_defaultActor_destroy" => |_| Action::Void,
+        "_$ss15ContinuousClockV3nowAB7InstantVvgZ" => |uc| {
+            let ns = uc.get_data_mut().now_ns;
+            Action::Ret2(ns / 1_000_000_000, (ns % 1_000_000_000) * 1_000_000_000)
+        },
+        n if n.starts_with("_$s11Observation0A9RegistrarV6access_7keyPath") || n.starts_with("_$s11Observation0A9RegistrarV7willSet_7keyPath") || n.starts_with("_$s11Observation0A9RegistrarV6didSet_7keyPath") => |_| Action::Void,
+        n if n.starts_with("_$s11Observation0A9RegistrarV12withMutation2of7keyPath_") => |uc| {
+            let (f, ctx, out) = (x(uc, 2), x(uc, 3), uc.reg_read(R::X8).unwrap());
+            uc.reg_write(R::X21, 0).ok();
+            Action::Call { target: f, args: [0; 6], x8: out, x20: ctx, then: None }
+        },
+        "_$sSS10lowercasedSSyF" => |uc| {
+            let text = swift_string(uc, x(uc, 0), x(uc, 1)).to_lowercase();
+            let (a, b) = make_swift_string(uc, &text);
+            Action::Ret2(a, b)
+        },
+        "_$sSy10FoundationE8containsySbqd__SyRd__lF" => |uc| {
+            let (needle, hay) = (swift_string(uc, x(uc, 0), x(uc, 1)), swift_string(uc, x(uc, 2), x(uc, 3)));
+            Action::Ret(hay.contains(&needle) as u64)
+        },
+        "_UIAccessibilityIsMonoAudioEnabled" | "_UIAccessibilityIsReduceMotionEnabled" | "_UIAccessibilityIsVoiceOverRunning" | "_UIAccessibilityIsBoldTextEnabled" | "_UIAccessibilityIsReduceTransparencyEnabled" => |_| Action::Ret(0),
+        "_dispatch_semaphore_create" => |uc| {
+            let v = x(uc, 0) as i64;
+            Action::Ret(new_obj(uc, "OS_dispatch_semaphore", HObj::Num(v as f64)))
+        },
+        "_dispatch_semaphore_wait" => |uc| {
+            let s = x(uc, 0);
+            if let Some(HObj::Num(v)) = uc.get_data_mut().objc.hobjs.get_mut(&s) { *v -= 1.0; }
+            Action::Ret(0)
+        },
+        "_dispatch_semaphore_signal" => |uc| {
+            let s = x(uc, 0);
+            let mut woke = 0;
+            if let Some(HObj::Num(v)) = uc.get_data_mut().objc.hobjs.get_mut(&s) { woke = (*v < 0.0) as u64; *v += 1.0; }
+            Action::Ret(woke)
+        },
+        "_$sSS10FoundationE8EncodingV4utf8ACvgZ" => |_| Action::Ret(UTF8_ENCODING),
+        "_$sSS10FoundationE4data5using20allowLossyConversionAA4DataVSgSSAAE8EncodingV_SbtF" => |uc| {
+            if x(uc, 0) != UTF8_ENCODING { return Action::Ret2(0, 0xc000_0000_0000_0000); }
+            let text = swift_string(uc, x(uc, 2), x(uc, 3));
+            let (a, b) = make_data(uc, text.as_bytes());
+            Action::Ret2(a, b)
+        },
+        n if n.starts_with("_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyF") && n.ends_with("yXl_Ts5") => |uc| {
+            let arr = uc.reg_read(R::X20).unwrap();
+            let count = array_count(uc, arr);
+            array_reserve(uc, arr, count + 1, OBJECT_REFERENCE_SIZE);
+            Action::Void
+        },
+        n if n.starts_with("_$sSa16_createNewBuffer14bufferIsUnique15minimumCapacity13growForAppend") && n.ends_with("yXl_Ts5") => |uc| {
+            let (arr, min) = (uc.reg_read(R::X20).unwrap(), x(uc, 1));
+            array_reserve(uc, arr, min, OBJECT_REFERENCE_SIZE);
+            Action::Void
+        },
+        n if n.starts_with("_$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntF") && n.ends_with("yXl_Ts5") => |uc| {
+            let (arr, old, elem) = (uc.reg_read(R::X20).unwrap(), x(uc, 0), x(uc, 1));
+            let size = OBJECT_REFERENCE_SIZE;
+            let buf = rd_u64(uc, arr);
+            wr_u64(uc, buf + 0x20 + size * old, elem);
+            wr_u64(uc, buf + 0x10, old + 1);
+            Action::Void
+        },
+        "_$s10Foundation4DateV11distantPastACvgZ" => |uc| {
+            uc.reg_write(R::D0, DISTANT_PAST.to_bits()).ok();
+            Action::Void
+        },
+        "_$s11ActivityKit0A0C10activitiesSayACyxGGvgZ" => |uc| Action::Ret(crate::foundation::empty_array_storage(uc)),
         "_$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF" => |uc| {
             let (w0, w1) = (x(uc, 0), x(uc, 1));
             let b = data_bytes(uc, w0, w1);

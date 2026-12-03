@@ -22,6 +22,7 @@ pub struct Objc {
     pub run_loop: Option<u64>,
     pub file_manager: Option<u64>,
     pub main_bundle: Option<u64>,
+    pub singletons: std::collections::HashMap<&'static str, u64>,
     pub dirs: std::collections::BTreeSet<String>,
     pub hclasses: HashMap<String, u64>,
     pub uik: crate::uikit::UiKit,

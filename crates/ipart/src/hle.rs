@@ -273,7 +273,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::D0, t.to_bits()).ok();
             Action::Void
         },
-        n if n.contains("OS_dispatch_source") && n.contains("8Dispatch") => |uc| {
+        n if n.contains("OS_dispatch_source") && n.contains("8Dispatch") && !n.ends_with("Ma") => |uc| {
             let g: Vec<u64> = [R::X0, R::X1, R::X2, R::X3, R::X20, R::D0, R::D1].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
             let nm = uc.get_data_mut().cur_name.clone();
             eprintln!("[src] {nm} {g:#x?}");
@@ -618,16 +618,28 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF" => |uc| {
-            let (base, comp, dir) = (uc.reg_read(R::X20).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)), x(uc, 2) & 1 == 1);
-            Action::Ret(crate::foundation::url_append(uc, base, &comp, dir))
+            let (selfp, out, comp, dir) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)), x(uc, 2) & 1 == 1);
+            let base = rd_u64(uc, selfp);
+            let made = crate::foundation::url_append(uc, base, &comp, dir);
+            crate::foundation::write_url_value(uc, out, made);
+            Action::Void
+        },
+        "_$s10Foundation3URLV4pathSSvg" => |uc| {
+            let selfp = uc.reg_read(R::X20).unwrap();
+            let text = crate::foundation::url_path(uc, rd_u64(uc, selfp));
+            let (a, b) = make_swift_string(uc, &text);
+            Action::Ret2(a, b)
         },
         n if n.starts_with("_$sSD10FoundationE36_unconditionallyBridgeFromObjectiveC") => |uc| Action::Ret(crate::foundation::empty_dictionary(uc)),
-        "_$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(s) },
+        "_$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF" => |uc| { let s = uc.reg_read(R::X20).unwrap(); Action::Ret(rd_u64(uc, s)) },
         "_$s10Foundation22_convertNSErrorToErrorys0E0_pSo0C0CSgF" => |uc| { let e = x(uc, 0); Action::Ret(e) },
         n if n.starts_with("_$ss15_print_unlocked") => |_| Action::Void,
         "_$s10Foundation3URLV22appendingPathComponentyACSSF" => |uc| {
-            let (base, comp) = (uc.reg_read(R::X20).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)));
-            Action::Ret(crate::foundation::url_append(uc, base, &comp, false))
+            let (selfp, out, comp) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap(), crate::foundation::swift_string(uc, x(uc, 0), x(uc, 1)));
+            let base = rd_u64(uc, selfp);
+            let made = crate::foundation::url_append(uc, base, &comp, false);
+            crate::foundation::write_url_value(uc, out, made);
+            Action::Void
         },
         "_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC" => |uc| { uc.reg_write(R::X21, 0).ok(); Action::Ret2(0, 0xc000_0000_0000_0000) },
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
@@ -2071,6 +2083,7 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
             continue;
         }
         let (size, align) = match n {
+            "$s10Foundation3URLVN" | "$s10Foundation4DataVN" => (16, 8), "$s10Foundation4DateVN" => (8, 8), "$s10Foundation4UUIDVN" => (16, 1),
             "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
             _ => continue,
         };
