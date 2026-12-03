@@ -67,10 +67,11 @@ fn find_node(uc: &mut Uc) -> Option<u64> {
     cands.into_iter().find(|c| h.nodes.contains_key(c))
 }
 
+const SCENE_PHASE_ACTIVE: u64 = 2;
 const STORAGE_STRING: u64 = 0xA55A_0001;
 const STORAGE_WORD: u64 = 0xA55A_0002;
-const STORAGE_BOOL: u64 = 0xA55A_0003;
-const ENVIRONMENT_OBJECT: u64 = 0xE17E_0001;
+const ENVIRONMENT_OBJECT_TAG: u64 = 2;
+const ENVIRONMENT_VALUE_TAG: u64 = 1;
 
 #[derive(Debug, PartialEq)]
 enum StorageKind { Bool, Int, Double, Text }
@@ -86,6 +87,20 @@ fn storage_value_kind(name: &str) -> Option<StorageKind> {
         "SS" => Some(StorageKind::Text),
         _ => None,
     }
+}
+
+pub fn resolve_environment_object(uc: &mut Uc, storage: u64, meta: u64) -> Option<u64> {
+    let tag_at = storage + crate::hle::size_of_meta(uc, meta) - 1;
+    let mut tag = [0u8; 1];
+    uc.mem_read(tag_at, &mut tag).ok();
+    if tag[0] as u64 != ENVIRONMENT_OBJECT_TAG { return None; }
+    let object = rd_u64(uc, storage);
+    let found = uc.get_data_mut().env_by_type.get(&object).copied();
+    found.map(|o| {
+        wr_u64(uc, storage, o);
+        uc.mem_write(tag_at, &[ENVIRONMENT_VALUE_TAG as u8]).ok();
+        ENVIRONMENT_VALUE_TAG
+    }).or(Some(ENVIRONMENT_OBJECT_TAG))
 }
 
 fn pass_self(uc: &mut Uc) {
@@ -259,26 +274,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("10AppStorageV12wrappedValue_5store") || n.contains("12SceneStorageV12wrappedValue_") => |uc| {
             let name = uc.get_data_mut().cur_name.clone();
             let out = uc.reg_read(R::X8).unwrap_or(0);
-            let (kind, marker) = match storage_value_kind(&name) {
-                Some(StorageKind::Bool) => (0, STORAGE_BOOL),
-                Some(StorageKind::Int) => (0, STORAGE_WORD),
+            let (bytes, value) = match storage_value_kind(&name) {
+                Some(StorageKind::Bool) => (1, x(uc, 0) & 1),
+                Some(StorageKind::Int) => (8, x(uc, 0)),
                 _ => return Action::Ret(0),
             };
-            let value = if kind == 0 && marker == STORAGE_BOOL { x(uc, 0) & 1 } else { x(uc, 0) };
-            let base = if out != 0 { out } else { alloc(uc, 64, 16) };
-            uc.mem_write(base, &[0u8; 64]).ok();
-            wr_u64(uc, base, value);
-            wr_u64(uc, base + 0x18, marker);
-            if out != 0 { Action::Void } else { Action::Ret(base) }
+            let record = alloc(uc, 16, 16);
+            wr_u64(uc, record, value);
+            wr_u64(uc, record + 8, bytes);
+            uc.get_data_mut().storage_records.insert(record);
+            if out != 0 { wr_u64(uc, out, record); Action::Void } else { Action::Ret(record) }
         },
         n if n.contains("11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC") => |uc| {
             let (meta, out) = (x(uc, 0), uc.reg_read(R::X8).unwrap_or(0));
             if out != 0 {
                 wr_u64(uc, out, meta);
-                wr_u64(uc, out + 8, ENVIRONMENT_OBJECT);
+                uc.mem_write(out + 8, &[ENVIRONMENT_OBJECT_TAG as u8]).ok();
                 Action::Void
             } else {
-                Action::Ret2(meta, ENVIRONMENT_OBJECT)
+                Action::Ret2(meta, ENVIRONMENT_OBJECT_TAG)
             }
         },
         n if n.contains("ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF") => |uc| {
@@ -287,10 +301,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             pass_self(uc);
             Action::Void
         },
+        n if n.contains("ViewPAAE9onOpenURL7perform") => |uc| { pass_self_with(uc, R::X2); Action::Void },
+        n if n.contains("ViewPAAE22onContinueUserActivity_7perform") => |uc| { pass_self_with(uc, R::X4); Action::Void },
+        "_$s7SwiftUI17EnvironmentValuesV10scenePhaseAA05SceneF0Ovg" => |_| Action::Ret(SCENE_PHASE_ACTIVE),
         n if n.contains("ViewPAAE8onChange2of7initial_") => |uc| { pass_self_with(uc, R::X4); Action::Void },
         n if n.contains("10AppStorageV12wrappedValuexvg") || n.contains("12SceneStorageV12wrappedValuexvg") => |uc| {
             let (selfp, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
-            let n = match rd_u64(uc, selfp + 0x18) { STORAGE_STRING => 16, STORAGE_WORD => 8, STORAGE_BOOL => 1, _ => 16 };
+            let record = rd_u64(uc, selfp);
+            if uc.get_data_mut().storage_records.contains(&record) {
+                let (value, bytes) = (rd_u64(uc, record), rd_u64(uc, record + 8) as usize);
+                uc.mem_write(out, &value.to_le_bytes()[..bytes]).ok();
+                return Action::Void;
+            }
+            let n = match rd_u64(uc, selfp + 0x18) { STORAGE_STRING => 16, STORAGE_WORD => 8, _ => 16 };
             let mut b = vec![0u8; n];
             uc.mem_read(selfp, &mut b).ok();
             uc.mem_write(out, &b).ok();

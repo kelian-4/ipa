@@ -227,10 +227,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$sScT6cancelyyF" => |_| Action::Void,
         "_os_log_type_enabled" => |_| Action::Ret(0),
         "_swift_getAtKeyPath" => |uc| {
-            let (dest, vm) = (x(uc, 0), x(uc, 4));
-            let sz = if vm > 0x2_0000_0000 { crate::hle::size_of_meta(uc, vm) } else { 8 }.min(256) as usize;
-            uc.mem_write(dest, &vec![0u8; sz]).ok();
-            Action::Void
+            let (root, kp, out) = (x(uc, 0), x(uc, 1), uc.reg_read(R::X8).unwrap_or(0));
+            match crate::hle::computed_keypath_getter(uc, kp) {
+                Some(getter) => Action::Call { target: getter, args: [root, 0, 0, 0, 0, 0], x8: out, x20: 0, then: None },
+                None => {
+                    uc.mem_write(out, &[0u8; 16]).ok();
+                    Action::Void
+                }
+            }
         },
         "_$sSo13os_log_type_ta0A0E5faultABvgZ" => |_| Action::Ret(17),
         "_$sScTss5NeverORszABRs_rlE11isCancelledSbvgZ" => |_| Action::Ret(0),

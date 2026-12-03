@@ -37,6 +37,21 @@ pub fn rd_cstr(uc: &Uc, mut a: u64) -> String {
     String::from_utf8_lossy(&s).into_owned()
 }
 
+const KEYPATH_COMPUTED_KIND: u32 = 2;
+const KEYPATH_COMPONENT_OFFSET: u64 = 32;
+const KEYPATH_GETTER_OFFSET: u64 = 40;
+
+pub fn computed_keypath_getter(uc: &mut Uc, kp: u64) -> Option<u64> {
+    let pat = rd_u64(uc, kp + 0x10);
+    if pat == 0 { return None; }
+    let header = rd_u32(uc, pat + KEYPATH_COMPONENT_OFFSET);
+    if (header >> 24) & 0x7f != KEYPATH_COMPUTED_KIND { return None; }
+    let at = pat + KEYPATH_GETTER_OFFSET;
+    let mut target = at.wrapping_add(rd_u32(uc, at) as i32 as i64 as u64);
+    if target & 1 == 1 { target = rd_u64(uc, target & !1); }
+    Some(target)
+}
+
 pub fn alloc(uc: &mut Uc, size: u64, align: u64) -> u64 {
     let h = uc.get_data_mut();
     if size > 0x100000 && std::env::var("IPART_BIG").is_ok() { eprintln!("[alloc énorme] {size:#x} depuis {}", h.cur_name); }
@@ -246,7 +261,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let sz = size_of_meta(uc, meta);
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(s_, &mut b).ok();
-            if uc.get_data_mut().trace { eprintln!("[vw copy] dst={d:#x} src={s_:#x} meta={meta:#x} taille={sz} {:02x?}", &b[..b.len().min(24)]); }
+            if uc.get_data_mut().trace { eprintln!("[vw copy] dst={d:#x} src={s_:#x} meta={meta:#x} taille={sz} {:02x?}", &b[..b.len().min(160)]); }
             uc.mem_write(d, &b).ok();
             Action::Ret(d)
         },
@@ -278,6 +293,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let nm = uc.get_data_mut().cur_name.clone();
             eprintln!("[src] {nm} {g:#x?}");
             Action::Ret(alloc(uc, 64, 16))
+        },
+        "_SecItemAdd" | "_SecItemCopyMatching" | "_SecItemUpdate" | "_SecItemDelete" => |uc| {
+            if let Some(out) = (x(uc, 1) != 0 && uc.get_data_mut().cur_name == "_SecItemCopyMatching").then(|| x(uc, 1)) { wr_u64(uc, out, 0); }
+            Action::Ret(ERR_SEC_NOT_AVAILABLE as u32 as u64)
         },
         "_swift_unknownObjectWeakLoadStrong" => |uc| { let r = x(uc, 0); Action::Ret(rd_u64(uc, r)) },
         "_$s8Dispatch1poiyAA0A4TimeVAD_SdtF" => |uc| {
@@ -600,6 +619,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_getEnumCaseMultiPayload" => |uc| {
             let (p, meta) = (x(uc, 0), x(uc, 1));
+            if is_environment_content(uc, meta) { if let Some(tag) = crate::ui::resolve_environment_object(uc, p, meta) { return Action::Ret(tag); } }
             Action::Ret(enum_tag(uc, p, meta))
         },
         "_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySSGSS_SSSo14NSUserDefaultsCSgtcSSRszlufC" => |uc| {
@@ -784,7 +804,12 @@ fn inject_tag(uc: &mut Uc, p: u64, meta: u64, tag: u64) {
 
 fn is_cc_storage(uc: &mut Uc, meta: u64) -> bool {
     let d = desc_of(uc, meta);
-    uc.get_data_mut().data_names.get(&d).map_or(false, |n| n.contains("_ConditionalContentV7StorageOMn"))
+    uc.get_data_mut().data_names.get(&d).map_or(false, |n| n.contains("_ConditionalContentV7StorageOMn") || n.contains("11EnvironmentV7ContentOMn"))
+}
+
+pub fn is_environment_content(uc: &mut Uc, meta: u64) -> bool {
+    let d = desc_of(uc, meta);
+    uc.get_data_mut().data_names.get(&d).map_or(false, |n| n.contains("11EnvironmentV7ContentOMn"))
 }
 
 fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
@@ -962,6 +987,8 @@ fn fill_meta(uc: &mut Uc, block: u64, size: u64, align: u64, desc: u64) {
     wr_u64(uc, m + 8, desc);
 }
 
+const OPAQUE_TYPE_KIND: u32 = 4;
+
 fn desc_of(uc: &mut Uc, meta: u64) -> u64 {
     if in_app(uc, meta) { rd_u64(uc, meta + 0x40) } else { rd_u64(uc, meta + 8) }
 }
@@ -1125,6 +1152,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (sa[0].0, sa[0].1)
     } else if name.contains("QOMQ") && !sa.is_empty() {
         (sa[0].0 + 64, 8u64.max(sa[0].1))
+    } else if name.contains("11EnvironmentV7ContentOMn") && sa.len() == 1 {
+        (sa[0].0.max(8) + 1, 8u64.max(sa[0].1))
     } else if name.contains("_ConditionalContentV7StorageOMn") && sa.len() >= 2 {
         (sa[0].0.max(sa[1].0) + 1, sa[0].1.max(sa[1].1))
     } else if name.contains("_ConditionalContentVMn") && !sa.is_empty() {
@@ -1505,7 +1534,7 @@ fn app_main(uc: &mut Uc) -> Action {
     let ret_buf = alloc(uc, 0x1000, 16);
     uc.get_data_mut().app = crate::emu::AppState { meta, wt, self_buf, ret_buf, ..Default::default() };
     let init = find_witness(uc, wt, "AppPxycfCTq");
-    uc.get_data_mut().log.push(format!("[app] App.main : meta={meta:#x} wt={wt:#x} taille={stride} init={init:#x}"));
+    uc.get_data_mut().log.push(format!("[app] App.main : meta={meta:#x} wt={wt:#x} taille={stride} init={init:#x} instance={self_buf:#x}"));
     Action::Call { target: init, args: [meta, 0, 0, 0, 0, 0], x8: self_buf, x20: 0, then: Some(app_after_init) }
 }
 
@@ -1751,6 +1780,12 @@ fn eval_next(uc: &mut Uc) -> Action {
         let name = type_name(uc, meta);
         if let Some(args) = uc.get_data_mut().gargs.get(&meta).cloned() {
             let dn = uc.get_data_mut().data_names.get(&desc).cloned().unwrap_or_default();
+            if dn.is_empty() && in_app(uc, desc) && rd_u32(uc, desc) & 0x1f == OPAQUE_TYPE_KIND && !args.is_empty() {
+                uc.get_data_mut().view_log.push(format!("{pad}type opaque de l'app (contenu transmis)"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
+                continue;
+            }
             if dn.contains("GroupVMn") && args.len() == 1 {
                 uc.get_data_mut().view_log.push(format!("{pad}Group"));
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
@@ -2054,12 +2089,44 @@ pub fn accessor(uc: &mut Uc) -> Action {
     Action::Ret2(m, 0)
 }
 
+pub const ERR_SEC_NOT_AVAILABLE: i32 = -25291;
+
+pub fn keychain_constant(key: &str) -> &str {
+    match key {
+        "Class" => "class",
+        "ClassGenericPassword" => "genp",
+        "ClassInternetPassword" => "inet",
+        "AttrAccount" => "acct",
+        "AttrService" => "svce",
+        "AttrAccessGroup" => "agrp",
+        "AttrAccessible" => "pdmn",
+        "AttrAccessibleWhenUnlocked" => "ak",
+        "AttrAccessibleAfterFirstUnlock" => "ck",
+        "AttrAccessibleWhenUnlockedThisDeviceOnly" => "aku",
+        "AttrAccessibleAfterFirstUnlockThisDeviceOnly" => "cku",
+        "AttrSynchronizable" => "sync",
+        "AttrLabel" => "labl",
+        "ValueData" => "v_Data",
+        "ReturnData" => "r_Data",
+        "ReturnAttributes" => "r_Attributes",
+        "MatchLimit" => "m_Limit",
+        "MatchLimitOne" => "m_LimitOne",
+        "MatchLimitAll" => "m_LimitAll",
+        other => other,
+    }
+}
+
 pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
     let list: Vec<(u64, String)> = uc.get_data_mut().data_names.iter().map(|(a, n)| (*a, n.clone())).collect();
     for (addr, name) in list {
         let n = name.strip_prefix('_').unwrap_or(&name);
         if n.starts_with("NS") && n.ends_with("AttributeName") {
             let o = crate::foundation::new_str(uc, &n["NS".len()..n.len() - "AttributeName".len()]);
+            wr_u64(uc, addr, o);
+            continue;
+        }
+        if let Some(key) = n.strip_prefix("kSec") {
+            let o = crate::foundation::new_str(uc, keychain_constant(key));
             wr_u64(uc, addr, o);
             continue;
         }
