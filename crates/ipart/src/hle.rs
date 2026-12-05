@@ -2167,7 +2167,7 @@ fn inject_environment(uc: &mut Uc, desc: u64, meta: u64, ptr: u64) {
         let tname = type_name(uc, fm);
         if tname.contains("11EnvironmentV") && !tname.contains("EnvironmentObject") {
             let off = rd_u32(uc, meta + 0x10 + i * 4) as u64;
-            let r = crate::ui::resolve_environment_object(uc, ptr + off, fm);
+            crate::ui::resolve_environment_object(uc, ptr + off, fm);
             continue;
         }
         if !tname.contains("EnvironmentObjectVMn") { continue; }
