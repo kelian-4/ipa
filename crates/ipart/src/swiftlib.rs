@@ -328,6 +328,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, buf + 0x10, old + 1);
             Action::Void
         },
+        "_$s10Foundation6LocaleV19autoupdatingCurrentACvgZ" | "_$s10Foundation6LocaleV7currentACvgZ" => |uc| Action::Ret(crate::foundation::singleton(uc, "NSLocale")),
+        "_$s7SwiftUI9NamespaceV12wrappedValueAC2IDVvg" => |_| Action::Ret(1),
+        "_$sSo20NSNotificationCenterC10FoundationE9publisher3for6objectAbCE9PublisherVSo0A4Namea_yXlSgtF" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let center = uc.reg_read(R::X20).unwrap();
+            for (i, v) in [center, x(uc, 0), x(uc, 1)].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            Action::Void
+        },
         "_$s10Foundation4DateV11distantPastACvgZ" => |uc| {
             uc.reg_write(R::D0, DISTANT_PAST.to_bits()).ok();
             Action::Void

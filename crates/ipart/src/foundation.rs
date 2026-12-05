@@ -23,7 +23,7 @@ pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {
     p
 }
 
-fn singleton(uc: &mut Uc, class: &'static str) -> u64 {
+pub fn singleton(uc: &mut Uc, class: &'static str) -> u64 {
     if let Some(p) = uc.get_data_mut().objc.singletons.get(class) { return *p; }
     let p = new_obj(uc, class, HObj::Service);
     uc.get_data_mut().objc.singletons.insert(class, p);

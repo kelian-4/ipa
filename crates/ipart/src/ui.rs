@@ -1,4 +1,4 @@
-use crate::hle::{alloc, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
+use crate::hle::{alloc, in_app, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
 use unicorn_engine::RegisterARM64 as R;
 
 #[derive(Clone, Default, Debug)]
@@ -67,6 +67,7 @@ fn find_node(uc: &mut Uc) -> Option<u64> {
     cands.into_iter().find(|c| h.nodes.contains_key(c))
 }
 
+const SIZE_CLASS_COMPACT: u64 = 0;
 const SCENE_PHASE_ACTIVE: u64 = 2;
 const STORAGE_STRING: u64 = 0xA55A_0001;
 const STORAGE_WORD: u64 = 0xA55A_0002;
@@ -95,7 +96,13 @@ pub fn resolve_environment_object(uc: &mut Uc, storage: u64, meta: u64) -> Optio
     uc.mem_read(tag_at, &mut tag).ok();
     if tag[0] as u64 != ENVIRONMENT_OBJECT_TAG { return None; }
     let object = rd_u64(uc, storage);
-    let found = uc.get_data_mut().env_by_type.get(&object).copied();
+    let mut found = uc.get_data_mut().env_by_type.get(&object).copied();
+    if found.is_none() {
+        let wanted = crate::hle::desc_of(uc, object);
+        let keys: Vec<(u64, u64)> = uc.get_data_mut().env_by_type.iter().map(|(k, v)| (*k, *v)).collect();
+        found = keys.into_iter().find(|(k, _)| wanted != 0 && crate::hle::desc_of(uc, *k) == wanted).map(|(_, v)| v);
+    }
+    if uc.get_data_mut().trace { eprintln!("[env] type={object:#x} trouvé={found:x?} connus={:x?}", uc.get_data_mut().env_by_type.keys().collect::<Vec<_>>()); }
     found.map(|o| {
         wr_u64(uc, storage, o);
         uc.mem_write(tag_at, &[ENVIRONMENT_VALUE_TAG as u8]).ok();
@@ -209,6 +216,52 @@ pub fn lookup(name: &str) -> Option<Handler> {
             for (i, v) in [obj, kp, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
             Action::Void
         },
+        n if n.contains("9LazyStateV14projectedValue") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let s = uc.reg_read(R::X20).unwrap();
+            for (i, v) in [s, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            Action::Void
+        },
+        n if n.contains("EnvironmentValuesV19horizontalSizeClass") => |_| Action::Ret(SIZE_CLASS_COMPACT),
+        "_$s7SwiftUI7TabRoleV6searchACvgZ" => |_| Action::Ret(0),
+        n if n.contains("10TabContentP15_identifiedView") => |uc| {
+            let (out, selfp) = (uc.reg_read(R::X8).unwrap(), uc.reg_read(R::X20).unwrap());
+            let node = rd_u64(uc, selfp);
+            wr_u64(uc, out, node);
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI3TabVAASHRzAA4ViewR_AaDR0_rlE_11systemImage5value") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let title = swift_string(uc, x(uc, 0), x(uc, 1));
+            let icon = swift_string(uc, x(uc, 4), x(uc, 5));
+            let sp = uc.reg_read(R::SP).unwrap();
+            let mut words = vec![x(uc, 6), x(uc, 7)];
+            for i in 0..10u64 { words.push(rd_u64(uc, sp + 8 * i)); }
+            let at = words.iter().position(|w| in_app(uc, *w)).unwrap_or(0);
+            let (lf, lc) = (words[at], words.get(at + 1).copied().unwrap_or(0));
+            let metas: Vec<u64> = words.iter().skip(at + 2).copied().filter(|w| *w > 0x2_0000_0000).take(2).collect();
+            let lm = metas.get(1).or(metas.first()).copied().unwrap_or(0);
+            let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
+            let lb = alloc(uc, sz + 128, 16);
+            let p = new_node(uc, "Container", &title, vec![0, 0, lf, lc, lm, lb]);
+            if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.mods.push(format!("icone:{icon}")); }
+            wr_u64(uc, out, p);
+            Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
+        },
+        n if n.contains("8BindableVAARlzC11Observation10ObservableRzlE12wrappedValueACyxGx_tcfC") => |_| Action::Void,
+        n if n.contains("10FocusStateVACySbGycSbRszrlufC") => |_| Action::Ret2(0, 0),
+        n if n.contains("7TabViewV9selection7content") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let (lf, lc, lm) = (x(uc, 1), x(uc, 2), x(uc, 4));
+            let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
+            let lb = alloc(uc, sz + 128, 16);
+            let p = new_node(uc, "Container", "TabView", vec![0, 0, lf, lc, lm, lb]);
+            wr_u64(uc, out, p);
+            Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
+        },
+        n if n.contains("28SidebarAdaptableTabViewStyleVACycfC") => |_| Action::Void,
+        n if n.contains("ViewPAAE03tabC5Style") || n.contains("ViewPAAE03tabC13Customization") => |uc| { pass_self_with(uc, R::X1); Action::Void },
+        n if n.contains("ViewPAAE03tabC16SidebarBottomBar7content") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         n if n.contains("5StateV14projectedValue") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let s = uc.reg_read(R::X20).unwrap();
@@ -319,6 +372,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.mem_write(out, &b).ok();
             Action::Void
         },
+        "_$s7SwiftUI7BindingV12wrappedValuexvg" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let selfp = uc.reg_read(R::X20).unwrap();
+            let (getter, context) = (rd_u64(uc, selfp), rd_u64(uc, selfp + 8));
+            Action::Call { target: getter, args: [0, 0, 0, 0, 0, 0], x8: out, x20: context, then: Some(|_| Action::Void) }
+        },
         n if n.contains("7BindingV3get3set") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let w = [x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3)];
@@ -344,6 +403,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("ViewPAAE5alert") => |uc| { add_mod(uc, "alert"); Action::Void },
         n if n.contains("ViewPAAE9statusBar") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE24persistentSystemOverlays") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE15fullScreenCover") => |uc| { add_mod(uc, "fullScreenCover"); Action::Void },
+        n if n.contains("ViewPAAE19accessibilityHidden") => |uc| { add_mod(uc, "accessibilityHidden"); Action::Void },
+        n if n.contains("ViewPAAE9menuOrder") => |uc| { add_mod(uc, "menuOrder"); Action::Void },
+        n if n.contains("ViewPAAE20preferredColorScheme") => |uc| { add_mod(uc, "preferredColorScheme"); Action::Void },
+        n if n.contains("ViewPAAE11environmentyQrs15WritableKeyPath") => |uc| { add_mod(uc, "environment"); Action::Void },
+        n if n.contains("ViewPAAE7overlay9alignment7content") => |uc| { add_mod(uc, "overlay"); Action::Void },
+        n if n.contains("9MenuOrderV5fixed") => |_| Action::Ret(0),
         n if n.contains("ViewPAAE5sheet") => |uc| { add_mod(uc, "sheet"); Action::Void },
         n if n.contains("16_FlexFrameLayoutV8minWidth") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
