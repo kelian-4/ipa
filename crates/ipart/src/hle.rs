@@ -1880,7 +1880,7 @@ pub fn resume_walk(uc: &mut Uc) -> Action { eval_next(uc) }
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
         let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
-        if depth > 40 { continue; }
+        if depth > 400 { continue; }
         let desc = desc_of(uc, meta);
         let pad = "  ".repeat(depth);
         let name = type_name(uc, meta);
@@ -1931,7 +1931,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().geo_out = out;
                 return Action::Call { target: f, args: [proxy, 0, 0, 0, 0, 0], x8: out, x20: ctx, then: Some(geo_done) };
             }
-            if dn.contains("SubscriptionViewVMn") && args.len() == 2 {
+            if dn.contains("SubscriptionViewVMn") && args.len() >= 2 {
                 if std::env::var("IPART_EV").is_ok() {
                     let persist: Vec<u64> = uc.get_data_mut().nodes.iter().filter(|(_, n)| n.kind == "Mod" && n.text == "persistentSystemOverlays").map(|(k, _)| *k).collect();
                     for pn in persist {
@@ -2022,6 +2022,10 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[0], ptr + co, depth + 1));
                 continue;
             }
+            if dn.contains("ModifiedContentVMn") && args.len() == 1 {
+                uc.get_data_mut().view_stack.push((args[0], ptr, depth));
+                continue;
+            }
             if dn.contains("ModifiedContentVMn") && args.len() == 2 {
                 let mn = type_name(uc, args[1]);
                 if mn.contains("_EnvironmentKeyWritingModifierVMn") {
@@ -2070,6 +2074,13 @@ fn eval_next(uc: &mut Uc) -> Action {
         let Some(conf) = (if in_app(uc, desc) { conformance_of(uc, desc, "ViewMp") } else { None }) else {
             let w0 = rd_u64(uc, ptr);
             let node = uc.get_data_mut().nodes.get(&w0).cloned();
+            if let Some(nd) = node.clone().filter(|n| n.kind == "Mod" && n.aux.len() >= 2 && n.aux[1] > 0x1_0000_0000) {
+                uc.get_data_mut().view_log.push(format!("{pad}modificateur {}", nd.text));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Mod(nd.text.clone())));
+                uc.get_data_mut().view_stack.push((nd.aux[1], nd.aux[0], depth + 1));
+                continue;
+            }
+            if uc.get_data_mut().trace { let tn = type_name(uc, meta); eprintln!("[feuille] {tn} noeud={:?}", node.as_ref().map(|n| (n.kind.clone(), n.text.clone()))); }
             if let Some(nd) = node {
                 let ft = if nd.font != 0 { uc.get_data_mut().nodes.get(&nd.font).map(|f| format!("{} {:?}", f.text, f.aux)).unwrap_or_default() } else { String::new() };
                 uc.get_data_mut().view_log.push(format!("{pad}{}  texte={:?} police=[{ft}] mods={:?} aux={:x?}", nd.kind, nd.text, nd.mods, nd.aux));

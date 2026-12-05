@@ -126,6 +126,10 @@ fn pass_self_with(uc: &mut Uc, meta_reg: R) {
 }
 
 fn add_mod(uc: &mut Uc, name: &str) {
+    add_mod_typed(uc, name, None);
+}
+
+fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
     let out = uc.reg_read(R::X8).unwrap();
     let selfp = uc.reg_read(R::X20).unwrap();
     let mut b = vec![0u8; 4096];
@@ -133,7 +137,9 @@ fn add_mod(uc: &mut Uc, name: &str) {
     if std::env::var("IPART_EV").is_ok() { let m = uc.reg_read(R::X1).unwrap_or(0); let tn = if m > 0x2_0000_0000 { crate::hle::type_name(uc, m) } else { String::new() }; eprintln!("[add_mod] {name} self={selfp:#x} x1meta={tn} {:02x?}", &b[..32]); }
     let buf = alloc(uc, 4112, 16);
     uc.mem_write(buf, &b).ok();
-    let p = new_node(uc, "Mod", name, vec![buf]);
+    let mut aux = vec![buf];
+    if let Some(r) = self_meta { aux.push(uc.reg_read(r).unwrap_or(0)); }
+    let p = new_node(uc, "Mod", name, aux);
     wr_u64(uc, out, p);
     if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
 }
@@ -408,7 +414,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("ViewPAAE9menuOrder") => |uc| { add_mod(uc, "menuOrder"); Action::Void },
         n if n.contains("ViewPAAE20preferredColorScheme") => |uc| { add_mod(uc, "preferredColorScheme"); Action::Void },
         n if n.contains("ViewPAAE11environmentyQrs15WritableKeyPath") => |uc| { add_mod(uc, "environment"); Action::Void },
-        n if n.contains("ViewPAAE7overlay9alignment7content") => |uc| { add_mod(uc, "overlay"); Action::Void },
+        n if n.contains("ViewPAAE7overlay9alignment7content") => |uc| { add_mod_typed(uc, "overlay", Some(R::X4)); Action::Void },
         n if n.contains("9MenuOrderV5fixed") => |_| Action::Ret(0),
         n if n.contains("ViewPAAE5sheet") => |uc| { add_mod(uc, "sheet"); Action::Void },
         n if n.contains("16_FlexFrameLayoutV8minWidth") => |uc| {
