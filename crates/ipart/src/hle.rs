@@ -1337,14 +1337,24 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             *pos += 5;
             let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
             let is_op = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false);
-            if !is_op { subs.push(Sub::Nominal(d)); }
+                        subs.push(Sub::Nominal(d));
             let args = parse_args(uc, pos, end, subs);
+            if args.is_empty() && !uc.get_data_mut().opaque_flag && byte_at(uc, *pos) == b'Q' && byte_at(uc, *pos + 1) == b'o' && (is_op || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND)) {
+                *pos += 2;
+                while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
+                if byte_at(uc, *pos) == b'_' { *pos += 1; }
+                uc.get_data_mut().opaque_flag = true;
+            }
             if std::mem::take(&mut uc.get_data_mut().opaque_flag) {
                 let om = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
-                subs.push(Sub::Meta(om));
+                
                 om
             } else {
-                instantiate(uc, d, args, subs)
+                let n0 = subs.len();
+                let im = instantiate(uc, d, args, subs);
+                let opdesc = is_op || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND);
+                if opdesc && subs.len() > n0.saturating_sub(1) && matches!(subs.last(), Some(Sub::Meta(x)) if *x == im) { subs.pop(); }
+                im
             }
         }
         b'A' => {
@@ -1375,8 +1385,25 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             for (i, idx) in items.iter().enumerate() {
                 let m = match subs.get(*idx).copied() {
                     Some(Sub::Nominal(d)) => {
+                                                let opdesc = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false) || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND);
                         let args = if i == last { parse_args(uc, pos, end, subs) } else { vec![] };
-                        instantiate(uc, d, args, subs)
+                        let mut flagged = i == last && std::mem::take(&mut uc.get_data_mut().opaque_flag);
+                        if i == last && args.is_empty() && !flagged && opdesc && byte_at(uc, *pos) == b'Q' && byte_at(uc, *pos + 1) == b'o' {
+                            *pos += 2;
+                            while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
+                            if byte_at(uc, *pos) == b'_' { *pos += 1; }
+                            flagged = true;
+                        }
+                        if flagged {
+                            let om = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+                            
+                            om
+                        } else {
+                            let n0 = subs.len();
+                            let im = instantiate(uc, d, args, subs);
+                            if opdesc && subs.len() > n0.saturating_sub(1) && matches!(subs.last(), Some(Sub::Meta(x)) if *x == im) { subs.pop(); }
+                            im
+                        }
                     }
                     Some(Sub::Meta(m)) => m,
                     None => {
@@ -1549,7 +1576,7 @@ pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
     let mut subs: Vec<Sub> = vec![];
     let mut m = parse_type(uc, &mut pos, addr + len, &mut subs);
     m = append_trailing_arguments(uc, m, &mut pos, addr + len, &mut subs);
-    if uc.get_data_mut().trace { let reste = dump_mangled(uc, pos, 80); eprintln!("[mangled-fin] {addr:#x} consommé={} sur {len} reste={reste}", pos - addr); }
+    if uc.get_data_mut().trace { let reste = dump_mangled(uc, pos, 80); let avant = dump_mangled(uc, pos.saturating_sub(200).max(addr), pos - pos.saturating_sub(200).max(addr)); eprintln!("[mangled-fin] {addr:#x} consommé={} sur {len} avant={avant} reste={reste}", pos - addr); }
     if std::env::var("IPART_MFM").is_ok() { let d = dump_mangled(uc, addr, len.min(400)); let n = type_name(uc, m); eprintln!("[mfm] {addr:#x} -> {m:#x} {n}: {d}"); }
     m
 }
