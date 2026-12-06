@@ -7,8 +7,8 @@ on:
         description: identifiant du modèle
         default: iPhone19,2
       apps:
-        description: motif des apps à extraire
-        default: "*.app"
+        description: noms des apps de /Applications séparés par des espaces
+        default: "MobileNotes.app MobileSafari.app"
       volume:
         description: volume du firmware (fs, sys, app, os)
         default: fs
@@ -20,13 +20,16 @@ on:
     branches: [apps-systeme]
     paths: [.github/workflows/apps-systeme.yml]
 
+permissions:
+  contents: write
+
 jobs:
   extraire:
     runs-on: macos-latest
     timeout-minutes: 120
     env:
       DEVICE: ${{ inputs.device || 'iPhone19,2' }}
-      APPS: ${{ inputs.apps || '*.app' }}
+      APPS: ${{ inputs.apps || 'MobileNotes.app MobileSafari.app' }}
       VOLUME: ${{ inputs.volume || 'fs' }}
       DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
     steps:
@@ -71,9 +74,11 @@ jobs:
           sudo ls -la sys | head -n 30
           sudo ls sys/System | head -n 30
           sudo find sys -maxdepth 5 -name '*.app' | head -n 200 | tee ../apps-trouvees.txt
-          while read -r a; do
-            sudo ditto "$a" "../apps-systeme/$(basename "$a")"
-          done < <(grep -E "/$(printf '%s' "$APPS" | sed 's/\./\\./g; s/\*/[^\/]*/g')\$" ../apps-trouvees.txt)
+          for nom in $APPS; do
+            a=$(grep -E "/$nom\$" ../apps-trouvees.txt | head -n 1)
+            test -n "$a" || { echo "absente : $nom"; continue; }
+            sudo ditto "$a" "../apps-systeme/$nom"
+          done
           sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
           hdiutil detach "$PWD/sys"
           cp ../apps-trouvees.txt ../apps-systeme/
@@ -91,12 +96,24 @@ jobs:
           mkdir -p ../apps-systeme/dyld
           find dyld -type f -exec mv {} ../apps-systeme/dyld/ \;
 
-      - name: archive
-        run: tar -C apps-systeme -cf - . | zstd -T0 -19 -o apps-systeme.tar.zst
+      - name: archive chiffrée
+        run: |
+          tar -C apps-systeme -cf - . | zstd -T0 -19 > apps.tar.zst
+          openssl rand 32 > cle.bin
+          openssl enc -aes-256-cbc -pbkdf2 -in apps.tar.zst -out apps.tar.zst.enc -pass file:cle.bin
+          openssl pkeyutl -encrypt -pubin -inkey .github/cle-publique.pem -pkeyopt rsa_padding_mode:oaep -in cle.bin -out cle.bin.enc
+          mkdir pub
+          cp cle.bin.enc pub/
+          split -b 90m -d apps.tar.zst.enc pub/apps.tar.zst.enc.part
+          cp apps-systeme/apps-trouvees.txt pub/
+          ls -lh pub
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: apps-systeme
-          path: apps-systeme.tar.zst
-          retention-days: 3
-          if-no-files-found: error
+      - name: publier sur la branche de données
+        run: |
+          cd pub
+          git init -q -b donnees-apps-systeme
+          git config user.name ci
+          git config user.email ci@users.noreply.github.com
+          git add -A
+          git commit -q -m "apps système chiffrées (clé RSA du dépôt)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" donnees-apps-systeme

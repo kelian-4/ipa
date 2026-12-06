@@ -1,4 +1,7 @@
 target/
 apps-systeme/
 apps-systeme.tar.zst
+pub/
+cle.bin
+apps.tar.zst*
 work/
