@@ -60,14 +60,17 @@ jobs:
           mkdir -p sys
           hdiutil attach -readonly -nobrowse -mountpoint "$PWD/sys" "$DMG"
           mkdir -p ../apps-systeme
-          for a in sys/Applications/$APPS; do
-            test -d "$a" || continue
-            ditto "$a" "../apps-systeme/$(basename "$a")"
-          done
+          sudo ls -la sys | head -n 30
+          sudo find sys -maxdepth 4 -name '*.app' | head -n 200 | tee ../apps-trouvees.txt
+          while read -r a; do
+            sudo ditto "$a" "../apps-systeme/$(basename "$a")"
+          done < <(grep -E "/$(printf '%s' "$APPS" | sed 's/\./\\./g; s/\*/[^\/]*/g')\$" ../apps-trouvees.txt)
+          sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
           hdiutil detach "$PWD/sys"
+          cp ../apps-trouvees.txt ../apps-systeme/
           cd ..
           for a in apps-systeme/*.app; do
-            exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$a/Info.plist")
+            exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$a/Info.plist" 2>/dev/null || true)
             printf '%s\t%s\t%s\n' "$(basename "$a")" "$exe" "$(lipo -archs "$a/$exe" 2>&1)"
           done | tee apps-systeme/liste.tsv >> "$GITHUB_STEP_SUMMARY"
 

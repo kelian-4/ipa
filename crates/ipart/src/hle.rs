@@ -1325,7 +1325,8 @@ fn instantiate(uc: &mut Uc, d: u64, args: Vec<u64>, subs: &mut Vec<Sub>) -> u64 
     let non_generic = args.is_empty();
     let m = if non_generic { meta_for(uc, d) } else { generic_meta(uc, d, args) };
     if non_generic && matches!(subs.last(), Some(Sub::Nominal(x)) if *x == d) { subs.pop(); }
-    subs.push(Sub::Meta(m));
+    let dk = std::env::var("IPART_DEDUP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    if !(dk & 2 != 0 && subs.iter().any(|e| matches!(e, Sub::Meta(x) if *x == m))) { subs.push(Sub::Meta(m)); }
     m
 }
 
@@ -1337,7 +1338,8 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
             *pos += 5;
             let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
             let is_op = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false);
-                        subs.push(Sub::Nominal(d));
+                        let dk = std::env::var("IPART_DEDUP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            if !(dk & 1 != 0 && subs.iter().any(|e| matches!(e, Sub::Nominal(x) if *x == d))) { subs.push(Sub::Nominal(d)); }
             let args = parse_args(uc, pos, end, subs);
             if args.is_empty() && !uc.get_data_mut().opaque_flag && byte_at(uc, *pos) == b'Q' && byte_at(uc, *pos + 1) == b'o' && (is_op || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND)) {
                 *pos += 2;
@@ -1405,7 +1407,10 @@ fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 
                             im
                         }
                     }
-                    Some(Sub::Meta(m)) => m,
+                    Some(Sub::Meta(m)) => {
+                        if i == last && byte_at(uc, *pos) == b'y' && *pos >= 0x1019f6e42 && *pos < 0x1019f7400 { eprintln!("[anom] pos={:#x} idx={} n={} avant={} suite={}", *pos, idx, subs.len(), dump_mangled(uc, pos.saturating_sub(60), 60), dump_mangled(uc, *pos, 40)); }
+                        m
+                    }
                     None => {
                         if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, pos.saturating_sub(24), 64); eprintln!("[mangle-sans-desc] autour: {d}"); }
                         make_meta(uc, 0, 8, 8, &[])
