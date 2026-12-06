@@ -15,6 +15,17 @@ L'`App` s'initialise, 3311 appels HLE, aucun import non implémenté, aucun arr�
 
 Cause : le démangleur interne du moteur reconstruit le type opaque du corps à partir d'un nom très long (plus de 4000 octets, imbrications de types opaques avec `Qo_`, substitutions `A…_`). Sa table de substitutions se décale par rapport à celle de Swift : l'indice 164 attendu pour un `_PreferenceWritingModifier` pointe sur un autre type, et l'analyse s'arrête à ce point. Déjà corrigé : les types opaques nommés n'ajoutent pas de substitution de type, un type opaque sans arguments consomme son propre `Qo_`, le drapeau opaque ne fuit plus entre types. Reste à aligner le compte des entrées entre les indices 53 et 164.
 
+## Apps système (iOS 27.2.1, iPhone 18 Pro)
+
+Le workflow `apps-systeme` (branche du même nom) extrait `MobileNotes.app` et `MobileSafari.app` du firmware et publie une archive chiffrée sur la branche `donnees-apps-systeme`.
+
+| App | Binaire | Constat |
+|---|---|---|
+| Notes | 8 Mo, arm64 sous-type 12, pointeurs chaînés au format 12 (arm64e userland 24 bits, pointeurs signés) | `ipart run` s'arrête au chargement : le lecteur de fixups ne gère que les formats 2 et 6. Au-delà, l'app est UIKit (pas SwiftUI) et lie 134 bibliothèques dont plus de 30 frameworks privés (NotesUI, NotesShared, NotesEditor, CloudKit…) qui n'existent que dans le cache partagé dyld |
+| Safari | 95 Ko, simple lanceur | l'interface vit dans les frameworks (SafariServices, WebKit) |
+
+Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentification de pointeurs (PAC) et fournir UIKit et les frameworks privés, ce que le moteur ne fait pas aujourd'hui.
+
 ## Services absents
 
 Aucun cas consigné pour l'instant.
