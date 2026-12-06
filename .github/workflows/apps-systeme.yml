@@ -33,6 +33,8 @@ jobs:
       VOLUME: ${{ inputs.volume || 'fs' }}
       DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: installer ipsw
         run: brew install blacktop/tap/ipsw
 
