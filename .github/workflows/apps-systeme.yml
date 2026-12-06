@@ -77,7 +77,8 @@ jobs:
           sudo ls sys/System | head -n 30
           sudo find sys -maxdepth 5 -name '*.app' | head -n 200 | tee ../apps-trouvees.txt
           for nom in $APPS; do
-            a=$(grep -E "/$nom\$" ../apps-trouvees.txt | head -n 1)
+            a=$(grep -E "/staged_system_apps/$nom\$" ../apps-trouvees.txt | head -n 1)
+            test -n "$a" || a=$(grep -E "/$nom\$" ../apps-trouvees.txt | head -n 1)
             test -n "$a" || { echo "absente : $nom"; continue; }
             sudo ditto "$a" "../apps-systeme/$nom"
           done
