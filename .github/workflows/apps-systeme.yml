@@ -9,6 +9,9 @@ on:
       apps:
         description: motif des apps à extraire
         default: "*.app"
+      volume:
+        description: volume du firmware (fs, sys, app, os)
+        default: fs
       avec_cache_dyld:
         description: extraire aussi le cache partagé dyld et le volume os
         type: boolean
@@ -24,6 +27,7 @@ jobs:
     env:
       DEVICE: ${{ inputs.device || 'iPhone19,2' }}
       APPS: ${{ inputs.apps || '*.app' }}
+      VOLUME: ${{ inputs.volume || 'fs' }}
       DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
     steps:
       - name: installer ipsw
@@ -41,7 +45,7 @@ jobs:
           mkdir -p work
           cd work
           ipsw extract --remote --fcs-key "$URL" --output keys
-          ipsw extract --remote --dmg sys "$URL" --output dmg
+          ipsw extract --remote --dmg "$VOLUME" "$URL" --output dmg
           find keys dmg -type f | head -n 50
 
       - name: déchiffrer le volume système
@@ -61,7 +65,8 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$PWD/sys" "$DMG"
           mkdir -p ../apps-systeme
           sudo ls -la sys | head -n 30
-          sudo find sys -maxdepth 4 -name '*.app' | head -n 200 | tee ../apps-trouvees.txt
+          sudo ls sys/System | head -n 30
+          sudo find sys -maxdepth 5 -name '*.app' | head -n 200 | tee ../apps-trouvees.txt
           while read -r a; do
             sudo ditto "$a" "../apps-systeme/$(basename "$a")"
           done < <(grep -E "/$(printf '%s' "$APPS" | sed 's/\./\\./g; s/\*/[^\/]*/g')\$" ../apps-trouvees.txt)
