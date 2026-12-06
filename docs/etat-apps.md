@@ -4,14 +4,16 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | arrêt CPU : exception 7 pc=0x1000482e4 | - | Amber.png | - |
+| Amber | démarre | arbre de vues incomplet : le type de corps de la vue racine n'est pas entièrement démanglé (table de substitutions décalée), rien n'est dessiné | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
 
 ## Analyse de la cause bloquante d'Amber
 
-L'initialisation de l'`App` s'exécute jusqu'à un piège Swift (`brk #1`) : l'app compare la taille d'un tuple et celle de `LazyState<Optional<…>>`, et les tailles que le moteur fournit pour ces types génériques de SwiftUI sont des bornes supérieures (voir « Limites connues » du README), pas les dispositions réelles. La suite passe par le calcul exact des dispositions des types SwiftUI `@frozen` et par le décodage complet des noms de types à références symboliques.
+L'`App` s'initialise, 3311 appels HLE, aucun import non implémenté, aucun arrêt CPU. Le corps de la vue racine est évalué et le parcours descend à travers une trentaine de modificateurs (onChange, onOpenURL, overlay, sheet, alert, fullScreenCover, environment, preferredColorScheme…), mais il s'arrête sur un `ModifiedContent` dont les arguments sont mal découpés, et la capture reste blanche.
+
+Cause : le démangleur interne du moteur reconstruit le type opaque du corps à partir d'un nom très long (plus de 4000 octets, imbrications de types opaques avec `Qo_`, substitutions `A…_`). Sa table de substitutions se décale par rapport à celle de Swift : l'indice 164 attendu pour un `_PreferenceWritingModifier` pointe sur un autre type, et l'analyse s'arrête à ce point. Déjà corrigé : les types opaques nommés n'ajoutent pas de substitution de type, un type opaque sans arguments consomme son propre `Qo_`, le drapeau opaque ne fuit plus entre types. Reste à aligner le compte des entrées entre les indices 53 et 164.
 
 ## Services absents
 
