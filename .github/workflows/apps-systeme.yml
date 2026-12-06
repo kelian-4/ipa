@@ -53,8 +53,12 @@ jobs:
           cd work
           AEA=$(find dmg -name '*.dmg.aea' | head -n 1)
           PEM=$(find keys -name "$(basename "$AEA").pem" | head -n 1)
-          test -n "$AEA" && test -n "$PEM"
-          ipsw fw aea --pem "$PEM" "$AEA" --output clair
+          test -n "$AEA"
+          if test -n "$PEM"; then
+            ipsw fw aea --pem "$PEM" "$AEA" --output clair
+          else
+            ipsw fw aea "$AEA" --output clair
+          fi
           ls -lh clair
 
       - name: monter et copier les apps
