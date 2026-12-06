@@ -1,0 +1,90 @@
+name: apps-systeme
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: identifiant du modèle
+        default: iPhone19,2
+      apps:
+        description: motif des apps à extraire
+        default: "*.app"
+      avec_cache_dyld:
+        description: extraire aussi le cache partagé dyld et le volume os
+        type: boolean
+        default: false
+  push:
+    branches: [apps-systeme]
+    paths: [.github/workflows/apps-systeme.yml]
+
+jobs:
+  extraire:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      DEVICE: ${{ inputs.device || 'iPhone19,2' }}
+      APPS: ${{ inputs.apps || '*.app' }}
+      DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
+    steps:
+      - name: installer ipsw
+        run: brew install blacktop/tap/ipsw
+
+      - name: choisir le dernier firmware
+        run: |
+          URL=$(ipsw download ipsw --device "$DEVICE" --latest --urls | grep -Eo 'https://[^ ]+\.ipsw' | head -n 1)
+          test -n "$URL"
+          echo "URL=$URL" >> "$GITHUB_ENV"
+          echo "firmware : $URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: clés AEA et volume système
+        run: |
+          mkdir -p work
+          cd work
+          ipsw extract --remote --fcs-key "$URL" --output keys
+          ipsw extract --remote --dmg sys "$URL" --output dmg
+          find keys dmg -type f | head -n 50
+
+      - name: déchiffrer le volume système
+        run: |
+          cd work
+          AEA=$(find dmg -name '*.dmg.aea' | head -n 1)
+          PEM=$(find keys -name "$(basename "$AEA").pem" | head -n 1)
+          test -n "$AEA" && test -n "$PEM"
+          ipsw fw aea --pem "$PEM" "$AEA" --output clair
+          ls -lh clair
+
+      - name: monter et copier les apps
+        run: |
+          cd work
+          DMG=$(find clair -name '*.dmg' | head -n 1)
+          mkdir -p sys
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/sys" "$DMG"
+          mkdir -p ../apps-systeme
+          for a in sys/Applications/$APPS; do
+            test -d "$a" || continue
+            ditto "$a" "../apps-systeme/$(basename "$a")"
+          done
+          hdiutil detach "$PWD/sys"
+          cd ..
+          for a in apps-systeme/*.app; do
+            exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$a/Info.plist")
+            printf '%s\t%s\t%s\n' "$(basename "$a")" "$exe" "$(lipo -archs "$a/$exe" 2>&1)"
+          done | tee apps-systeme/liste.tsv >> "$GITHUB_STEP_SUMMARY"
+
+      - name: cache partagé dyld
+        if: env.DYLD == 'oui'
+        run: |
+          cd work
+          ipsw extract --remote --dyld "$URL" --output dyld
+          mkdir -p ../apps-systeme/dyld
+          find dyld -type f -exec mv {} ../apps-systeme/dyld/ \;
+
+      - name: archive
+        run: tar -C apps-systeme -cf - . | zstd -T0 -19 -o apps-systeme.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apps-systeme
+          path: apps-systeme.tar.zst
+          retention-days: 3
+          if-no-files-found: error
