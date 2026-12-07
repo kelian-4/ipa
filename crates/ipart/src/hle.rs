@@ -449,6 +449,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Void) }
         },
         "_objc_alloc_init" => crate::objc::alloc_init,
+        "_objc_opt_new" => crate::objc::alloc_init,
+        "_objc_opt_class" => |uc| { let o = x(uc, 0); if o == 0 { Action::Ret(0) } else { Action::Ret(rd_u64(uc, o) & crate::objc::PTR_MASK) } },
+        "_objc_autoreleasePoolPush" => |_| Action::Ret(0x1000),
+        "_objc_autoreleasePoolPop" => |_| Action::Void,
+        "_objc_claimAutoreleasedReturnValue" => |uc| Action::Ret(x(uc, 0)),
+        "_NSStringFromClass" => |uc| { let c = x(uc, 0); let n = crate::objc::class_name(uc, c); Action::Ret(crate::foundation::new_str(uc, &n)) },
+        "_dispatch_get_global_queue" => |uc| { let q = crate::foundation::new_obj(uc, "OS_dispatch_queue", crate::foundation::HObj::FileManager); Action::Ret(q) },
+        "_dispatch_async" => |uc| {
+            let blk = x(uc, 1);
+            if blk == 0 { return Action::Void; }
+            let f = rd_u64(uc, blk + 16);
+            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Void) }
+        },
         "_objc_alloc" => crate::objc::alloc_only,
         "_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF" => crate::foundation::bridge_string,
         "_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ" => crate::foundation::bridge_array,

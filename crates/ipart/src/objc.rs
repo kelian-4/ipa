@@ -63,7 +63,7 @@ fn method_list(uc: &mut Uc, list: u64) -> Vec<(String, u64)> {
     out
 }
 
-const PTR_MASK: u64 = 0x0000_7fff_ffff_fff8;
+pub const PTR_MASK: u64 = 0x0000_7fff_ffff_fff8;
 
 pub fn load(uc: &mut Uc) {
     let (addr, size) = uc.get_data_mut().objc.classlist;
@@ -137,7 +137,7 @@ fn alloc_instance(uc: &mut Uc, class: u64) -> u64 {
     p
 }
 
-fn class_name(uc: &mut Uc, c: u64) -> String {
+pub fn class_name(uc: &mut Uc, c: u64) -> String {
     match uc.get_data_mut().objc.classes.get(&c) { Some(i) => i.name.clone(), None => host_class_name(uc, c).unwrap_or_default() }
 }
 
