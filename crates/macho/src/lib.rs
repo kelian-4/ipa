@@ -207,7 +207,7 @@ impl<'a> MachO<'a> {
     }
 
     pub fn is_arm64e(&self) -> bool {
-        self.cpusubtype == 2
+        self.cpusubtype & 0xff != 0
     }
     pub fn is_encrypted(&self) -> bool {
         self.cryptid.unwrap_or(0) != 0
@@ -248,7 +248,7 @@ pub struct Import {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fixup {
     Rebase { target: u64, high8: u8, is_offset: bool },
-    Bind { import: u32, addend: u8 },
+    Bind { import: u32, addend: i64 },
 }
 
 #[derive(Debug, Clone)]
@@ -304,9 +304,10 @@ impl<'a> MachO<'a> {
             let ptr_format = u16::from_le_bytes([d[b + 6], d[b + 7]]);
             let seg_offset = u64le(d, b + 8)?;
             let page_count = u16::from_le_bytes([d[b + 20], d[b + 21]]) as usize;
-            if ptr_format != 2 && ptr_format != 6 {
+            if !matches!(ptr_format, 1 | 2 | 6 | 9 | 12) {
                 return Err(Error::Truncated);
             }
+            let arm64e = matches!(ptr_format, 1 | 9 | 12);
             let seg = self.segments.get(si).ok_or(Error::Truncated)?;
             for pi in 0..page_count {
                 let ps = u16::from_le_bytes([d[b + 22 + pi * 2], d[b + 23 + pi * 2]]);
@@ -317,13 +318,17 @@ impl<'a> MachO<'a> {
                 loop {
                     let fo = (seg.fileoff + (vm - seg.vmaddr)) as usize;
                     let raw = u64le(self.data, fo)?;
-                    let next = ((raw >> 51) & 0xfff) * 4;
-                    if (raw >> 63) & 1 == 1 {
-                        fixups.push((vm, Fixup::Bind { import: (raw & 0xff_ffff) as u32, addend: ((raw >> 24) & 0xff) as u8 }));
+                    let next = if arm64e { ((raw >> 51) & 0x7ff) * 8 } else { ((raw >> 51) & 0xfff) * 4 };
+                    if arm64e {
+                        fixups.push((vm, decode_arm64e(raw, ptr_format)));
                     } else {
-                        let target = raw & 0xf_ffff_ffff;
-                        let high8 = ((raw >> 36) & 0xff) as u8;
-                        fixups.push((vm, Fixup::Rebase { target, high8, is_offset: ptr_format == 6 }));
+                        if (raw >> 63) & 1 == 1 {
+                            fixups.push((vm, Fixup::Bind { import: (raw & 0xff_ffff) as u32, addend: ((raw >> 24) & 0xff) as i64 }));
+                        } else {
+                            let target = raw & 0xf_ffff_ffff;
+                            let high8 = ((raw >> 36) & 0xff) as u8;
+                            fixups.push((vm, Fixup::Rebase { target, high8, is_offset: ptr_format == 6 }));
+                        }
                     }
                     if next == 0 {
                         break;
@@ -336,6 +341,20 @@ impl<'a> MachO<'a> {
     }
 }
 
+pub fn decode_arm64e(raw: u64, ptr_format: u16) -> Fixup {
+    let auth = (raw >> 63) & 1 == 1;
+    let is_offset = ptr_format != 1;
+    if (raw >> 62) & 1 == 1 {
+        let ordinal = if ptr_format == 12 { raw & 0xff_ffff } else { raw & 0xffff } as u32;
+        let addend = if auth { 0 } else { ((((raw >> 32) & 0x7_ffff) as i64) << 45) >> 45 };
+        Fixup::Bind { import: ordinal, addend }
+    } else if auth {
+        Fixup::Rebase { target: raw & 0xffff_ffff, high8: 0, is_offset }
+    } else {
+        Fixup::Rebase { target: raw & 0x7ff_ffff_ffff, high8: ((raw >> 43) & 0xff) as u8, is_offset }
+    }
+}
+
 pub fn fmt_version(v: u32) -> String {
     format!("{}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
 }
@@ -343,6 +362,18 @@ pub fn fmt_version(v: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decodes_arm64e_chained_pointers() {
+        let auth_rebase = 1u64 << 63 | 5 << 51 | 1 << 49 | 0x1234;
+        assert_eq!(decode_arm64e(auth_rebase, 12), Fixup::Rebase { target: 0x1234, high8: 0, is_offset: true });
+        let plain_rebase = 0xab_u64 << 43 | 0x4000;
+        assert_eq!(decode_arm64e(plain_rebase, 1), Fixup::Rebase { target: 0x4000, high8: 0xab, is_offset: false });
+        let bind = 1u64 << 62 | 0x7_ffff << 32 | 0x12_3456;
+        assert_eq!(decode_arm64e(bind, 12), Fixup::Bind { import: 0x12_3456, addend: -1 });
+        let auth_bind = 1u64 << 63 | 1 << 62 | 7 << 32 | 0x1_0002;
+        assert_eq!(decode_arm64e(auth_bind, 1), Fixup::Bind { import: 2, addend: 0 });
+    }
+
     #[test]
     fn parses_hello() {
         let d = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/hello_arm64_ios")).unwrap();

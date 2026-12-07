@@ -21,7 +21,7 @@ Le workflow `apps-systeme` (branche du même nom) extrait `MobileNotes.app` et `
 
 | App | Binaire | Constat |
 |---|---|---|
-| Notes | 8 Mo, arm64 sous-type 12, pointeurs chaînés au format 12 (arm64e userland 24 bits, pointeurs signés) | `ipart run` s'arrête au chargement : le lecteur de fixups ne gère que les formats 2 et 6. Au-delà, l'app est UIKit (pas SwiftUI) et lie 134 bibliothèques dont plus de 30 frameworks privés (NotesUI, NotesShared, NotesEditor, CloudKit…) qui n'existent que dans le cache partagé dyld |
+| Notes | 8 Mo, arm64 sous-type 12, pointeurs chaînés au format 12 (arm64e userland 24 bits, pointeurs signés) | le lecteur de fixups gère maintenant les formats arm64e (1, 9, 12) et le CPU « max » est activé pour ces binaires ; l'exécution s'arrête sur une exception d'instruction non définie dès le point d'entrée (cause non analysée). En plus, l'app est UIKit (pas SwiftUI) et lie 134 bibliothèques dont plus de 30 frameworks privés (NotesUI, NotesShared, NotesEditor, CloudKit…) qui n'existent que dans le cache partagé dyld |
 | Safari | 95 Ko, simple lanceur | l'interface vit dans les frameworks (SafariServices, WebKit) |
 
 Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentification de pointeurs (PAC) et fournir UIKit et les frameworks privés, ce que le moteur ne fait pas aujourd'hui.

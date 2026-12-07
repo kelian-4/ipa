@@ -162,6 +162,9 @@ pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str
 
 pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
+    if m.is_arm64e() {
+        uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
+    }
     let base = m.text_base();
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
         uc.mem_map(s.vmaddr, align_up(s.vmsize, PAGE), Prot::ALL)?;
