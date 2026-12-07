@@ -1160,15 +1160,6 @@ fn lazy_state_layout(name: &str, sa: &[(u64, u64)]) -> Option<(u64, u64)> {
 }
 
 
-fn generic_param_index(uc: &Uc, pos: u64) -> Option<(usize, u64)> {
-    let mut p = pos + 1;
-    let mut n = 0usize;
-    let mut digits = false;
-    while byte_at(uc, p).is_ascii_digit() { n = n * 10 + (byte_at(uc, p) - b'0') as usize; p += 1; digits = true; }
-    if byte_at(uc, p) != b'_' { return None; }
-    Some((if digits { n + 2 } else { 1 }, p + 1 - pos))
-}
-
 fn app_generic_struct(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     let n = rd_u32(uc, d + 20) as u64;
     let f = rel32(uc, d + 16);
@@ -1302,214 +1293,50 @@ fn byte_at(uc: &Uc, a: u64) -> u8 {
     b[0]
 }
 
-#[derive(Clone, Copy)]
-enum Sub {
-    Nominal(u64),
-    Meta(u64),
-}
-
-fn parse_args(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> Vec<u64> {
-    let mut args = vec![];
-    if byte_at(uc, *pos) == b'y' {
-        *pos += 1;
-        let mut opaque = false;
-        while *pos < end {
-            let c = byte_at(uc, *pos);
-            if c == b'G' { break; }
-            if c == b'_' { *pos += 1; continue; }
-            if c == b'Q' && byte_at(uc, *pos + 1) == b'o' {
-                *pos += 2;
-                while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
-                if byte_at(uc, *pos) == b'_' { *pos += 1; }
-                opaque = true;
-                break;
-            }
-            args.push(parse_type(uc, pos, end, subs));
-            let extra: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
-            args.extend(extra);
-        }
-        if !opaque { *pos += 1; }
-        uc.get_data_mut().opaque_flag = opaque;
-    } else {
-        uc.get_data_mut().opaque_flag = false;
+fn std_meta(uc: &mut Uc, k: u8, args: Vec<u64>) -> u64 {
+    let (size, align) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) };
+    let m = make_meta(uc, 0, size, align, &[]);
+    if matches!(k, b'a' | b'D' | b'h') && !args.is_empty() {
+        let name = match k { b'a' => "Sa", b'D' => "SD", _ => "Sh" };
+        uc.get_data_mut().meta_list.push((m, name.into()));
+        uc.get_data_mut().gargs.insert(m, args);
     }
-    args
-}
-
-fn instantiate(uc: &mut Uc, d: u64, args: Vec<u64>, subs: &mut Vec<Sub>) -> u64 {
-    let non_generic = args.is_empty();
-    let m = if non_generic { meta_for(uc, d) } else { generic_meta(uc, d, args) };
-    if non_generic && matches!(subs.last(), Some(Sub::Nominal(x)) if *x == d) { subs.pop(); }
-    subs.push(Sub::Meta(m));
     m
 }
 
-fn parse_type(uc: &mut Uc, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 {
-    let c = byte_at(uc, *pos);
-    let mut m = match c {
-        1 | 2 => {
-            let tgt = rel32(uc, *pos + 1);
-            *pos += 5;
-            let d = if c == 2 { rd_u64(uc, tgt) } else { tgt };
-            let is_op = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false);
-                        subs.push(Sub::Nominal(d));
-            let args = parse_args(uc, pos, end, subs);
-            if args.is_empty() && !uc.get_data_mut().opaque_flag && byte_at(uc, *pos) == b'Q' && byte_at(uc, *pos + 1) == b'o' && (is_op || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND)) {
-                *pos += 2;
-                while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
-                if byte_at(uc, *pos) == b'_' { *pos += 1; }
-                uc.get_data_mut().opaque_flag = true;
-            }
-            if std::mem::take(&mut uc.get_data_mut().opaque_flag) {
-                let om = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
-                
-                om
-            } else {
-                let n0 = subs.len();
-                let im = instantiate(uc, d, args, subs);
-                let opdesc = is_op || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND);
-                if opdesc && subs.len() > n0.saturating_sub(1) && matches!(subs.last(), Some(Sub::Meta(x)) if *x == im) { subs.pop(); }
-                im
-            }
+fn ty_meta(uc: &mut Uc, t: &crate::mangling::Ty) -> u64 {
+    use crate::mangling::Ty;
+    match t {
+        Ty::Sym(d) => meta_for(uc, *d),
+        Ty::Std(k) => std_meta(uc, *k, vec![]),
+        Ty::Named(_) | Ty::Other => make_meta(uc, 0, 8, 8, &[]),
+        Ty::Func => make_meta(uc, 0, 16, 8, &[]),
+        Ty::Any => make_meta(uc, 0, 32, 8, &[]),
+        Ty::AnyObject => any_object_meta(uc),
+        Ty::Optional(inner) => { let i = ty_meta(uc, inner); optional_meta(uc, i) }
+        Ty::Tuple(elems) => {
+            if elems.is_empty() { return make_meta(uc, 0, 0, 1, &[]); }
+            let ms: Vec<u64> = elems.iter().map(|e| ty_meta(uc, e)).collect();
+            tuple_meta(uc, &ms)
         }
-        b'A' => {
-            *pos += 1;
-            let mut items: Vec<usize> = vec![];
-            let mut repeat = 1usize;
-            loop {
-                let ch = byte_at(uc, *pos);
-                *pos += 1;
-                if ch.is_ascii_lowercase() {
-                    for _ in 0..repeat { items.push((ch - b'a') as usize); }
-                    repeat = 1;
-                } else if ch.is_ascii_uppercase() {
-                    for _ in 0..repeat { items.push((ch - b'A') as usize); }
-                    break;
-                } else if ch.is_ascii_digit() {
-                    let mut n = (ch - b'0') as usize;
-                    while byte_at(uc, *pos).is_ascii_digit() { n = n * 10 + (byte_at(uc, *pos) - b'0') as usize; *pos += 1; }
-                    if byte_at(uc, *pos) == b'_' { *pos += 1; items.push(n + 27); break; }
-                    repeat = n;
-                } else if ch == b'_' {
-                    items.push(26);
-                    break;
-                } else { break; }
-            }
-            let last = items.len().saturating_sub(1);
-            let mut metas = vec![];
-            for (i, idx) in items.iter().enumerate() {
-                let m = match subs.get(*idx).copied() {
-                    Some(Sub::Nominal(d)) => {
-                                                let opdesc = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false) || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND);
-                        let args = if i == last { parse_args(uc, pos, end, subs) } else { vec![] };
-                        let mut flagged = i == last && std::mem::take(&mut uc.get_data_mut().opaque_flag);
-                        if i == last && args.is_empty() && !flagged && opdesc && byte_at(uc, *pos) == b'Q' && byte_at(uc, *pos + 1) == b'o' {
-                            *pos += 2;
-                            while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
-                            if byte_at(uc, *pos) == b'_' { *pos += 1; }
-                            flagged = true;
-                        }
-                        if flagged {
-                            let om = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
-                            
-                            om
-                        } else {
-                            let n0 = subs.len();
-                            let im = instantiate(uc, d, args, subs);
-                            if opdesc && subs.len() > n0.saturating_sub(1) && matches!(subs.last(), Some(Sub::Meta(x)) if *x == im) { subs.pop(); }
-                            im
-                        }
-                    }
-                    Some(Sub::Meta(m)) => m,
-                    None => {
-                        if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, pos.saturating_sub(24), 64); eprintln!("[mangle-sans-desc] autour: {d}"); }
-                        make_meta(uc, 0, 8, 8, &[])
-                    }
-                };
-                metas.push(m);
-            }
-            let first = metas.first().copied().unwrap_or(0);
-            uc.get_data_mut().pending.extend(metas.into_iter().skip(1));
-            first
-        }
-        b'y' if byte_at(uc, *pos + 1) == b'X' && byte_at(uc, *pos + 2) == b'l' => {
-            *pos += 3;
-            any_object_meta(uc)
-        }
-        b'y' if byte_at(uc, *pos + 1) == b'p' => {
-            *pos += 2;
-            make_meta(uc, 0, 32, 8, &[])
-        }
-        b'y' if byte_at(uc, *pos + 1) == b't' => {
-            *pos += 2;
-            make_meta(uc, 0, 0, 1, &[])
-        }
-        b'S' => {
-            let k = byte_at(uc, *pos + 1);
-            *pos += 2;
-            let (s, a) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) };
-            let sm = make_meta(uc, 0, s, a, &[]);
-            if matches!(k, b'a' | b'D' | b'h') && byte_at(uc, *pos) == b'y' {
-                let args = parse_args(uc, pos, end, subs);
-                let nm = match k { b'a' => "Sa", b'D' => "SD", _ => "Sh" };
-                uc.get_data_mut().meta_list.push((sm, nm.into()));
-                uc.get_data_mut().gargs.insert(sm, args);
-                subs.push(Sub::Meta(sm));
-            }
-            sm
-        }
-        b'x' if !uc.get_data_mut().gctx.is_empty() => {
-            *pos += 1;
-            uc.get_data_mut().gctx[0]
-        }
-        b'q' if !uc.get_data_mut().gctx.is_empty() && generic_param_index(uc, *pos).is_some() => {
-            let (index, len) = generic_param_index(uc, *pos).unwrap_or((0, 1));
-            *pos += len;
-            uc.get_data_mut().gctx.get(index).copied().unwrap_or_else(|| make_meta(uc, 0, 8, 8, &[]))
-        }
-        c => {
-            if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, pos.saturating_sub(16), 48); eprintln!("[mangle-inconnu] {:?} autour: {d}", c as char); }
-            *pos += 1;
+        Ty::Param(depth, index) => {
+            if *depth == 0 { if let Some(m) = uc.get_data_mut().gctx.get(*index).copied() { return m; } }
             make_meta(uc, 0, 8, 8, &[])
         }
-    };
-    while byte_at(uc, *pos) == b'S' && byte_at(uc, *pos + 1) == b'g' {
-        *pos += 2;
-        m = optional_meta(uc, m);
-        subs.push(Sub::Meta(m));
-    }
-    let first_label = label_len(uc, *pos);
-    if byte_at(uc, *pos + first_label) == b'_' && *pos < end {
-        let save = *pos;
-        let saves = subs.len();
-        let mut elems = vec![m];
-        *pos += first_label + 1;
-        let mut ok = true;
-        while *pos < end && byte_at(uc, *pos) != b't' {
-            let c = byte_at(uc, *pos);
-            if c == b'G' || c == b'Q' || c == b'_' { ok = false; break; }
-            let e = parse_type(uc, pos, end, subs);
-            elems.push(e);
-            let extra: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
-            elems.extend(extra);
-            *pos += label_len(uc, *pos);
-            if byte_at(uc, *pos) == b'_' { *pos += 1; }
+        Ty::Opaque { desc, args } => {
+            let ms: Vec<u64> = args.iter().map(|a| ty_meta(uc, a)).collect();
+            if ms.is_empty() { meta_for(uc, *desc) } else { generic_meta(uc, *desc, ms) }
         }
-        if ok && byte_at(uc, *pos) == b't' {
-            *pos += 1;
-            return tuple_meta(uc, &elems);
+        Ty::Bound(base, lists) => {
+            let mut ms = vec![];
+            for l in lists.iter().rev() { for a in l { ms.push(ty_meta(uc, a)); } }
+            match &**base {
+                Ty::Sym(d) => if ms.is_empty() { meta_for(uc, *d) } else { generic_meta(uc, *d, ms) },
+                Ty::Std(k) => std_meta(uc, *k, ms),
+                other => ty_meta(uc, other),
+            }
         }
-        *pos = save;
-        subs.truncate(saves);
     }
-    m
-}
-
-fn label_len(uc: &Uc, pos: u64) -> u64 {
-    let mut p = pos;
-    let mut n = 0u64;
-    while byte_at(uc, p).is_ascii_digit() { n = n * 10 + (byte_at(uc, p) - b'0') as u64; p += 1; }
-    if p == pos { 0 } else { p - pos + n }
 }
 
 pub fn tuple_meta(uc: &mut Uc, elems: &[u64]) -> u64 {
@@ -1559,39 +1386,25 @@ pub fn dump_mangled(uc: &mut Uc, addr: u64, len: u64) -> String {
 }
 
 
-fn append_trailing_arguments(uc: &mut Uc, top: u64, pos: &mut u64, end: u64, subs: &mut Vec<Sub>) -> u64 {
-    let mut extras: Vec<u64> = vec![];
-    while *pos < end {
-        let c = byte_at(uc, *pos);
-        if c == b'G' || c == b'_' { *pos += 1; continue; }
-        if c == b'Q' && byte_at(uc, *pos + 1) == b'o' {
-            *pos += 2;
-            while byte_at(uc, *pos).is_ascii_digit() { *pos += 1; }
-            if byte_at(uc, *pos) == b'_' { *pos += 1; }
-            continue;
-        }
-        if !matches!(c, 1 | 2 | b'A' | b'S') { break; }
-        let before = *pos;
-        extras.push(parse_type(uc, pos, end, subs));
-        let more: Vec<u64> = uc.get_data_mut().pending.drain(..).collect();
-        extras.extend(more);
-        if *pos == before { break; }
-    }
-    if extras.is_empty() { return top; }
-    let Some(args) = uc.get_data_mut().gargs.get(&top).cloned() else { return top };
-    let d = rd_u64(uc, top + 8);
-    let name = uc.get_data_mut().data_names.get(&d).cloned().unwrap_or_default();
-    if !name.contains("ModifiedContentVMn") || args.len() != 1 { return top; }
-    generic_meta(uc, d, vec![args[0], extras[0]])
-}
-
 pub fn meta_from_mangled(uc: &mut Uc, addr: u64, len: u64) -> u64 {
     if uc.get_data_mut().trace { let d = dump_mangled(uc, addr, len.min(1500)); eprintln!("[mangled] {addr:#x}: {d}"); }
-    let mut pos = addr;
-    let mut subs: Vec<Sub> = vec![];
-    let mut m = parse_type(uc, &mut pos, addr + len, &mut subs);
-    m = append_trailing_arguments(uc, m, &mut pos, addr + len, &mut subs);
-    if uc.get_data_mut().trace { let reste = dump_mangled(uc, pos, 80); let avant = dump_mangled(uc, pos.saturating_sub(200).max(addr), pos - pos.saturating_sub(200).max(addr)); eprintln!("[mangled-fin] {addr:#x} consommé={} sur {len} avant={avant} reste={reste}", pos - addr); }
+    let mut text = vec![0u8; len as usize];
+    uc.mem_read(addr, &mut text).ok();
+    let parsed = crate::mangling::parse_at(&text, &mut |off, kind| {
+        let at = addr + off as u64;
+        let tgt = rel32(uc, at + 1);
+        let d = if kind == 2 { rd_u64(uc, tgt) } else { tgt };
+        let named = uc.get_data_mut().data_names.get(&d).map(|n| n.contains("QOMQ")).unwrap_or(false);
+        let opaque = named || (in_app(uc, d) && rd_u32(uc, d) & 0x1f == OPAQUE_TYPE_KIND);
+        Some(crate::mangling::Ref { desc: d, opaque })
+    });
+    let m = match parsed {
+        Ok(t) => ty_meta(uc, &t),
+        Err(at) => {
+            if std::env::var("IPART_EV").is_ok() { let d = dump_mangled(uc, addr, at as u64); let r = dump_mangled(uc, addr + at as u64, 40); eprintln!("[mangle-échec] {addr:#x}: {d} <<ÉCHEC>> {r}"); }
+            make_meta(uc, 0, 8, 8, &[])
+        }
+    };
     if std::env::var("IPART_MFM").is_ok() { let d = dump_mangled(uc, addr, len.min(400)); let n = type_name(uc, m); eprintln!("[mfm] {addr:#x} -> {m:#x} {n}: {d}"); }
     m
 }

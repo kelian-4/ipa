@@ -245,8 +245,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             for i in 0..10u64 { words.push(rd_u64(uc, sp + 8 * i)); }
             let at = words.iter().position(|w| in_app(uc, *w)).unwrap_or(0);
             let (lf, lc) = (words[at], words.get(at + 1).copied().unwrap_or(0));
-            let metas: Vec<u64> = words.iter().skip(at + 2).copied().filter(|w| *w > 0x2_0000_0000).take(2).collect();
-            let lm = metas.get(1).or(metas.first()).copied().unwrap_or(0);
+            let lm = words.get(at + 3).copied().unwrap_or(0);
             let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
             let lb = alloc(uc, sz + 128, 16);
             let p = new_node(uc, "Container", &title, vec![0, 0, lf, lc, lm, lb]);
