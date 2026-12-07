@@ -155,6 +155,23 @@ fn is_data_symbol(raw: &str) -> bool {
         && (n.ends_with("Name") || n.ends_with("Key") || n.starts_with("AVMediaType") || n.starts_with("AVLayerVideoGravity") || n.starts_with("kCF") || n.starts_with("NSFont") || n.starts_with("NSForeground") || n.starts_with("NSRunLoop"))
 }
 
+pub fn lower_pauth_lr(code: &mut [u8]) -> bool {
+    let mut changed = false;
+    for w in code.chunks_exact_mut(4) {
+        let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        let repl: u32 = if matches!(v, 0xdac1_a3fe | 0xdac1_a7fe | 0xdac1_a3ff | 0xdac1_a7ff) || v & 0xffc0_001f == 0xf380_001f {
+            0xd503_201f
+        } else if v & 0xffc0_001f == 0x5500_001f {
+            0xd65f_03c0
+        } else {
+            continue;
+        };
+        w.copy_from_slice(&repl.to_le_bytes());
+        changed = true;
+    }
+    changed
+}
+
 pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Host, Box<dyn std::error::Error>> {
     let mut uc = start(m, trace, events, exe_path)?;
     Ok(std::mem::take(uc.get_data_mut()))
@@ -169,6 +186,15 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
     for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
         uc.mem_map(s.vmaddr, align_up(s.vmsize, PAGE), Prot::ALL)?;
         uc.mem_write(s.vmaddr, m.segment_bytes(s)?)?;
+    }
+    if m.is_arm64e() {
+        for sec in m.segments.iter().flat_map(|g| g.sections.iter()).filter(|s| s.sectname == "__text") {
+            let mut code = vec![0u8; sec.size as usize];
+            uc.mem_read(sec.addr, &mut code)?;
+            if lower_pauth_lr(&mut code) {
+                uc.mem_write(sec.addr, &code)?;
+            }
+        }
     }
     uc.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
     uc.mem_map(TLS_BASE, PAGE, Prot::READ | Prot::WRITE)?;
@@ -508,4 +534,26 @@ pub fn deliver(uc: &mut Unicorn<'static, Host>, ev: crate::ui::Event) {
     uc.reg_write(R::LR, STUB_BASE + 16).ok();
     let res = uc.emu_start(resume, 0x7fff_dead_0000, 20_000_000, 0);
     log_stop(uc, res);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lower_pauth_lr;
+
+    fn word(c: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn pauth_lr_instructions_become_nop_or_ret() {
+        let mut code = Vec::new();
+        for w in [0xdac1_a7feu32, 0xf3a0_c91f, 0x5520_0cff, 0xa9bb_67fa] {
+            code.extend_from_slice(&w.to_le_bytes());
+        }
+        assert!(lower_pauth_lr(&mut code));
+        assert_eq!(word(&code, 0), 0xd503_201f);
+        assert_eq!(word(&code, 1), 0xd503_201f);
+        assert_eq!(word(&code, 2), 0xd65f_03c0);
+        assert_eq!(word(&code, 3), 0xa9bb_67fa);
+    }
 }
