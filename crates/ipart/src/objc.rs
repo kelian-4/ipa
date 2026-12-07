@@ -225,3 +225,18 @@ pub fn alloc_only(uc: &mut Uc) -> Action {
 
 #[allow(dead_code)]
 fn unused(uc: &mut Uc) { let _ = uc.reg_read(R::X0); }
+
+fn app_class_named(uc: &mut Uc, name: &str) -> Option<u64> {
+    uc.get_data_mut().objc.classes.iter().find(|(_, i)| i.name == name).map(|(a, _)| *a)
+}
+
+pub fn ui_application_main(uc: &mut Uc) -> Action {
+    let name = crate::foundation::str_of(uc, x(uc, 3)).unwrap_or_default();
+    let class = match app_class_named(uc, &name) { Some(c) => c, None => return Action::Ret(0) };
+    let delegate = alloc_instance(uc, class);
+    let sel = sel_ptr(uc, "application:didFinishLaunchingWithOptions:");
+    match find_method(uc, class, "application:didFinishLaunchingWithOptions:", false) {
+        Some(imp) => Action::Call { target: imp, args: [delegate, sel, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Ret(0)) },
+        None => Action::Ret(0),
+    }
+}

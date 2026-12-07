@@ -450,6 +450,8 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_objc_alloc_init" => crate::objc::alloc_init,
         "_objc_opt_new" => crate::objc::alloc_init,
+        "_UIApplicationMain" => crate::objc::ui_application_main,
+        "_MTLCreateSystemDefaultDevice" => |_| Action::Ret(0),
         "_objc_opt_class" => |uc| { let o = x(uc, 0); if o == 0 { Action::Ret(0) } else { Action::Ret(rd_u64(uc, o) & crate::objc::PTR_MASK) } },
         "_objc_autoreleasePoolPush" => |_| Action::Ret(0x1000),
         "_objc_autoreleasePoolPop" => |_| Action::Void,
