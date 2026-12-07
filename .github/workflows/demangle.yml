@@ -1,0 +1,22 @@
+name: demangle
+on:
+  push:
+    branches: [verite-demangle]
+permissions:
+  contents: write
+jobs:
+  d:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p sortie
+          xcrun swift-demangle --expand < verite/noms.txt > sortie/expand.txt 2>&1 || true
+          xcrun swift-demangle < verite/noms.txt > sortie/simple.txt 2>&1 || true
+          swift --version > sortie/version.txt 2>&1 || true
+      - run: |
+          git config user.name ci
+          git config user.email ci@example.invalid
+          git add -f sortie
+          git commit -m "resultats demangle"
+          git push origin HEAD:verite-demangle
