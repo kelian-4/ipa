@@ -4,16 +4,16 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | arbre de vues incomplet : le type de corps de la vue racine n'est pas entièrement démanglé (table de substitutions décalée), rien n'est dessiné | - | Amber.png | - |
+| Amber | démarre | le parcours atteint `HomeView` puis s'arrête sur un `LazyState` dont le type de valeur est mal résolu (appel à l'adresse 0) ; rien n'est dessiné | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
 
 ## Analyse de la cause bloquante d'Amber
 
-L'`App` s'initialise, 3311 appels HLE, aucun import non implémenté, aucun arrêt CPU. Le corps de la vue racine est évalué et le parcours descend à travers une trentaine de modificateurs (onChange, onOpenURL, overlay, sheet, alert, fullScreenCover, environment, preferredColorScheme…), mais il s'arrête sur un `ModifiedContent` dont les arguments sont mal découpés, et la capture reste blanche.
+L'app (SwiftUI + noyau Kotlin/Native `AmberShared`) s'initialise : 27 700 appels HLE, aucun import non implémenté. Le démangleur est maintenant un portage fidèle de celui de Swift (0 échec d'analyse). Le runtime Kotlin/Native démarre : initialiseurs, `+load`, `+initialize`, catégories sur les classes hôtes, protocoles ObjC lus dans `baseProtocols`, classes créées à l'exécution (`objc_allocateClassPair`, `class_addIvar`), glissement d'ivars de la superclasse, `std::string` et `printf`. Le parcours atteint `HomeView` (onglets, `PageStack`, modificateurs) et la capture reste blanche.
 
-Cause : le démangleur interne du moteur reconstruit le type opaque du corps à partir d'un nom très long (plus de 4000 octets, imbrications de types opaques avec `Qo_`, substitutions `A…_`). Sa table de substitutions se décale par rapport à celle de Swift : l'indice 164 attendu pour un `_PreferenceWritingModifier` pointe sur un autre type, et l'analyse s'arrête à ce point. Déjà corrigé : les types opaques nommés n'ajoutent pas de substitution de type, un type opaque sans arguments consomme son propre `Qo_`, le drapeau opaque ne fuit plus entre types. Reste à aligner le compte des entrées entre les indices 53 et 164.
+Cause : un `LazyState` de la vue d'accueil est lu avec un type de valeur non résolu (type générique mal transmis à une accesseur de métadonnées), le getter suit alors un pointeur invalide et l'exécution s'arrête sur un appel à l'adresse 0. Reste aussi : référence symbolique de type 0x0c (accesseur de métadonnées) non gérée par le démangleur, un cas.
 
 ## Apps système (iOS 27.2.1, iPhone 18 Pro)
 
@@ -28,7 +28,10 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 
 ## Services absents
 
-Aucun cas consigné pour l'instant.
+- `MTLCreateSystemDefaultDevice` renvoie nil (pas de GPU).
+- `+[AVAudioSession sharedInstance]` et `+[MPRemoteCommandCenter sharedCommandCenter]` : messages non gérés, l'app reçoit nil.
+- `pthread_create` ne lance pas le thread (renvoie 0) : les threads du runtime Kotlin/Native ne s'exécutent pas, l'émulation reste mono-thread.
+- `class_getInstanceMethod` sur les classes hôtes ne connaît que quelques encodages de types (NSObject et `alloc`) ; les autres méthodes hôtes renvoient nil.
 
 ## Limites du harnais
 
