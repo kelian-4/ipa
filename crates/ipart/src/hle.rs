@@ -1364,7 +1364,7 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     } else {
         (64u64.max(sa.iter().map(|v| v.0 + 8).sum()), 8)
     };
-    if uc.get_data_mut().trace { let an: Vec<String> = args.iter().map(|a| type_name(uc, *a)).collect(); eprintln!("[meta] générique {name}<{} args> size={size} align={align} args={an:?}", args.len()); }
+    if uc.get_data_mut().trace { let an: Vec<String> = args.iter().map(|a| type_name(uc, *a)).collect(); eprintln!("[meta] générique {name}<{} args> size={size} align={align} sa={sa:?} args={an:?}", args.len()); }
     let (start, offs): (u64, Vec<u32>) = if name.contains("ModifiedContentVMn") && sa.len() == 2 {
         (0x20, vec![0, align_up(sa[0].0, sa[1].1) as u32])
     } else if name.contains("SubscriptionViewVMn") && sa.len() == 2 {
@@ -1382,10 +1382,28 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (0x10, vec![])
     };
     let m = make_meta_at(uc, d, size, align, &offs, start);
+    if in_app(uc, d) && start >= 0x10 + 8 * args.len() as u64 {
+        for (i, a) in args.iter().enumerate() { wr_u64(uc, m + 0x10 + 8 * i as u64, *a); }
+    }
     uc.get_data_mut().meta_list.push((m, name.clone()));
     uc.get_data_mut().gmetas.insert(key, m);
     uc.get_data_mut().gargs.insert(m, args);
     m
+}
+
+fn opaque_underlying(uc: &mut Uc, d: u64, args: &[u64], index: u64) -> Option<u64> {
+    if !in_app(uc, d) || rd_u32(uc, d) & 0x1f != 4 { return None; }
+    let nparams = (rd_u32(uc, d + 8) & 0xffff) as u64;
+    let nreq = ((rd_u32(uc, d + 8) >> 16) & 0xffff) as u64;
+    let count = ((rd_u32(uc, d) >> 16) & 0xffff) as u64;
+    if index >= count { return None; }
+    let first = d + 16 + nparams.next_multiple_of(4) + 12 * nreq;
+    let slot = first + 4 * index;
+    let name = (slot as i64 + rd_u32(uc, slot) as i32 as i64) as u64;
+    let saved = std::mem::replace(&mut uc.get_data_mut().gctx, args.to_vec());
+    let m = meta_from_mangled(uc, name, 0x800);
+    uc.get_data_mut().gctx = saved;
+    Some(m)
 }
 
 pub fn opaque_type_metadata(uc: &mut Uc) -> Action {
@@ -1393,6 +1411,7 @@ pub fn opaque_type_metadata(uc: &mut Uc) -> Action {
     let generic = rd_u32(uc, d) & 0x80 != 0;
     let count = if generic { rd_u32(uc, d + 8) & 0xffff } else { 0 };
     let args: Vec<u64> = (0..count as u64).map(|i| rd_u64(uc, table + 8 * i)).collect();
+    if let Some(m) = opaque_underlying(uc, d, &args, x(uc, 3)) { return Action::Ret2(m, 0); }
     let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
     Action::Ret2(m, 0)
 }
@@ -1400,7 +1419,7 @@ pub fn opaque_type_metadata(uc: &mut Uc) -> Action {
 pub fn get_generic_metadata(uc: &mut Uc) -> Action {
     let (table, d) = (x(uc, 1), x(uc, 2));
     let flags = rd_u32(uc, d);
-    let header = match flags & 0x1f { 0x11 => d + 0x28, _ => d + 0x1c };
+    let header = match flags & 0x1f { 0x10 => d + 0x2c + 8, _ => d + 0x1c + 8 };
     let count = if flags & 0x80 != 0 { rd_u32(uc, header + 4) & 0xffff } else { 0 };
     let args: Vec<u64> = (0..count as u64).map(|i| rd_u64(uc, table + 8 * i)).collect();
     let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
@@ -1939,10 +1958,11 @@ fn eval_next(uc: &mut Uc) -> Action {
                 continue;
             }
             if dn.contains("_ConditionalContentVMn") && args.len() == 2 {
-                let split = size_of_meta(uc, args[0]).max(size_of_meta(uc, args[1]));
+                let own = size_of_meta(uc, meta);
+                let split = if own > 1 { own - 1 } else { size_of_meta(uc, args[0]).max(size_of_meta(uc, args[1])) };
                 let mut t = [0u8; 1];
                 uc.mem_read(ptr + split, &mut t).ok();
-                if std::env::var("IPART_EV").is_ok() { let mut dump = [0u8; 16]; uc.mem_read(ptr + split - 8, &mut dump).ok(); eprintln!("[cc-walk] ptr={ptr:#x} split={split} tag={} près={dump:02x?}", t[0]); }
+                if std::env::var("IPART_EV").is_ok() { let mut dump = [0u8; 16]; uc.mem_read(ptr + split - 8, &mut dump).ok(); eprintln!("[cc-walk] meta={meta:#x} own={own} sizes={}/{} ptr={ptr:#x} split={split} tag={} près={dump:02x?}", size_of_meta(uc, args[0]), size_of_meta(uc, args[1]), t[0]); }
                 let (chosen, other) = if t[0] == 0 { (args[0], args[1]) } else { (args[1], args[0]) };
                 let on = type_name(uc, other);
                 uc.get_data_mut().view_log.push(format!("{pad}_ConditionalContent (branche active : {}, inactive : {on})", if t[0] == 0 { "vrai" } else { "faux" }));
@@ -2205,10 +2225,34 @@ fn geo_done(uc: &mut Uc) -> Action {
     eval_next(uc)
 }
 
+fn swiftui_generic_arity(name: &str) -> Option<u32> {
+    if name.contains("7SwiftUI15NavigationStackVMa") { Some(2) } else { None }
+}
+
 pub fn accessor(uc: &mut Uc) -> Action {
     let name = uc.get_data_mut().cur_name.clone();
     let key = format!("acc:{name}");
     if let Some(m) = uc.get_data_mut().gmetas.get(&key) { return Action::Ret2(*m, 0); }
+    let arity = if name.contains("_ConditionalContentV7StorageOMa") { 2 } else if name.contains("11EnvironmentV7ContentOMa") || name.contains("9LazyStateV7StorageOMa") { 1 } else { 0 };
+    if arity > 0 {
+        let mn = name.replacen("OMa", "OMn", 1);
+        let desc = uc.get_data_mut().data_names.iter().find(|(_, n)| **n == mn).map(|(a, _)| *a);
+        if let Some(d) = desc {
+            let args: Vec<u64> = (0..arity).map(|i| x(uc, 1 + i)).collect();
+            let m = generic_meta(uc, d, args);
+            return Action::Ret2(m, 0);
+        }
+    }
+    if let Some(count) = swiftui_generic_arity(&name) {
+        let mn = name.replacen("VMa", "VMn", 1);
+        let desc = uc.get_data_mut().data_names.iter().find(|(_, n)| **n == mn).map(|(a, _)| *a);
+        if let Some(d) = desc {
+            let args: Vec<u64> = (0..count).map(|i| x(uc, 1 + i)).collect();
+            let m = generic_meta(uc, d, args);
+            uc.get_data_mut().gmetas.insert(key, m);
+            return Action::Ret2(m, 0);
+        }
+    }
     let (s, a) = info_of_import(&name);
     let m = make_meta(uc, 0, s, a, &[]);
     if std::env::var("IPART_MK").is_ok() { eprintln!("[acc] {m:#x} {name} size={s}"); }
@@ -2313,5 +2357,11 @@ mod tests {
         assert_eq!(task_priority("_$sScP13userInitiatedScPvgZ"), Some(0x19));
         assert_eq!(task_priority("_$sScP10backgroundScPvgZ"), Some(0x09));
         assert_eq!(task_priority("_$sScP7unknownScPvgZ"), None);
+    }
+
+    #[test]
+    fn arite_des_accesseurs_swiftui() {
+        assert_eq!(swiftui_generic_arity("_$s7SwiftUI15NavigationStackVMa"), Some(2));
+        assert_eq!(swiftui_generic_arity("_$s7SwiftUI4TextVMa"), None);
     }
 }

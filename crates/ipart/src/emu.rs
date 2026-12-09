@@ -323,6 +323,7 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
                     let mut o = [0u8; 48];
                     uc.mem_read(g(R::X0), &mut o).ok();
                     eprintln!("[break] [x0]={o:02x?}");
+                    { let f = g(R::X29); let mut t = [0u8; 8]; uc.mem_read(f + 8, &mut t).ok(); eprintln!("[break] [x29+8]={:#x}", u64::from_le_bytes(t)); }
                     eprintln!("[break] x22={:#x} x23={:#x} x24={:#x} x26={:#x}", g(R::X22), g(R::X23), g(R::X24), g(R::X26));
                     for r in [R::X8, R::X22] { let a = g(r); let mut t = [0u8; 64]; uc.mem_read(a, &mut t).ok(); eprintln!("[break] [{a:#x}]={t:02x?}"); }
                     eprintln!("[break {pc:#x}] sp={:#x} x29={:#x} lr={:#x} x0={:#x} x1={:#x} x8={:#x} x20={:#x} [x20]={w:02x?} x19={:#x} x21={:#x}", g(R::SP), g(R::X29), g(R::LR), g(R::X0), g(R::X1), g(R::X8), x20, g(R::X19), g(R::X21));
@@ -345,6 +346,20 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
                 true
             }).ok();
         }
+    }
+    if std::env::var("IPART_RING").is_ok() {
+        let ring = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<u64>::new()));
+        let r2 = ring.clone();
+        uc.add_code_hook(0x1_0000_0000, 0x1_ffff_ffff, move |_uc, pc, _| {
+            let mut q = r2.lock().unwrap();
+            if q.len() >= 40 { q.pop_front(); }
+            q.push_back(pc);
+        }).ok();
+        uc.add_mem_hook(unicorn_engine::unicorn_const::HookType::MEM_READ_UNMAPPED, 0, u64::MAX, move |_uc, _t, a, _sz, _v| {
+            let q = ring.lock().unwrap();
+            eprintln!("[ring] lecture invalide {a:#x} derniers pc : {}", q.iter().map(|p| format!("{p:#x}")).collect::<Vec<_>>().join(" "));
+            false
+        }).ok();
     }
     if let Ok(v) = std::env::var("IPART_WATCHR") {
         let (a, l) = v.split_once(':').unwrap();
