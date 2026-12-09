@@ -1,3 +1,4 @@
+mod cxx;
 mod emu;
 mod foundation;
 mod hle;
@@ -86,6 +87,7 @@ fn main() {
         println!("  exécutable : {}  frameworks embarqués : {:?}  SC_Info (FairPlay) : {}", i.exe_name, i.frameworks, i.has_fairplay_dir);
     }
     let m = MachO::parse(&exe).unwrap_or_else(|e| { eprintln!("Mach-O invalide: {e}"); exit(1) });
+    let fws: Vec<MachO> = ipa.as_ref().map(|i| i.framework_bins.iter().filter_map(|b| MachO::parse(b).ok()).collect()).unwrap_or_default();
     match cmd {
         "inspect" => print_macho(&m),
         "assets" => {
@@ -126,7 +128,7 @@ fn main() {
                 else { None }
             }).collect()).unwrap_or_default();
             let sys = if args.iter().any(|a| a == "--session") {
-                let mut uc = emu::start(&m, trace, Vec::new(), &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+                let mut uc = emu::start(&m, &fws, trace, Vec::new(), &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
                 for ev in events {
                     emu::deliver(&mut uc, ev);
                     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -134,7 +136,7 @@ fn main() {
                 }
                 std::mem::take(uc.get_data_mut())
             } else {
-                emu::run(&m, trace, events, &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
+                emu::run(&m, &fws, trace, events, &exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) })
             };
             use std::io::Write;
             std::io::stdout().write_all(&sys.stdout).ok();
@@ -159,7 +161,7 @@ fn main() {
         }
         "gui" => {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
-            gui(&m, &args, &exe_path)
+            gui(&m, &fws, &args, &exe_path)
         }
         _ => { eprintln!("commande inconnue"); exit(2) }
     }
@@ -192,12 +194,12 @@ fn key_allowed(kb: u64, c: char) -> bool {
     }
 }
 
-fn gui(m: &macho::MachO, args: &[String], exe_path: &str) {
+fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) {
     use host::{Driver, Input};
     let (mut w, mut h) = (390usize, 844usize);
     let mut drv = host::X11Driver::new("ipart");
     drv.resize(w, h).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
-    let mut uc = emu::start(m, false, Vec::new(), exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
+    let mut uc = emu::start(m, fws, false, Vec::new(), exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });
     let mut texts: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
     let mut focus: Option<usize> = None;
     let mut buf = vec![0u32; w * h];

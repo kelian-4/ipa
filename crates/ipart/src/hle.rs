@@ -414,7 +414,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_getWitnessTable" => |uc| { let (d, t) = (x(uc, 0), x(uc, 1)); Action::Ret(witness_table(uc, d, t)) },
         "_$s7SwiftUI3AppPAAE4mainyyFZ" => app_main,
-        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContext2" | "_swift_getTypeByMangledNameInContextInMetadataState" | "_swift_getTypeByMangledNameInContextInMetadataState2" => |uc| {
+        "_swift_getTypeByMangledNameInContextInMetadataState" | "_swift_getTypeByMangledNameInContextInMetadataState2" => |uc| {
+            let (n, l) = (x(uc, 1), x(uc, 2));
+            let l = if l > 0x1000 { 0x21 } else { l };
+            Action::Ret(meta_from_mangled(uc, n, l))
+        },
+        "_swift_getTypeByMangledNameInContext" | "_swift_getTypeByMangledNameInContext2" => |uc| {
             let (n, l) = (x(uc, 0), x(uc, 1));
             let l = if l > 0x1000 { 0x21 } else { l };
             Action::Ret(meta_from_mangled(uc, n, l))
@@ -424,6 +429,40 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_objc_release" => |_| Action::Void,
         "_objc_msgSend" => crate::objc::msg_send,
         "_objc_msgSendSuper2" => crate::objc::msg_send_super,
+        "_objc_msgSendSuper" => crate::objc::msg_send_super_direct,
+        "_objc_allocateClassPair" => crate::objc::allocate_class_pair,
+        "_objc_registerClassPair" | "_objc_enumerationMutation" | "_objc_release_x1" | "_objc_release_x9" => |_| Action::Void,
+        "_class_addIvar" => crate::objc::class_add_ivar,
+        "_class_getInstanceVariable" => crate::objc::class_get_instance_variable,
+        "_ivar_getOffset" => crate::objc::ivar_get_offset,
+        "_class_isMetaClass" => crate::objc::class_is_meta,
+        "_class_getInstanceMethod" => crate::objc::class_get_instance_method,
+        "_object_getClassName" => crate::objc::object_get_class_name,
+        "_sel_getName" | "_objc_retainBlock" => |uc| Action::Ret(x(uc, 0)),
+        "_protocol_getMethodDescription" => crate::objc::protocol_get_method_description,
+        "_objc_storeWeak" => |uc| { let (l, o) = (x(uc, 0), x(uc, 1)); wr_u64(uc, l, o); Action::Ret(o) },
+        "_objc_loadWeakRetained" => |uc| { let l = x(uc, 0); Action::Ret(rd_u64(uc, l)) },
+        "_objc_destroyWeak" => |uc| { let l = x(uc, 0); wr_u64(uc, l, 0); Action::Void },
+        "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc" => crate::cxx::string_append_cstr,
+        "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm" => crate::cxx::string_append_n,
+        "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc" => crate::cxx::string_push_back,
+        "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm" => crate::cxx::string_reserve,
+        "_swift_getGenericMetadata" => get_generic_metadata,
+        "__ZNSt3__19to_stringEi" => crate::cxx::to_string_i32,
+        "__ZNSt3__19to_stringEj" => crate::cxx::to_string_u32,
+        "__ZNSt3__19to_stringEl" | "__ZNSt3__19to_stringEx" => crate::cxx::to_string_i64,
+        "__ZNSt3__19to_stringEm" | "__ZNSt3__19to_stringEy" => crate::cxx::to_string_u64,
+        "_vsnprintf" => crate::cxx::vsnprintf,
+        "_snprintf" => crate::cxx::snprintf,
+        "_sprintf" => crate::cxx::sprintf,
+        "_memcmp" => |uc| {
+            let n = x(uc, 2) as usize;
+            let (mut a, mut b) = (vec![0u8; n], vec![0u8; n]);
+            uc.mem_read(x(uc, 0), &mut a).ok();
+            uc.mem_read(x(uc, 1), &mut b).ok();
+            let r = a.iter().zip(&b).find(|(p, q)| p != q).map(|(p, q)| *p as i64 - *q as i64).unwrap_or(0);
+            Action::Ret(r as u64)
+        },
         "_$s7SwiftUI5ColorV_3red5green4blue7opacityA2C13RGBColorSpaceO_S4dtcfC" => crate::uikit::color_init_rgb,
         "_$sSo7UIColorC7SwiftUIEyAbC5ColorVcfC" => crate::uikit::uicolor_from_color,
         "_CGRectGetMidX" => |uc| crate::uikit::cg_rect(uc, 0),
@@ -450,6 +489,99 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_objc_alloc_init" => crate::objc::alloc_init,
         "_objc_opt_new" => crate::objc::alloc_init,
+        "_objc_getClass" | "_objc_lookUpClass" => crate::objc::get_class,
+        "_class_getName" => crate::objc::class_get_name,
+        "_method_getName" => crate::objc::method_get_name,
+        "_class_copyProtocolList" => crate::objc::copy_protocol_list,
+        "_pthread_getspecific" => crate::objc::thread_specific_get,
+        "_pthread_setspecific" => crate::objc::thread_specific_set,
+        "_pthread_main_np" => |_| Action::Ret(1),
+        "_pthread_once" => |uc| {
+            let (once, f) = (x(uc, 0), x(uc, 1));
+            if rd_u64(uc, once) != 0 { return Action::Ret(0); }
+            wr_u64(uc, once, 1);
+            Action::Call { target: f, args: [0; 6], x8: 0, x20: 0, then: Some(|_| Action::Ret(0)) }
+        },
+        "_CFRetain" => |uc| Action::Ret(x(uc, 0)),
+        "_CFStringGetFastestEncoding" => |_| Action::Ret(0x100),
+        "_CFStringGetCharacters" => |uc| {
+            let o = x(uc, 0);
+            let (loc, len, buf) = (x(uc, 1) as usize, x(uc, 2) as usize, x(uc, 3));
+            let u: Vec<u16> = crate::foundation::str_of(uc, o).unwrap_or_default().encode_utf16().skip(loc).take(len).collect();
+            let bytes: Vec<u8> = u.iter().flat_map(|c| c.to_le_bytes()).collect();
+            uc.mem_write(buf, &bytes).ok();
+            Action::Void
+        },
+        "_CFStringCreateCopy" => |uc| Action::Ret(x(uc, 1)),
+        "_CFStringGetLength" => |uc| { let o = x(uc, 0); Action::Ret(crate::foundation::str_of(uc, o).map(|s| s.encode_utf16().count() as u64).unwrap_or(0)) },
+        "_CFRunLoopAddSource" | "_CFRunLoopAddTimer" | "__ZdlPvm" | "__ZdaPvm" => |_| Action::Void,
+        "_objc_getProtocol" => crate::objc::get_protocol,
+        "_object_getClass" => crate::objc::object_get_class,
+        "_sel_registerName" | "_sel_getUid" => crate::objc::sel_register_name,
+        "_class_getSuperclass" => crate::objc::class_get_superclass,
+        "_class_getClassMethod" => crate::objc::class_get_class_method,
+        "_method_getTypeEncoding" => crate::objc::method_get_type_encoding,
+        "_class_addMethod" => crate::objc::class_add_method,
+        "_class_copyMethodList" => crate::objc::class_copy_method_list,
+        "_objc_getAssociatedObject" => crate::objc::get_associated_object,
+        "_objc_setAssociatedObject" => crate::objc::set_associated_object,
+        "__ZNSt3__112__next_primeEm" => |uc| {
+            let mut n = x(uc, 0).max(2);
+            loop {
+                let mut d = 2u64;
+                let mut prime = true;
+                while d * d <= n { if n % d == 0 { prime = false; break; } d += 1; }
+                if prime { break; }
+                n += 1;
+            }
+            Action::Ret(n)
+        },
+        "__Znwm" | "__Znam" => |uc| { let n = x(uc, 0); Action::Ret(alloc(uc, n.max(1), 16)) },
+        "__ZdlPv" | "__ZdaPv" => |_| Action::Void,
+        "___cxa_atexit" => |_| Action::Ret(0),
+        "__ZNSt3__15mutex4lockEv" | "__ZNSt3__15mutex6unlockEv" | "__ZNSt3__115recursive_mutex4lockEv" | "__ZNSt3__115recursive_mutex6unlockEv" | "__ZNSt3__118condition_variable10notify_allEv" | "_pthread_cond_init" | "__ZSt13set_terminatePFvvE" => |_| Action::Ret(0),
+        "__ZNSt3__115recursive_mutexC1Ev" | "__ZNSt3__115__thread_structC1Ev" => |uc| Action::Ret(x(uc, 0)),
+        "_pthread_self" => |_| Action::Ret(0x7000_0001),
+        "_pthread_threadid_np" => |uc| { let out = x(uc, 1); if out != 0 { wr_u64(uc, out, 1); } Action::Ret(0) },
+        "_pthread_create" => |uc| { let t = x(uc, 0); if t != 0 { wr_u64(uc, t, 0x7000_0002); } Action::Ret(0) },
+        "_bzero" => |uc| { let (p, n) = (x(uc, 0), x(uc, 1)); uc.mem_write(p, &vec![0u8; n as usize]).ok(); Action::Void },
+        "_mmap" => |uc| { let n = x(uc, 1); Action::Ret(alloc(uc, n.max(1), 0x4000)) },
+        "_class_addProtocol" => crate::objc::class_add_protocol,
+        "_protocol_copyProtocolList" => crate::objc::protocol_copy_protocol_list,
+        "_protocol_getName" => crate::objc::protocol_get_name,
+        "__ZNSt3__16chrono12steady_clock3nowEv" => |uc| Action::Ret(uc.get_data_mut().now_ns),
+        "_CFAbsoluteTimeGetCurrent" => |uc| {
+            let t = uc.get_data_mut().now_ns as f64 / 1e9;
+            uc.reg_write(R::D0, t.to_bits()).ok();
+            Action::Void
+        },
+        "_CFRunLoopGetMain" | "_CFRunLoopGetCurrent" | "_CFRunLoopSourceCreate" | "_CFRunLoopTimerCreate" => |uc| {
+            let o = alloc(uc, 32, 16);
+            Action::Ret(o)
+        },
+        "_CFRunLoopPerformBlock" => |uc| {
+            let blk = x(uc, 2);
+            if blk == 0 { return Action::Void; }
+            let f = rd_u64(uc, blk + 16);
+            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Void) }
+        },
+        "_dispatch_once" => |uc| {
+            let (pred, blk) = (x(uc, 0), x(uc, 1));
+            if rd_u64(uc, pred) != 0 { return Action::Void; }
+            wr_u64(uc, pred, u64::MAX);
+            let f = rd_u64(uc, blk + 16);
+            Action::Call { target: f, args: [blk, 0, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(|_| Action::Void) }
+        },
+        "___cxa_guard_acquire" => |uc| {
+            let g = x(uc, 0);
+            let mut b = [0u8; 1];
+            uc.mem_read(g, &mut b).ok();
+            Action::Ret(if b[0] == 0 { 1 } else { 0 })
+        },
+        "___cxa_guard_release" => |uc| { let g = x(uc, 0); uc.mem_write(g, &[1]).ok(); Action::Void },
+        "___cxa_guard_abort" => |_| Action::Void,
+        "_os_log_create" => |uc| { let o = alloc(uc, 16, 16); Action::Ret(o) },
+        "__ZNSt3__119__shared_mutex_baseC1Ev" => |uc| Action::Ret(x(uc, 0)),
         "_UIApplicationMain" => crate::objc::ui_application_main,
         "_MTLCreateSystemDefaultDevice" => |_| Action::Ret(0),
         "_objc_opt_class" => |uc| { let o = x(uc, 0); if o == 0 { Action::Ret(0) } else { Action::Ret(rd_u64(uc, o) & crate::objc::PTR_MASK) } },
@@ -1076,7 +1208,7 @@ fn is_class_meta(uc: &Uc, meta: u64) -> bool {
 }
 
 fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
-    if is_class_meta(uc, m) { return (8, 8); }
+    if m < 0x1_0000_0000 || is_class_meta(uc, m) { return (8, 8); }
     let vwt = rd_u64(uc, m - 8);
     (rd_u64(uc, vwt + 0x40), (rd_u32(uc, vwt + 0x50) & 0xff) as u64 + 1)
 }
@@ -1254,6 +1386,25 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
     uc.get_data_mut().gmetas.insert(key, m);
     uc.get_data_mut().gargs.insert(m, args);
     m
+}
+
+pub fn opaque_type_metadata(uc: &mut Uc) -> Action {
+    let (table, d) = (x(uc, 1), x(uc, 2));
+    let generic = rd_u32(uc, d) & 0x80 != 0;
+    let count = if generic { rd_u32(uc, d + 8) & 0xffff } else { 0 };
+    let args: Vec<u64> = (0..count as u64).map(|i| rd_u64(uc, table + 8 * i)).collect();
+    let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    Action::Ret2(m, 0)
+}
+
+pub fn get_generic_metadata(uc: &mut Uc) -> Action {
+    let (table, d) = (x(uc, 1), x(uc, 2));
+    let flags = rd_u32(uc, d);
+    let header = match flags & 0x1f { 0x11 => d + 0x28, _ => d + 0x1c };
+    let count = if flags & 0x80 != 0 { rd_u32(uc, header + 4) & 0xffff } else { 0 };
+    let args: Vec<u64> = (0..count as u64).map(|i| rd_u64(uc, table + 8 * i)).collect();
+    let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
+    Action::Ret2(m, 0)
 }
 
 fn any_object_meta(uc: &mut Uc) -> u64 {
@@ -1528,25 +1679,6 @@ fn app_after_root(uc: &mut Uc) -> Action {
     if uc.get_data_mut().trace { let r: Vec<u64> = (0..8).map(|i| x(uc, i)).collect(); eprintln!("[racine] taille={sz} regs={r:x?}"); }
     uc.get_data_mut().view_stack.push((a.content_meta, rb, 0));
     eval_next(uc)
-}
-
-pub fn debug_common_ivars(uc: &mut Uc) {
-    let (cl, size) = uc.get_data_mut().objc.classlist;
-    for i in 0..size / 8 {
-        let cls = rd_u64(uc, cl + i * 8);
-        let ro = rd_u64(uc, cls + 0x20) & !7;
-        let ivars = rd_u64(uc, ro + 0x30);
-        if ivars == 0 { continue; }
-        let cnt = rd_u32(uc, ivars + 4) as u64;
-        let esz = (rd_u32(uc, ivars) & !3).max(32) as u64;
-        for j in 0..cnt {
-            let slot = rd_u64(uc, ivars + 8 + j * esz);
-            if (0x10008cec8..0x10008cee8).contains(&slot) {
-                let name = rd_cstr(uc, rd_u64(uc, ivars + 16 + j * esz));
-                eprintln!("[ivar commun] classe={cls:#x} idx={j}/{cnt} slot={slot:#x} nom={name}");
-            }
-        }
-    }
 }
 
 pub fn type_name(uc: &mut Uc, meta: u64) -> String {
@@ -1877,6 +2009,18 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[0], ptr + co, depth + 1));
                 continue;
             }
+            if dn.contains("7SwiftUI10ScrollViewVMn") && args.len() == 1 {
+                uc.get_data_mut().view_log.push(format!("{pad}ScrollView"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
+                continue;
+            }
+            if dn.contains("7SwiftUI15NavigationStackVMn") && args.len() == 2 {
+                uc.get_data_mut().view_log.push(format!("{pad}NavigationStack"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                uc.get_data_mut().view_stack.push((args[1], ptr, depth + 1));
+                continue;
+            }
             if dn.contains("ModifiedContentVMn") && args.len() == 1 {
                 uc.get_data_mut().view_stack.push((args[0], ptr, depth));
                 continue;
@@ -1985,7 +2129,10 @@ fn eval_next(uc: &mut Uc) -> Action {
             continue;
         }
         if uc.get_data_mut().trace { let mut raw = [0u8; 48]; uc.mem_read(assoc, &mut raw).ok(); eprintln!("[assoc] {assoc:#x}: {raw:02x?}"); }
+        let view_args = uc.get_data_mut().gargs.get(&meta).cloned().unwrap_or_default();
+        let saved_ctx = std::mem::replace(&mut uc.get_data_mut().gctx, view_args);
         let body_meta = meta_from_mangled(uc, assoc & !1, 0x800);
+        uc.get_data_mut().gctx = saved_ctx;
         let bn = type_name(uc, body_meta);
         if bn.contains("NeverOMn") || bn == "Never" {
             if std::env::var("IPART_UIK").is_ok() {

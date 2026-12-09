@@ -135,6 +135,34 @@ pub fn msg(uc: &mut Uc, recv: u64, cname: &str, class_side: bool, sel: &str) -> 
             let s = rd_cstr(uc, a2);
             Action::Ret(new_str(uc, &s))
         }
+        ("NSString", false, "initWithBytesNoCopy:length:encoding:freeWhenDone:") | ("NSString", false, "initWithBytes:length:encoding:") => {
+            let (len, enc) = (x(uc, 3) as usize, x(uc, 4));
+            let mut b = vec![0u8; len.min(1 << 24)];
+            uc.mem_read(a2, &mut b).ok();
+            let s = if enc == 4 { String::from_utf8_lossy(&b).into_owned() } else {
+                let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                String::from_utf16_lossy(&u)
+            };
+            Action::Ret(new_str(uc, &s))
+        }
+        ("NSValue", false, "initWithBytes:objCType:") => {
+            let ty = rd_cstr(uc, x(uc, 3));
+            let size = encoding_size(&ty).0;
+            let mut b = vec![0u8; size];
+            uc.mem_read(a2, &mut b).ok();
+            Action::Ret(new_obj(uc, "NSValue", HObj::Data(b)))
+        }
+        ("NSValue", false, "pointerValue") | ("NSValue", false, "nonretainedObjectValue") => {
+            let b = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Data(b)) => b.clone(), _ => vec![] };
+            let mut w = [0u8; 8];
+            for (d, s) in w.iter_mut().zip(b.iter()) { *d = *s; }
+            Action::Ret(u64::from_le_bytes(w))
+        }
+        ("NSValue", false, "getValue:") => {
+            let b = match uc.get_data_mut().objc.hobjs.get(&recv) { Some(HObj::Data(b)) => b.clone(), _ => vec![] };
+            uc.mem_write(a2, &b).ok();
+            Action::Void
+        }
         ("NSString", false, "length") => Action::Ret(str_of(uc, recv)?.encode_utf16().count() as u64),
         ("NSString", false, "UTF8String") => {
             let s = str_of(uc, recv)?;
@@ -344,4 +372,41 @@ pub fn bridge_array(uc: &mut Uc) -> Action {
     wr_u64(uc, buf + 0x18, (items.len() as u64) << 1);
     for (i, it) in items.iter().enumerate() { wr_u64(uc, buf + 0x20 + stride * i as u64, *it); }
     Action::Ret(buf)
+}
+
+fn encoding_size(t: &str) -> (usize, usize) {
+    let c = t.as_bytes();
+    match c.first() {
+        Some(b'c') | Some(b'C') | Some(b'B') => (1, 1),
+        Some(b's') | Some(b'S') => (2, 2),
+        Some(b'i') | Some(b'I') | Some(b'f') => (4, 4),
+        Some(b'{') => {
+            let body = t.splitn(2, '=').nth(1).unwrap_or("").trim_end_matches('}');
+            let mut off = 0usize;
+            let mut al = 1usize;
+            let mut rest = body;
+            while !rest.is_empty() {
+                let end = element_end(rest);
+                let (sz, a) = encoding_size(&rest[..end]);
+                off = off.div_ceil(a) * a + sz;
+                al = al.max(a);
+                rest = &rest[end..];
+            }
+            (off.div_ceil(al) * al, al)
+        }
+        _ => (8, 8),
+    }
+}
+
+fn element_end(t: &str) -> usize {
+    let mut depth = 0;
+    for (i, ch) in t.char_indices() {
+        match ch {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 { return i + 1; }
+    }
+    t.len()
 }

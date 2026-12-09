@@ -170,27 +170,102 @@ pub fn lower_pauth_lr(code: &mut [u8]) -> bool {
     changed
 }
 
-pub fn run(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Host, Box<dyn std::error::Error>> {
-    let mut uc = start(m, trace, events, exe_path)?;
+pub fn run(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Host, Box<dyn std::error::Error>> {
+    let mut uc = start(m, fws, trace, events, exe_path)?;
     Ok(std::mem::take(uc.get_data_mut()))
 }
 
-pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
+struct Binding {
+    names: Vec<String>,
+    data_next: u64,
+    afps: Vec<(u64, u64)>,
+    enum_cases: Vec<(u64, u32)>,
+    data_names: HashMap<u64, String>,
+    by_name: HashMap<String, u64>,
+}
+
+fn bind_image(uc: &mut Unicorn<'static, Host>, m: &MachO, slide: u64, st: &mut Binding, exports: &HashMap<String, u64>) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(cf) = m.chained_fixups()? else { return Ok(()) };
+    let base = m.text_base() + slide;
+    let mut bind_addr: Vec<u64> = vec![];
+    for imp in &cf.imports {
+        let a = if let Some(a) = exports.get(&imp.name) {
+            *a
+        } else if let Some(a) = st.by_name.get(&imp.name) {
+            *a
+        } else {
+            let a = if imp.name.ends_with("Tu") {
+                let fname = imp.name[..imp.name.len() - 2].to_string();
+                let idx = st.names.len() as u32;
+                st.names.push(fname.clone());
+                let stub = STUB_BASE + idx as u64 * 16;
+                st.data_names.insert(stub, fname);
+                let a = st.data_next;
+                st.data_next += 0x100;
+                st.afps.push((a, stub));
+                a
+            } else if is_data_symbol(&imp.name) {
+                let a = st.data_next + if is_type_metadata_symbol(&imp.name) { hle::META_OFFSET } else { 0 };
+                st.data_next += 0x100;
+                st.data_names.insert(a, imp.name.clone());
+                if imp.name.ends_with("WC") {
+                    let v: u32 = if imp.name.contains("NWConnectionC5StateO") {
+                        if imp.name.contains("5ready") { 4 } else if imp.name.contains("9cancelled") { 5 } else if imp.name.contains("7waiting") { 0 } else { 1 }
+                    } else { 1 };
+                    st.enum_cases.push((a, v));
+                }
+                a
+            } else {
+                let idx = st.names.len() as u32;
+                st.names.push(imp.name.clone());
+                st.data_names.insert(STUB_BASE + idx as u64 * 16, imp.name.clone());
+                STUB_BASE + idx as u64 * 16
+            };
+            st.by_name.insert(imp.name.clone(), a);
+            a
+        };
+        bind_addr.push(a.wrapping_add(imp.addend as u64));
+    }
+    for (a, s) in &st.afps { uc.mem_write(*a, &((*s as i64 - *a as i64) as i32).to_le_bytes())?; uc.mem_write(*a + 4, &0x200u32.to_le_bytes())?; }
+    for (a, v) in &st.enum_cases { uc.mem_write(*a, &v.to_le_bytes())?; }
+    for (loc, f) in &cf.fixups {
+        let v = match *f {
+            Fixup::Rebase { target, high8, is_offset } => {
+                (if is_offset { base + target } else { target + slide }) | ((high8 as u64) << 56)
+            }
+            Fixup::Bind { import, addend } => bind_addr[import as usize].wrapping_add(addend as u64),
+        };
+        uc.mem_write(*loc + slide, &v.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
-    if m.is_arm64e() {
+    if m.is_arm64e() || fws.iter().any(|f| f.is_arm64e()) {
         uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     }
     let base = m.text_base();
-    for s in m.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
-        uc.mem_map(s.vmaddr, align_up(s.vmsize, PAGE), Prot::ALL)?;
-        uc.mem_write(s.vmaddr, m.segment_bytes(s)?)?;
+    let app_end = m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0);
+    let mut slides = vec![0u64];
+    let mut next = align_up(app_end, 0x10_0000);
+    for f in fws {
+        slides.push(next);
+        next = align_up(next + f.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0), 0x10_0000);
     }
-    if m.is_arm64e() {
-        for sec in m.segments.iter().flat_map(|g| g.sections.iter()).filter(|s| s.sectname == "__text") {
-            let mut code = vec![0u8; sec.size as usize];
-            uc.mem_read(sec.addr, &mut code)?;
-            if lower_pauth_lr(&mut code) {
-                uc.mem_write(sec.addr, &code)?;
+    let images: Vec<&MachO> = std::iter::once(m).chain(fws.iter()).collect();
+    for (img, slide) in images.iter().zip(&slides) {
+        for s in img.segments.iter().filter(|s| s.name != "__PAGEZERO" && s.vmsize > 0) {
+            uc.mem_map(s.vmaddr + slide, align_up(s.vmsize, PAGE), Prot::ALL)?;
+            uc.mem_write(s.vmaddr + slide, img.segment_bytes(s)?)?;
+        }
+        if img.is_arm64e() {
+            for sec in img.segments.iter().flat_map(|g| g.sections.iter()).filter(|s| s.sectname == "__text") {
+                let mut code = vec![0u8; sec.size as usize];
+                uc.mem_read(sec.addr + slide, &mut code)?;
+                if lower_pauth_lr(&mut code) {
+                    uc.mem_write(sec.addr + slide, &code)?;
+                }
             }
         }
     }
@@ -201,58 +276,25 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
     uc.mem_map(STUB_BASE, 0x10_0000, Prot::ALL)?;
     uc.mem_map(DATA_BASE, 0x100_0000, Prot::READ | Prot::WRITE)?;
 
-    let mut names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into(), "__vw_getsp".into(), "__vw_storesp".into(), "__resume".into()];
-    let mut data_next = DATA_BASE;
-    let mut bind_addr: Vec<u64> = vec![];
-    let mut enum_cases: Vec<(u64, u32)> = vec![];
-    let mut afps: Vec<(u64, u64)> = vec![];
-    let mut data_names: HashMap<u64, String> = HashMap::new();
-    if let Some(cf) = m.chained_fixups()? {
-        let mut by_name: HashMap<String, u64> = HashMap::new();
-        for imp in &cf.imports {
-            let a = *by_name.entry(imp.name.clone()).or_insert_with(|| {
-                if imp.name.ends_with("Tu") {
-                    let fname = imp.name[..imp.name.len() - 2].to_string();
-                    let idx = names.len() as u32;
-                    names.push(fname.clone());
-                    let stub = STUB_BASE + idx as u64 * 16;
-                    data_names.insert(stub, fname);
-                    let a = data_next;
-                    data_next += 0x100;
-                    afps.push((a, stub));
-                    a
-                } else if is_data_symbol(&imp.name) {
-                    let a = data_next + if is_type_metadata_symbol(&imp.name) { hle::META_OFFSET } else { 0 };
-                    data_next += 0x100;
-                    data_names.insert(a, imp.name.clone());
-                    if imp.name.ends_with("WC") {
-                        let v: u32 = if imp.name.contains("NWConnectionC5StateO") {
-                            if imp.name.contains("5ready") { 4 } else if imp.name.contains("9cancelled") { 5 } else if imp.name.contains("7waiting") { 0 } else { 1 }
-                        } else { 1 };
-                        enum_cases.push((a, v));
-                    }
-                    a
-                } else {
-                    let idx = names.len() as u32;
-                    names.push(imp.name.clone());
-                    data_names.insert(STUB_BASE + idx as u64 * 16, imp.name.clone());
-                    STUB_BASE + idx as u64 * 16
-                }
-            });
-            bind_addr.push(a.wrapping_add(imp.addend as u64));
-        }
-        for (a, s) in &afps { uc.mem_write(*a, &((*s as i64 - *a as i64) as i32).to_le_bytes())?; uc.mem_write(*a + 4, &0x200u32.to_le_bytes())?; }
-        for (a, v) in &enum_cases { uc.mem_write(*a, &v.to_le_bytes())?; }
-        for (loc, f) in &cf.fixups {
-            let v = match *f {
-                Fixup::Rebase { target, high8, is_offset } => {
-                    (if is_offset { base + target } else { target }) | ((high8 as u64) << 56)
-                }
-                Fixup::Bind { import, addend } => bind_addr[import as usize].wrapping_add(addend as u64),
-            };
-            uc.mem_write(*loc, &v.to_le_bytes())?;
+    let names: Vec<String> = vec!["__cont".into(), "__main_return".into(), "__vw_copy".into(), "__vw_destroy".into(), "__vw_enumtag".into(), "__vw_inject".into(), "__vw_getsp".into(), "__vw_storesp".into(), "__resume".into()];
+    let data_next = DATA_BASE;
+    let enum_cases: Vec<(u64, u32)> = vec![];
+    let afps: Vec<(u64, u64)> = vec![];
+    let data_names: HashMap<u64, String> = HashMap::new();
+    let mut st = Binding { names, data_next, afps, enum_cases, data_names, by_name: HashMap::new() };
+    let mut exports: HashMap<String, u64> = HashMap::new();
+    let mut order: Vec<usize> = (1..images.len()).collect();
+    order.push(0);
+    for i in order {
+        bind_image(&mut uc, images[i], slides[i], &mut st, &exports)?;
+        if i != 0 {
+            let cl = images[i].segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr + slides[i], x.size)).unwrap_or((0, 0));
+            for (name, addr) in crate::objc::class_addresses(&mut uc, cl) {
+                exports.insert(format!("_OBJC_CLASS_$_{name}"), addr);
+            }
         }
     }
+    let Binding { names, data_names, .. } = st;
     for (i, _) in names.iter().enumerate() {
         uc.mem_write(STUB_BASE + i as u64 * 16, &stub_code(i as u32))?;
     }
@@ -262,11 +304,12 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
         h.stub_by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), STUB_BASE + i as u64 * 16)).collect();
         h.names = names;
         h.data_names = data_names;
-        h.objc.classlist = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
+        h.objc.classlist = images.iter().zip(&slides).filter_map(|(img, sl)| img.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_classlist").map(|x| (x.addr + sl, x.size))).collect();
+        h.objc.catlist = images.iter().zip(&slides).filter_map(|(img, sl)| img.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__objc_catlist").map(|x| (x.addr + sl, x.size))).collect();
         h.proto_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_proto").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.types_section = m.segments.iter().flat_map(|s| s.sections.iter()).find(|x| x.sectname == "__swift5_types").map(|x| (x.addr, x.size)).unwrap_or((0, 0));
         h.tls = tls_template(m);
-        h.app_range = (base, m.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) - base);
+        h.app_range = (base, slides.iter().zip(&images).map(|(sl, img)| img.segments.iter().map(|s| s.vmaddr + s.vmsize).max().unwrap_or(0) + sl).max().unwrap_or(0) - base);
     }
 
     if let Ok(v) = std::env::var("IPART_BREAK") {
@@ -277,6 +320,11 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
                     let x20 = g(R::X20);
                     let mut w = [0u8; 32];
                     uc.mem_read(x20, &mut w).ok();
+                    let mut o = [0u8; 48];
+                    uc.mem_read(g(R::X0), &mut o).ok();
+                    eprintln!("[break] [x0]={o:02x?}");
+                    eprintln!("[break] x22={:#x} x23={:#x} x24={:#x} x26={:#x}", g(R::X22), g(R::X23), g(R::X24), g(R::X26));
+                    for r in [R::X8, R::X22] { let a = g(r); let mut t = [0u8; 64]; uc.mem_read(a, &mut t).ok(); eprintln!("[break] [{a:#x}]={t:02x?}"); }
                     eprintln!("[break {pc:#x}] sp={:#x} x29={:#x} lr={:#x} x0={:#x} x1={:#x} x8={:#x} x20={:#x} [x20]={w:02x?} x19={:#x} x21={:#x}", g(R::SP), g(R::X29), g(R::LR), g(R::X0), g(R::X1), g(R::X8), x20, g(R::X19), g(R::X21));
                     { let x0 = uc.reg_read(R::X0).unwrap_or(0); let n = uc.get_data().meta_list.iter().find(|m| m.0 == x0).map(|m| m.1.clone()); if let Some(n) = n { let sz = hle::rd_u64(uc, x0 - 8 + 0x40 + 0); let vw = hle::rd_u64(uc, x0 - 8); let size = hle::rd_u64(uc, vw + 0x40); eprintln!("[meta x0] {n} size={size} {sz:#x} {}", hle::type_name(uc, x0)); } }
                 }).ok();
@@ -471,10 +519,58 @@ pub fn start(m: &MachO, trace: bool, events: Vec<crate::ui::Event>, exe_path: &s
 
     hle::load_conformances(&mut uc);
     hle::scan_static_layouts(&mut uc);
-    if std::env::var("IPART_IVC").is_ok() { hle::debug_common_ivars(&mut uc); }
     hle::prebuild_stdlib_metadata(&mut uc);
     crate::objc::load(&mut uc);
+    crate::objc::load_categories(&mut uc);
     let entry = m.entry_vmaddr().ok_or("pas de LC_MAIN")?;
+    let init_regs: Vec<u64> = [R::X0, R::X1, R::X2, R::X3].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
+    let init_sp = uc.reg_read(R::SP)?;
+    let mut order: Vec<usize> = (1..images.len()).collect();
+    order.push(0);
+    for i in order {
+        let img = images[i];
+        let slide = slides[i];
+        let mut inits: Vec<u64> = vec![];
+        for sec in img.segments.iter().flat_map(|g| g.sections.iter()) {
+            let mut raw = vec![0u8; sec.size as usize];
+            uc.mem_read(sec.addr + slide, &mut raw)?;
+            match sec.sectname.as_str() {
+                "__init_offsets" => inits.extend(raw.chunks_exact(4).map(|c| img.text_base() + slide + u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as u64)),
+                "__mod_init_func" => inits.extend(raw.chunks_exact(8).map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))),
+                _ => {}
+            }
+        }
+        for f in inits {
+            for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
+            uc.reg_write(R::SP, init_sp)?;
+            uc.reg_write(R::LR, 0x7fff_dead_0000)?;
+            let res = uc.emu_start(f, 0x7fff_dead_0000, 20_000_000, 0);
+            if res.is_err() { log_stop(&mut uc, res); break; }
+        }
+    }
+    let load_imps: Vec<u64> = images.iter().zip(&slides).flat_map(|(img, sl)| img.segments.iter().flat_map(|g| g.sections.iter()).filter(|x| x.sectname == "__objc_nlclslist").map(move |x| (x.addr + sl, x.size))).collect::<Vec<_>>().into_iter().flat_map(|(addr, size)| (0..size / 8).map(move |i| addr + i * 8)).filter_map(|slot| {
+        let class = hle::rd_u64(&uc, slot);
+        crate::objc::class_load_method(&mut uc, class)
+    }).collect();
+    for f in load_imps {
+        for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
+        uc.reg_write(R::SP, init_sp)?;
+        uc.reg_write(R::LR, 0x7fff_dead_0000)?;
+        let res = uc.emu_start(f, 0x7fff_dead_0000, 20_000_000, 0);
+        if res.is_err() { log_stop(&mut uc, res); break; }
+    }
+    let init_sel = crate::objc::sel_ptr_pub(&mut uc, "initialize");
+    for (class, imp) in crate::objc::initialize_calls(&mut uc) {
+        uc.reg_write(R::X0, class)?;
+        uc.reg_write(R::X1, init_sel)?;
+        uc.reg_write(R::SP, init_sp)?;
+        uc.reg_write(R::LR, 0x7fff_dead_0000)?;
+        let res = uc.emu_start(imp, 0x7fff_dead_0000, 20_000_000, 0);
+        if res.is_err() { log_stop(&mut uc, res); break; }
+    }
+    for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
+    uc.reg_write(R::SP, init_sp)?;
+    uc.reg_write(R::LR, STUB_BASE + 16)?;
     let res = uc.emu_start(entry, 0x7fff_dead_0000, 20_000_000, 0);
     log_stop(&mut uc, res);
     Ok(uc)
@@ -488,10 +584,20 @@ fn log_stop(uc: &mut Unicorn<'static, Host>, res: Result<(), unicorn_engine::uni
     let regs: Vec<String> = [0, 1, 2, 8, 19, 20, 21, 22, 23, 24, 25].iter().map(|i| format!("x{i}={:#x}", uc.reg_read(R::X0 as i32 + *i).unwrap_or(0))).collect();
     let fp = uc.reg_read(R::X29).unwrap_or(0);
     let spv = uc.reg_read(R::SP).unwrap_or(0);
+    let mut frames: Vec<String> = vec![];
+    let mut f = fp;
+    for _ in 0..12 {
+        let mut b = [0u8; 16];
+        if f == 0 || uc.mem_read(f, &mut b).is_err() { break }
+        frames.push(format!("{:#x}", u64::from_le_bytes(b[8..].try_into().unwrap_or([0; 8]))));
+        let next = u64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8]));
+        if next <= f { break }
+        f = next;
+    }
     let h = uc.get_data_mut();
     if let Err(e) = res {
         if h.exit.is_none() {
-            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={fp:#x} sp={spv:#x} {}", regs.join(" ")));
+            h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={fp:#x} sp={spv:#x} {} pile=[{}]", regs.join(" "), frames.join(" ")));
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
     }

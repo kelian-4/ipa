@@ -7,6 +7,7 @@ pub struct Ipa {
     pub exe: Vec<u8>,
     pub assets: Vec<u8>,
     pub frameworks: Vec<String>,
+    pub framework_bins: Vec<Vec<u8>>,
     pub has_fairplay_dir: bool,
 }
 
@@ -50,5 +51,17 @@ pub fn open(bytes: &[u8]) -> Result<Ipa, Box<dyn std::error::Error>> {
     frameworks.sort();
     frameworks.dedup();
     let has_fairplay_dir = names.iter().any(|n| n.starts_with(&format!("{app_dir}SC_Info/")));
-    Ok(Ipa { app_dir, info, exe_name, exe, assets, frameworks, has_fairplay_dir })
+    let mut framework_bins = vec![];
+    for fw in &frameworks {
+        let stem = fw.strip_suffix(".framework").unwrap_or(fw);
+        let exe_of = read(&format!("{fw_prefix}{fw}/Info.plist")).ok()
+            .and_then(|b| plist::Value::from_reader(Cursor::new(b)).ok())
+            .and_then(|v| v.into_dictionary())
+            .and_then(|d| d.get("CFBundleExecutable").and_then(|v| v.as_string()).map(|s| s.to_string()))
+            .unwrap_or_else(|| stem.to_string());
+        if let Ok(b) = read(&format!("{fw_prefix}{fw}/{exe_of}")) {
+            framework_bins.push(b);
+        }
+    }
+    Ok(Ipa { app_dir, info, exe_name, exe, assets, frameworks, framework_bins, has_fairplay_dir })
 }

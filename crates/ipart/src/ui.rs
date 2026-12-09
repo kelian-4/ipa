@@ -253,7 +253,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out, p);
             Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
         },
-        n if n.contains("8BindableVAARlzC11Observation10ObservableRzlE12wrappedValueACyxGx_tcfC") => |_| Action::Void,
+        n if n.contains("8BindableVAARlzC11Observation10ObservableRzlE12wrappedValueACyxGx_tcfC") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let v = x(uc, 0);
+            if out != 0 { wr_u64(uc, out, v); }
+            Action::Void
+        },
         n if n.contains("10FocusStateVACySbGycSbRszrlufC") => |_| Action::Ret2(0, 0),
         n if n.contains("7TabViewV9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -406,6 +411,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("ViewPAAE5alert") => |uc| { add_mod(uc, "alert"); Action::Void },
+        "_$s7SwiftUI4AxisO3SetV8verticalAEvgZ" => |_| Action::Ret(2),
+        "_$s7SwiftUI8BindableV12wrappedValuexvg" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let v = rd_u64(uc, uc.reg_read(R::X20).unwrap());
+            wr_u64(uc, out, v);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X5); Action::Void },
+        n if n.contains("ViewPAAE15navigationTitle") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE7toolbar7content") || n.contains("ViewPAAE11refreshable6action") => |uc| { pass_self_with(uc, R::X2); Action::Void },
+        n if n.contains("10ScrollViewV_15showsIndicators7content") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            Action::Call { target: x(uc, 2), args: [0; 6], x8: out, x20: x(uc, 3), then: Some(|_| Action::Void) }
+        },
+        n if n.contains("15NavigationStackV4root") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            Action::Call { target: x(uc, 0), args: [0; 6], x8: out, x20: x(uc, 1), then: Some(|_| Action::Void) }
+        },
+        "_swift_getOpaqueTypeMetadata2" => crate::hle::opaque_type_metadata,
         n if n.contains("ViewPAAE9statusBar") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE24persistentSystemOverlays") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE15fullScreenCover") => |uc| { add_mod(uc, "fullScreenCover"); Action::Void },
