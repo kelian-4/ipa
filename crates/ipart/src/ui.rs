@@ -110,6 +110,11 @@ pub fn resolve_environment_object(uc: &mut Uc, storage: u64, meta: u64) -> Optio
     }).or(Some(ENVIRONMENT_OBJECT_TAG))
 }
 
+fn set_point(uc: &mut Uc, px: f64, py: f64) {
+    uc.reg_write(unicorn_engine::RegisterARM64::D0, px.to_bits()).ok();
+    uc.reg_write(unicorn_engine::RegisterARM64::D1, py.to_bits()).ok();
+}
+
 fn pass_self(uc: &mut Uc) {
     pass_self_with(uc, R::X1);
 }
@@ -185,6 +190,24 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(new_node(uc, "Font", "system", vec![sz, 0]))
         },
         n if n.contains("4FontV6title2") => |uc| Action::Ret(new_node(uc, "Font", "title2", vec![])),
+        "_$s7SwiftUI4FontV6WeightV4boldAEvgZ" => |_| Action::Ret(7),
+        "_$s7SwiftUI22HierarchicalShapeStyleV9secondaryACvgZ" => |_| Action::Ret(1),
+        n if n.contains("4FontV6weightyA2C6WeightVF") => |uc| {
+            let p = find_node(uc).unwrap_or(0);
+            if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
+            Action::Ret(p)
+        },
+        n if n.contains("5ImageV9resizable9capInsets") => |uc| {
+            let direct = find_node(uc);
+            let via: Vec<u64> = [R::X20, R::X1, R::X0].iter().map(|r| { let a = uc.reg_read(*r).unwrap_or(0); rd_u64(uc, a) }).collect();
+            let found = direct.or_else(|| via.into_iter().find(|v| uc.get_data_mut().nodes.contains_key(v)));
+            Action::Ret(found.unwrap_or(0))
+        },
+        n if n.contains("4TextV15foregroundStyle") => |uc| {
+            let regs = [x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4)];
+            for (r, v) in [R::X0, R::X1, R::X2, R::X3].into_iter().zip(regs) { uc.reg_write(r, v).ok(); }
+            Action::Void
+        },
         n if n.contains("4FontV4bold") => |uc| {
             let p = find_node(uc).unwrap_or(0);
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
@@ -416,6 +439,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("ViewPAAE5alert") => |uc| { add_mod(uc, "alert"); Action::Void },
         "_$s7SwiftUI4AxisO3SetV8verticalAEvgZ" => |_| Action::Ret(2),
         "_$s7SwiftUI4AxisO3SetV10horizontalAEvgZ" => |_| Action::Ret(1),
+        "_$s7SwiftUI9UnitPointV7leadingACvgZ" => |uc| { set_point(uc, 0.0, 0.5); Action::Void },
+        "_$s7SwiftUI9UnitPointV8trailingACvgZ" => |uc| { set_point(uc, 1.0, 0.5); Action::Void },
+        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI17EnvironmentValuesV25accessibilityReduceMotionSbvg" => |_| Action::Ret(0),
+        "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => |uc| Action::Ret(x(uc, 0)),
+        "_$s7SwiftUI14LinearGradientV8gradient10startPoint03endG0AcA0D0V_AA04UnitG0VAJtcfC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            wr_u64(uc, out, x(uc, 0));
+            for (i, r) in [unicorn_engine::RegisterARM64::D0, unicorn_engine::RegisterARM64::D1, unicorn_engine::RegisterARM64::D2, unicorn_engine::RegisterARM64::D3].into_iter().enumerate() {
+                wr_u64(uc, out + 8 + 8 * i as u64, uc.reg_read(r).unwrap_or(0));
+            }
+            Action::Void
+        },
         "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |_| Action::Ret(0),
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(0),

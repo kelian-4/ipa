@@ -217,6 +217,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let v = task_priority(&uc.get_data_mut().cur_name.clone()).unwrap_or(0x15);
             Action::Ret(v)
         },
+        "_$s7SwiftUI9LazyStateV12wrappedValuexvs" => |uc| {
+            let (val, lazy_meta, this) = (x(uc, 0), x(uc, 1), uc.reg_read(R::X20).unwrap());
+            let value_meta = uc.get_data_mut().gargs.get(&lazy_meta).and_then(|a| a.first().copied()).unwrap_or(0);
+            let rec = rd_u64(uc, this);
+            if rec == 0 || value_meta < 0x2_0000_0000 { return Action::Void; }
+            let sz = size_of_meta(uc, value_meta).min(65536);
+            let mut cache = rd_u64(uc, rec + 16);
+            if cache == 0 { cache = alloc(uc, sz.max(8), 16); wr_u64(uc, rec + 16, cache); }
+            let mut b = vec![0u8; sz as usize];
+            uc.mem_read(val, &mut b).ok();
+            uc.mem_write(cache, &b).ok();
+            Action::Void
+        },
         "_$s7SwiftUI9LazyStateV12wrappedValuexvg" => |uc| {
             let (this, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
             let lazy_meta = x(uc, 0);
@@ -1215,7 +1228,8 @@ fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
 
 fn real_leaf_size(name: &str) -> Option<u64> {
     const T: &[(&str, u64)] = &[
-        ("_AspectRatioLayoutVMn", 17),
+        ("_AspectRatioLayoutVMn", 10),
+        ("HierarchicalShapeStyleVMn", 1),
         ("_FrameLayoutVMn", 48),
         ("_ClipEffectVMn", 2),
         ("_SafeAreaRegionsIgnoringLayoutVMn", 5),
@@ -1339,6 +1353,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (off + sa[1].0, sa[0].1.max(sa[1].1))
     } else if let Some(l) = lazy_state_layout(&name, &sa) {
         l
+    } else if name.contains("_ForegroundStyleModifierVMn") && sa.len() == 1 {
+        sa[0]
     } else if name.contains("7SwiftUI7ForEachVMn") && sa.len() == 3 {
         (align_up(sa[0].0, 8) + 24, 8u64)
     } else if name.contains("Combine9PublishedVMn") {
@@ -2125,11 +2141,17 @@ fn eval_next(uc: &mut Uc) -> Action {
                     if obj != 0 && rd_u64(uc, obj) != 0 { uc.get_data_mut().env_objs.push(obj); }
                 }
                 uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
+                let w0 = rd_u64(uc, ptr);
+                let held = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| n.aux[0]);
+                if let Some(inner) = held {
+                    uc.get_data_mut().view_stack.push((args[0], inner, depth));
+                    continue;
+                }
                 if mn.contains("_AppearanceActionModifierVMn") {
                     let mo = rd_u32(uc, meta + 0x24) as u64;
                     let (f, c) = (rd_u64(uc, ptr + mo), rd_u64(uc, ptr + mo + 8));
                     if std::env::var("IPART_EV").is_ok() { eprintln!("[appear] f={f:#x} c={c:#x}"); }
-                    if f > 0x1_0000_0000 && uc.get_data_mut().appeared.insert((f, 0)) {
+                    if in_app(uc, f) && uc.get_data_mut().appeared.insert((f, 0)) {
                         uc.get_data_mut().view_stack.clear();
                         return Action::Call { target: f, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|uc| restart_root(uc)) };
                     }

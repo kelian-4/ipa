@@ -4,7 +4,7 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | le parcours va au bout (0 import manquant) ; la capture montre deux pastilles grises du squelette de l'accueil, le reste n'est pas dessiné | - | Amber.png | - |
+| Amber | démarre | le parcours va au bout (0 import manquant) et la capture montre un texte réel de l'app (« Loading took too long. Check your connection… », l'état d'erreur hors ligne de l'accueil) ; l'icône, le titre, le bouton Retry et les formes du squelette ne sont pas encore dessinés | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
@@ -15,7 +15,7 @@ L'app (SwiftUI + noyau Kotlin/Native `AmberShared`) s'initialise : 27 700 appels
 
 Les causes précédentes sont levées : le tag de `_ConditionalContent` est lu à la taille propre du `Storage`, les accesseurs de types génériques SwiftUI à arité connue (`NavigationStack`) reçoivent leurs vrais arguments, l'arité des types opaques importés se déduit de leur nom, `Range<Int>` pèse 16 octets et la taille de `ForEach` ne dépend plus de `Content`. `ForEach` est pris en charge (`init(_:id:content:)`, setter `content`, parcours des éléments d'une plage ou d'un tableau). Le parcours descend maintenant dans `HomeFeedSkeleton`, ses piles, ses `GeometryReader` et ses `SkeletonShelf`.
 
-L'élément d'un `ForEach` est passé par adresse (la fermeture est un thunk générique). Amber s'exécute maintenant jusqu'au bout (29 254 appels HLE, 0 import manquant) et la capture n'est plus blanche : deux pastilles grises du squelette de l'accueil, les formes (`RoundedRectangle`, dégradés) ne sont pas encore dessinées. Reste : les `GeometryReader` dont le contenu passe par un modificateur HLE (accessibilité) ne sont pas encore évalués, et la référence symbolique de type 0x0c n'est pas gérée (un cas).
+L'élément d'un `ForEach` est passé par adresse (la fermeture est un thunk générique). Les modificateurs HLE qui n'écrivent qu'un nœud (accessibilité) sont suivis par le walker jusqu'à leur contenu, les `GeometryReader` du squelette sont évalués, les dégradés et animations de base existent, et les tailles réelles des structures SwiftUI à disposition fixe (`_AspectRatioLayout` 10 octets, `HierarchicalShapeStyle` 1, `_ForegroundStyleModifier` = taille du style) alignent les offsets de tuple sur ceux que le compilateur a figés dans l'app. Sans réseau, l'accueil passe à l'état d'erreur (`EmptyStateView`). Reste : l'`Image(.ressource)` est construite en ligne par l'app (aucun appel d'init à intercepter) et sa valeur est vide, le `Button<Text>` est une primitive non reconnue, le titre n'est pas dessiné, le texte ne passe pas à la ligne ni ne se centre, les formes (`RoundedRectangle`, dégradés) ne sont pas dessinées, et la référence symbolique de type 0x0c n'est pas gérée (un cas).
 
 ## Apps système (iOS 27.2.1, iPhone 18 Pro)
 
