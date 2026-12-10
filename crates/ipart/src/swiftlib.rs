@@ -277,6 +277,32 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::X21, 0).ok();
             Action::Call { target: f, args: [0; 6], x8: out, x20: ctx, then: None }
         },
+        n if n.starts_with("_$s7SwiftUI7ForEachVA2A4ViewR0_rlE_2id7content") => |uc| {
+            let (data, kp, f, ctx, dm) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4));
+            let out = uc.reg_read(R::X8).unwrap();
+            let ds = size_of_meta(uc, dm).min(4096);
+            let mut b = vec![0u8; ds as usize];
+            uc.mem_read(data, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            let off = out + crate::hle::align_up(ds, 8);
+            wr_u64(uc, off, kp);
+            wr_u64(uc, off + 8, f);
+            wr_u64(uc, off + 16, ctx);
+            Action::Void
+        },
+        "_$s7SwiftUI7ForEachV7contentyq0_7ElementQzcvs" => |uc| {
+            let (f, ctx, selfm, this) = (x(uc, 0), x(uc, 1), x(uc, 2), uc.reg_read(R::X20).unwrap());
+            let dm = uc.get_data_mut().gargs.get(&selfm).and_then(|a| a.first().copied()).unwrap_or(0);
+            let off = this + crate::hle::align_up(size_of_meta(uc, dm).min(4096), 8);
+            wr_u64(uc, off + 8, f);
+            wr_u64(uc, off + 16, ctx);
+            Action::Void
+        },
+        "_$sSS10uppercasedSSyF" => |uc| {
+            let text = swift_string(uc, x(uc, 0), x(uc, 1)).to_uppercase();
+            let (a, b) = make_swift_string(uc, &text);
+            Action::Ret2(a, b)
+        },
         "_$sSS10lowercasedSSyF" => |uc| {
             let text = swift_string(uc, x(uc, 0), x(uc, 1)).to_lowercase();
             let (a, b) = make_swift_string(uc, &text);

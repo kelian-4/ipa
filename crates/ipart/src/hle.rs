@@ -1339,6 +1339,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (off + sa[1].0, sa[0].1.max(sa[1].1))
     } else if let Some(l) = lazy_state_layout(&name, &sa) {
         l
+    } else if name.contains("7SwiftUI7ForEachVMn") && sa.len() == 3 {
+        (align_up(sa[0].0, 8) + 24, 8u64)
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
     } else if name.contains("GeometryReaderVMn") {
@@ -1406,10 +1408,33 @@ fn opaque_underlying(uc: &mut Uc, d: u64, args: &[u64], index: u64) -> Option<u6
     Some(m)
 }
 
+pub fn opaque_arity_from_name(name: &str) -> Option<u32> {
+    if !name.ends_with("QOMQ") && !name.ends_with("QOMn") { return None; }
+    let mut seen: Vec<String> = Vec::new();
+    let b = name.as_bytes();
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if &b[i..i + 3] == b"qd_" {
+            let mut j = i + 3;
+            while j < b.len() && b[j].is_ascii_digit() { j += 1; }
+            if j < b.len() && b[j] == b'_' {
+                let tok = name[i..=j].to_string();
+                if !seen.contains(&tok) { seen.push(tok); }
+                i = j;
+            }
+        }
+        i += 1;
+    }
+    Some(seen.len() as u32 + 1)
+}
+
 pub fn opaque_type_metadata(uc: &mut Uc) -> Action {
     let (table, d) = (x(uc, 1), x(uc, 2));
-    let generic = rd_u32(uc, d) & 0x80 != 0;
-    let count = if generic { rd_u32(uc, d + 8) & 0xffff } else { 0 };
+    let imported = uc.get_data_mut().data_names.get(&d).cloned();
+    let count = match imported.as_deref().and_then(opaque_arity_from_name) {
+        Some(n) => n,
+        None => if rd_u32(uc, d) & 0x80 != 0 { rd_u32(uc, d + 8) & 0xffff } else { 0 },
+    };
     let args: Vec<u64> = (0..count as u64).map(|i| rd_u64(uc, table + 8 * i)).collect();
     if let Some(m) = opaque_underlying(uc, d, &args, x(uc, 3)) { return Action::Ret2(m, 0); }
     let m = if args.is_empty() { meta_for(uc, d) } else { generic_meta(uc, d, args) };
@@ -1464,10 +1489,11 @@ fn byte_at(uc: &Uc, a: u64) -> u8 {
 }
 
 fn std_meta(uc: &mut Uc, k: u8, args: Vec<u64>) -> u64 {
-    let (size, align) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), _ => (8, 8) };
+    let bound = args.first().map(|a| size_of_meta(uc, *a)).unwrap_or(8);
+    let (size, align) = match k { b'b' => (1, 1), b'f' => (4, 4), b'S' => (16, 8), b'n' => (2 * bound, 8), _ => (8, 8) };
     let m = make_meta(uc, 0, size, align, &[]);
-    if matches!(k, b'a' | b'D' | b'h') && !args.is_empty() {
-        let name = match k { b'a' => "Sa", b'D' => "SD", _ => "Sh" };
+    if matches!(k, b'a' | b'D' | b'h' | b'n') && !args.is_empty() {
+        let name = match k { b'a' => "Sa", b'D' => "SD", b'n' => "Sn", _ => "Sh" };
         uc.get_data_mut().meta_list.push((m, name.into()));
         uc.get_data_mut().gargs.insert(m, args);
     }
@@ -1883,6 +1909,18 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
 
 pub fn resume_walk(uc: &mut Uc) -> Action { eval_next(uc) }
 
+fn foreach_next(uc: &mut Uc) -> Action {
+    let meta = uc.get_data_mut().cont_slot;
+    let depth = uc.get_data_mut().cont_ctx as usize;
+    if let Some((f, ctx, e, out)) = uc.get_data_mut().foreach_q.pop() {
+        uc.get_data_mut().foreach_done.push((meta, out, depth));
+        return Action::Call { target: f, args: [e, 0, 0, 0, 0, 0], x8: out, x20: ctx, then: Some(foreach_next) };
+    }
+    let done = std::mem::take(&mut uc.get_data_mut().foreach_done);
+    for d in done.into_iter().rev() { uc.get_data_mut().view_stack.push(d); }
+    eval_next(uc)
+}
+
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
         let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
@@ -1927,7 +1965,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             if dn.contains("GeometryReaderVMn") && args.len() == 1 {
                 let (f, ctx) = (rd_u64(uc, ptr), rd_u64(uc, ptr + 8));
                 if std::env::var("IPART_EV").is_ok() { let mut d = [0u8; 48]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[geo] ptr={ptr:#x} f={f:#x} ctx={ctx:#x} {d:02x?}"); }
-                if f < 0x1_0000_0000 { continue; }
+                if !in_app(uc, f) { uc.get_data_mut().view_log.push(format!("{pad}GeometryReader [fermeture introuvable]")); continue; }
                 let sz = size_of_meta(uc, args[0]).max(16);
                 let out = alloc(uc, sz + 64, 16);
                 let proxy = alloc(uc, 128, 16);
@@ -1956,6 +1994,39 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 uc.get_data_mut().view_stack.push((args[1], ptr, depth + 1));
                 continue;
+            }
+            if dn.contains("7SwiftUI7ForEachVMn") && args.len() == 3 {
+                let ds = size_of_meta(uc, args[0]).min(4096);
+                let off = ptr + align_up(ds, 8);
+                let (f, ctx) = (rd_u64(uc, off + 8), rd_u64(uc, off + 16));
+                let dname = type_name(uc, args[0]);
+                let mut elems: Vec<u64> = Vec::new();
+                if dname.starts_with("Sa<") {
+                    let buf = rd_u64(uc, ptr);
+                    let n = if buf == 0 { 0 } else { rd_u64(uc, buf + 16).min(256) };
+                    let em = uc.get_data_mut().gargs.get(&args[0]).and_then(|a| a.first().copied()).unwrap_or(0);
+                    let es = if em > 0x2_0000_0000 { size_of_meta(uc, em).max(1) } else { 8 };
+                    let stride = align_up(es, 8);
+                    for i in 0..n { elems.push(buf + 32 + i * stride); }
+                } else if ds == 16 {
+                    let (lo, hi) = (rd_u64(uc, ptr) as i64, rd_u64(uc, ptr + 8) as i64);
+                    for i in lo..hi.min(lo + 256) { elems.push(i as u64); }
+                }
+                uc.get_data_mut().view_log.push(format!("{pad}ForEach ({} éléments)", elems.len()));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                if f == 0 || !in_app(uc, f) { continue; }
+                let csz = size_of_meta(uc, args[2]).max(16);
+                let mut q = Vec::new();
+                for e in elems {
+                    let out = alloc(uc, csz + 64, 16);
+                    q.push((f, ctx, e, out));
+                }
+                q.reverse();
+                uc.get_data_mut().foreach_q = q;
+                uc.get_data_mut().foreach_done.clear();
+                uc.get_data_mut().cont_slot = args[2];
+                uc.get_data_mut().cont_ctx = depth as u64 + 1;
+                return foreach_next(uc);
             }
             if dn.contains("_ConditionalContentVMn") && args.len() == 2 {
                 let own = size_of_meta(uc, meta);
@@ -2363,5 +2434,12 @@ mod tests {
     fn arite_des_accesseurs_swiftui() {
         assert_eq!(swiftui_generic_arity("_$s7SwiftUI15NavigationStackVMa"), Some(2));
         assert_eq!(swiftui_generic_arity("_$s7SwiftUI4TextVMa"), None);
+    }
+
+    #[test]
+    fn arite_des_types_opaques_importes() {
+        assert_eq!(opaque_arity_from_name("_$s7SwiftUI4ViewPAAE21navigationDestination3for11destinationQrqd__m_qd_0_qd__ctSHRd__AaBRd_0_r0_lFQOMQ"), Some(3));
+        assert_eq!(opaque_arity_from_name("_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___Sbyqd___qd__tctSQRd__lFQOMQ"), Some(2));
+        assert_eq!(opaque_arity_from_name("_$s7SwiftUI4TextVMn"), None);
     }
 }

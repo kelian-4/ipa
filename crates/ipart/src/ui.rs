@@ -154,6 +154,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.get_data_mut().gmetas.insert(key, w);
             Action::Ret(w)
         },
+        n if n.contains("17VerticalAlignmentV3top") => |_| Action::Ret(2),
+        n if n.contains("17VerticalAlignmentV6bottom") => |_| Action::Ret(5),
+        n if n.contains("17VerticalAlignmentV6center") => |_| Action::Ret(1),
         n if n.contains("19HorizontalAlignmentV6center") => |_| Action::Ret(1),
         n if n.contains("9AlignmentV6center") => |_| Action::Ret2(1, 1),
         n if n.contains("9AlignmentV10topLeading") => |_| Action::Ret2(2, 3),
@@ -424,6 +427,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("10ScrollViewV_15showsIndicators7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             Action::Call { target: x(uc, 2), args: [0; 6], x8: out, x20: x(uc, 3), then: Some(|_| Action::Void) }
+        },
+        "_$s7SwiftUI14GeometryReaderV7contentACyxGxAA0C5ProxyVc_tcfC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            wr_u64(uc, out, x(uc, 0));
+            wr_u64(uc, out + 8, x(uc, 1));
+            Action::Void
         },
         n if n.contains("15NavigationStackV4root") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();

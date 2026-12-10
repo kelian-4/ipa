@@ -4,7 +4,7 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | le parcours atteint `HomeView` puis s'arrête sur un `LazyState` dont le type de valeur est mal résolu (appel à l'adresse 0) ; rien n'est dessiné | - | Amber.png | - |
+| Amber | démarre | le parcours atteint `HomeFeedSkeleton` et ses `ForEach`, puis s'arrête sur un accès mémoire invalide dans une vue de l'app ; rien n'est dessiné | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
@@ -13,7 +13,9 @@ ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 
 
 L'app (SwiftUI + noyau Kotlin/Native `AmberShared`) s'initialise : 27 700 appels HLE, aucun import non implémenté. Le démangleur est maintenant un portage fidèle de celui de Swift (0 échec d'analyse). Le runtime Kotlin/Native démarre : initialiseurs, `+load`, `+initialize`, catégories sur les classes hôtes, protocoles ObjC lus dans `baseProtocols`, classes créées à l'exécution (`objc_allocateClassPair`, `class_addIvar`), glissement d'ivars de la superclasse, `std::string` et `printf`. Le parcours atteint `HomeView` (onglets, `PageStack`, modificateurs) et la capture reste blanche.
 
-Cause : un `LazyState` de la vue d'accueil est lu avec un type de valeur non résolu (type générique mal transmis à une accesseur de métadonnées), le getter suit alors un pointeur invalide et l'exécution s'arrête sur un appel à l'adresse 0. Reste aussi : référence symbolique de type 0x0c (accesseur de métadonnées) non gérée par le démangleur, un cas.
+Les causes précédentes sont levées : le tag de `_ConditionalContent` est lu à la taille propre du `Storage`, les accesseurs de types génériques SwiftUI à arité connue (`NavigationStack`) reçoivent leurs vrais arguments, l'arité des types opaques importés se déduit de leur nom, `Range<Int>` pèse 16 octets et la taille de `ForEach` ne dépend plus de `Content`. `ForEach` est pris en charge (`init(_:id:content:)`, setter `content`, parcours des éléments d'une plage ou d'un tableau). Le parcours descend maintenant dans `HomeFeedSkeleton`, ses piles, ses `GeometryReader` et ses `SkeletonShelf`.
+
+Cause bloquante actuelle : un accès mémoire invalide (`ldr x23, [x23]` avec `x23 = 0`) dans le code d'une vue de l'app, atteint pendant l'évaluation du `ForEach` à 4 éléments de `SkeletonShelf`. Reste aussi : les `GeometryReader` dont le contenu passe par un modificateur HLE (accessibilité) ne sont pas encore évalués, et la référence symbolique de type 0x0c n'est pas gérée (un cas).
 
 ## Apps système (iOS 27.2.1, iPhone 18 Pro)
 
