@@ -2010,7 +2010,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                     for i in 0..n { elems.push(buf + 32 + i * stride); }
                 } else if ds == 16 {
                     let (lo, hi) = (rd_u64(uc, ptr) as i64, rd_u64(uc, ptr + 8) as i64);
-                    for i in lo..hi.min(lo + 256) { elems.push(i as u64); }
+                    for i in lo..hi.min(lo + 256) { let cell = alloc(uc, 16, 16); wr_u64(uc, cell, i as u64); elems.push(cell); }
                 }
                 uc.get_data_mut().view_log.push(format!("{pad}ForEach ({} éléments)", elems.len()));
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));

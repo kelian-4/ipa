@@ -415,6 +415,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("ViewPAAE5alert") => |uc| { add_mod(uc, "alert"); Action::Void },
         "_$s7SwiftUI4AxisO3SetV8verticalAEvgZ" => |_| Action::Ret(2),
+        "_$s7SwiftUI4AxisO3SetV10horizontalAEvgZ" => |_| Action::Ret(1),
+        "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |_| Action::Ret(0),
+        "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(0),
+        n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
+        n if n.contains("ViewPAAE14scrollDisabled") => |uc| { pass_self(uc); Action::Void },
         "_$s7SwiftUI8BindableV12wrappedValuexvg" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let v = rd_u64(uc, uc.reg_read(R::X20).unwrap());
