@@ -4,7 +4,7 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | le parcours va au bout (0 import manquant) et la capture montre un texte réel de l'app (« Loading took too long. Check your connection… », l'état d'erreur hors ligne de l'accueil) ; l'icône, le titre, le bouton Retry et les formes du squelette ne sont pas encore dessinés | - | Amber.png | - |
+| Amber | démarre | le parcours va au bout (37 416 appels HLE, 0 import manquant) et prend la branche de chargement de l'accueil : le squelette s'affiche en barres arrondies (tailles `_FrameLayout` et rayons lus), mais la mise en page des rangées déborde et les pochettes carrées (`aspectRatio`) ne sont pas dessinées ; la vraie page d'accueil demande un réseau ou des données simulées | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0

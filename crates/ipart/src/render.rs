@@ -6,6 +6,7 @@ pub enum N {
     Group(Vec<N>),
     Pad([f64; 4], Box<N>),
     Frame(Option<f64>, Box<N>),
+    Size(Option<f64>, Option<f64>, Box<N>),
     Mod(String, Box<N>),
     Font(Node, Box<N>),
     Color(Box<N>),
@@ -83,6 +84,7 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
             UiItem::Group => N::Group(ks),
             UiItem::Pad(p) => N::Pad(*p, Box::new(one(ks))),
             UiItem::Frame(w) => N::Frame(*w, Box::new(one(ks))),
+            UiItem::Size(w, h) => N::Size(*w, *h, Box::new(one(ks))),
             UiItem::Mod(m) => N::Mod(m.clone(), Box::new(one(ks))),
             UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
             UiItem::EnvColor => N::Color(Box::new(one(ks))),
@@ -290,6 +292,7 @@ impl<'a> Layout<'a> {
             }
             N::Pad(p, c) => { let m = self.measure(c, avail - p[1] - p[3], st); (m.0 + p[1] + p[3], m.1 + p[0] + p[2]) }
             N::Frame(w, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), m.1) }
+            N::Size(w, h, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), h.unwrap_or(m.1)) }
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
                 if name == "buttonStyle" { s2.prominent = true; }
@@ -308,6 +311,7 @@ impl<'a> Layout<'a> {
                     }
                     "Image" if l.mods.iter().any(|m| m == "asset") => crate::res::asset_size(&l.text).map(|(w, h)| (w as f64, h as f64)).unwrap_or((0.0, 0.0)),
                     "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
+                    "Shape" if l.mods.iter().any(|m| m.starts_with("radius:")) => (avail, 12.0),
                     "Shape" => (9.0, 9.0),
                     "TextField" => (avail, 40.0),
                     "Label" => {
@@ -345,6 +349,11 @@ impl<'a> Layout<'a> {
             N::Frame(fw, c) => {
                 let cw = fw.map(|f| f.min(w)).unwrap_or(w);
                 self.draw(cv, c, x + (w - cw) / 2.0, y, cw, h, st)
+            }
+            N::Size(fw, fh, c) => {
+                let cw = fw.map(|f| f.min(w)).unwrap_or(w);
+                let ch = fh.unwrap_or(h);
+                self.draw(cv, c, x + (w - cw) / 2.0, y + (h - ch) / 2.0, cw, ch, st)
             }
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
@@ -402,7 +411,11 @@ impl<'a> Layout<'a> {
                             "white" => [255, 255, 255],
                             _ => [142, 142, 147],
                         };
-                        cv.rrect(x, y, 9.0, 9.0, 4.5, c, true, 1.0);
+                        let radius = l.mods.iter().find_map(|m| m.strip_prefix("radius:").and_then(|v| v.parse::<f64>().ok()));
+                        match radius {
+                            Some(r) => cv.rrect(x, y, w, h, r.min(w.min(h) / 2.0), c, true, 1.0),
+                            None => cv.rrect(x, y, 9.0, 9.0, 4.5, c, true, 1.0),
+                        }
                     }
                     "TextField" => {
                         self.hits.borrow_mut().push((false, [x, y, w, h]));

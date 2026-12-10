@@ -18,6 +18,7 @@ pub enum UiItem {
     Group,
     Pad([f64; 4]),
     Frame(Option<f64>),
+    Size(Option<f64>, Option<f64>),
     Mod(String),
     Leaf(Node),
     EnvFont(Node),
@@ -228,6 +229,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("4TextV_9tableName") => |uc| {
+            if std::env::var("IPART_EV").is_ok() {
+                for i in 0..4 { let a = x(uc, i); let mut b = [0u8; 32]; if a > 0x1000 { uc.mem_read(a, &mut b).ok(); } eprintln!("[text-arg] x{i}={a:#x} {b:02x?}"); }
+            }
             let s = swift_string(uc, x(uc, 0), x(uc, 1));
             let p = new_node(uc, "Text", &s, vec![]);
             uc.reg_write(R::X0, p).ok();

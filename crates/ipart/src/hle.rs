@@ -1229,6 +1229,7 @@ fn meta_size_align(uc: &Uc, m: u64) -> (u64, u64) {
 fn real_leaf_size(name: &str) -> Option<u64> {
     const T: &[(&str, u64)] = &[
         ("_AspectRatioLayoutVMn", 10),
+        ("18LocalizedStringKeyVMn", 32),
         ("HierarchicalShapeStyleVMn", 1),
         ("_FrameLayoutVMn", 48),
         ("_ClipEffectVMn", 2),
@@ -1483,7 +1484,7 @@ pub fn has_xi(uc: &mut Uc, inner: u64) -> bool {
         || name.starts_with("Sa<") || name.starts_with("SD<") || name.starts_with("Sh<")
         || name == "AnyObject"
         || (s == 1 && name.contains("Sb"))
-        || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn")
+        || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn") || name.contains("SwiftUI18LocalizedStringKeyVMn")
 }
 
 fn optional_meta(uc: &mut Uc, inner: u64) -> u64 {
@@ -1974,7 +1975,11 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let col = uc.get_data_mut().nodes.get(&cp).map(|n| n.text.clone()).unwrap_or_default();
                 let sh = type_name(uc, args[0]);
                 uc.get_data_mut().view_log.push(format!("{pad}Forme {sh} couleur={col}"));
-                let leaf = crate::ui::Node { kind: "Shape".into(), text: col, ..Default::default() };
+                let radius = if sh.contains("RoundedRectangle") { Some(f64::from_bits(rd_u64(uc, ptr)).clamp(0.0, 1000.0)) }
+                    else if sh.contains("Capsule") || sh.contains("Circle") { Some(1000.0) }
+                    else if sh.contains("Rectangle") { Some(0.0) } else { None };
+                let mods = radius.map(|r| vec![format!("radius:{r}")]).unwrap_or_default();
+                let leaf = crate::ui::Node { kind: "Shape".into(), text: col, mods, ..Default::default() };
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 continue;
             }
@@ -2169,6 +2174,13 @@ fn eval_next(uc: &mut Uc) -> Action {
                         let tag = rd_u64(uc, ptr + mo + 40) & 0xff;
                         let mw = f64::from_bits(rd_u64(uc, ptr + mo + 32));
                         crate::ui::UiItem::Frame(if tag == 0 && mw.is_finite() { Some(mw) } else { None })
+                    } else if mn.contains("_FrameLayoutVMn") {
+                        let dim = |uc: &mut Uc, at: u64| {
+                            let v = f64::from_bits(rd_u64(uc, at));
+                            if rd_u64(uc, at + 8) & 0xff == 0 && v.is_finite() && (0.0..5000.0).contains(&v) { Some(v) } else { None }
+                        };
+                        let (w, h) = (dim(uc, ptr + mo), dim(uc, ptr + mo + 16));
+                        crate::ui::UiItem::Size(w, h)
                     } else if mn.contains("_EnvironmentKeyWritingModifierVMn") {
                         let v = rd_u64(uc, ptr + mo + 8);
                         match uc.get_data_mut().nodes.get(&v).cloned() {
@@ -2212,6 +2224,16 @@ fn eval_next(uc: &mut Uc) -> Action {
             }
             let mots: Vec<u64> = (0..10).map(|i| rd_u64(uc, ptr + 8 * i)).collect();
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} ptr={ptr:#x} mots={mots:x?}"));
+            if std::env::var("IPART_EV").is_ok() {
+                for w in &mots {
+                    if (0x3_0000_0000..0x4_0000_0000).contains(w) {
+                        let mut b = [0u8; 48];
+                        uc.mem_read(*w, &mut b).ok();
+                        let t: String = b.iter().map(|c| if (32..127).contains(c) { *c as char } else { '.' }).collect();
+                        eprintln!("[prim-word] {w:#x} {t}");
+                    }
+                }
+            }
             continue;
         };
         inject_environment(uc, desc, meta, ptr);
@@ -2456,6 +2478,13 @@ mod tests {
     fn arite_des_accesseurs_swiftui() {
         assert_eq!(swiftui_generic_arity("_$s7SwiftUI15NavigationStackVMa"), Some(2));
         assert_eq!(swiftui_generic_arity("_$s7SwiftUI4TextVMa"), None);
+    }
+
+    #[test]
+    fn tailles_figees_des_types_swiftui() {
+        assert_eq!(real_leaf_size("7SwiftUI18LocalizedStringKeyVMn"), Some(32));
+        assert_eq!(real_leaf_size("7SwiftUI12_AspectRatioLayoutVMn"), Some(10));
+        assert_eq!(real_leaf_size("7SwiftUI3FooVMn"), None);
     }
 
     #[test]
