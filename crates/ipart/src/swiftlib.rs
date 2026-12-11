@@ -335,6 +335,18 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let (a, b) = make_data(uc, text.as_bytes());
             Action::Ret2(a, b)
         },
+        n if n.starts_with("_$sSa28_allocateBufferUninitialized15minimumCapacity") => |uc| {
+            let (min, meta) = (x(uc, 0), x(uc, 1));
+            let elem = crate::hle::array_element_meta(uc, meta);
+            let size = crate::hle::meta_stride(uc, elem).max(64);
+            let cap = min.max(1);
+            let buf = alloc(uc, 0x20 + size * cap, 16);
+            wr_u64(uc, buf + 8, 3);
+            wr_u64(uc, buf + 0x10, 0);
+            wr_u64(uc, buf + 0x18, cap << 1);
+            Action::Ret(buf)
+        },
+        n if n.starts_with("_$s7SwiftUI8GridItemV_7spacing9alignment") => |_| Action::Void,
         n if n.starts_with("_$sSa034_makeUniqueAndReserveCapacityIfNotB0yyF") && n.ends_with("yXl_Ts5") => |uc| {
             let arr = uc.reg_read(R::X20).unwrap();
             let count = array_count(uc, arr);

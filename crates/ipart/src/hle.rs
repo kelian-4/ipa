@@ -1019,6 +1019,15 @@ pub fn align_of_meta(uc: &Uc, meta: u64) -> u64 {
     (rd_u32(uc, vwt + 0x50) as u64 & 0xff) + 1
 }
 
+pub fn array_element_meta(uc: &mut Uc, m: u64) -> u64 {
+    uc.get_data_mut().gargs.get(&m).and_then(|a| a.first().copied()).unwrap_or(m)
+}
+
+pub fn meta_stride(uc: &Uc, m: u64) -> u64 {
+    if m < 0x1_0000_0000 || is_class_meta(uc, m) { return 8; }
+    rd_u64(uc, rd_u64(uc, m - 8) + 0x48)
+}
+
 pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
     if is_class_meta(uc, meta) { return 8; }
     let vwt = rd_u64(uc, meta.wrapping_sub(8));
@@ -2093,18 +2102,19 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[0], inner_ptr, depth + 1));
                 continue;
             }
-            if dn.contains("TupleViewVMn") && args.len() == 1 {
-                let elems = uc.get_data_mut().gargs.get(&args[0]).cloned().unwrap_or_else(|| vec![args[0]]);
-                let is_tuple = rd_u64(uc, args[0]) == 0x301;
-                let offl: Vec<u64> = (0..elems.len()).map(|i| if is_tuple { rd_u64(uc, args[0] + 32 + 16 * i as u64) } else { 0 }).collect();
-                let tsz = size_of_meta(uc, args[0]).min(2048);
+            if (dn.contains("TupleViewVMn") && args.len() == 1) || (dn.contains("_TupleTabContentVMn") && args.len() == 2) {
+                let tm = *args.last().unwrap();
+                let elems = uc.get_data_mut().gargs.get(&tm).cloned().unwrap_or_else(|| vec![tm]);
+                let is_tuple = rd_u64(uc, tm) == 0x301;
+                let offl: Vec<u64> = (0..elems.len()).map(|i| if is_tuple { rd_u64(uc, tm + 32 + 16 * i as u64) } else { 0 }).collect();
+                let tsz = size_of_meta(uc, tm).min(2048);
                 let mut found = vec![];
                 let mut o = 0;
                 while o < tsz { let v = rd_u64(uc, ptr + o); if let Some(n) = uc.get_data_mut().nodes.get(&v) { found.push(format!("{o}:{}", n.kind)); } o += 8; }
                 uc.get_data_mut().view_log.push(format!("{pad}TupleView ({} éléments) ptr={ptr:#x} offs={offl:?} taille={tsz} noeuds={found:?}", elems.len()));
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 for (i, e) in elems.iter().enumerate().rev() {
-                    let eo = if is_tuple { rd_u64(uc, args[0] + 32 + 16 * i as u64) } else { 0 };
+                    let eo = if is_tuple { rd_u64(uc, tm + 32 + 16 * i as u64) } else { 0 };
                     uc.get_data_mut().view_stack.push((*e, ptr + eo, depth + 1));
                 }
                 continue;
@@ -2117,7 +2127,8 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let sp = f64::from_bits(rd_u64(uc, ptr + 8));
                 let sp_tag = byte_at(uc, ptr + 16);
                 uc.get_data_mut().view_log.push(format!("{pad}{kind} alignement={al:#x} espacement={sp} (nil={sp_tag})"));
-                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack(kind.to_string(), if sp_tag == 0 { sp } else { 8.0 })));
+                let label = match (kind, al) { ("VStack", 2) => "VStack/lead", ("VStack", 3) => "VStack/trail", _ => kind };
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack(label.to_string(), if sp_tag == 0 { sp } else { 8.0 })));
                 uc.get_data_mut().view_stack.push((args[0], ptr + co, depth + 1));
                 continue;
             }
@@ -2215,11 +2226,29 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 if nd.kind == "Container" {
                     uc.get_data_mut().ui_items.pop();
+                    if let Some(icon) = nd.mods.iter().find_map(|m| m.strip_prefix("icone:")) {
+                        let entry = format!("{}|{}", nd.text, icon);
+                        let items = &mut uc.get_data_mut().ui_items;
+                        let first = !matches!(items.first(), Some((_, crate::ui::UiItem::Leaf(n))) if n.kind == "TabBar");
+                        if first {
+                            let bar = crate::ui::Node { kind: "TabBar".into(), mods: vec![entry], ..Default::default() };
+                            items.insert(0, (0, crate::ui::UiItem::Leaf(bar)));
+                        } else if let Some((_, crate::ui::UiItem::Leaf(n))) = items.first_mut() {
+                            n.mods.push(entry);
+                        }
+                        if !first { continue; }
+                    }
                     uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 }
                 if (nd.kind == "Button" || nd.kind == "Container") && nd.aux.len() >= 6 && nd.aux[4] > 0x2_0000_0000 {
                     uc.get_data_mut().view_stack.push((nd.aux[4], nd.aux[5], depth + 1));
                 }
+                continue;
+            }
+            if name == "7SwiftUI6SpacerVMn" {
+                uc.get_data_mut().view_log.push(format!("{pad}Spacer"));
+                let leaf = crate::ui::Node { kind: "Spacer".into(), ..Default::default() };
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 continue;
             }
             let mots: Vec<u64> = (0..10).map(|i| rd_u64(uc, ptr + 8 * i)).collect();

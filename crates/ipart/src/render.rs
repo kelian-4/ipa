@@ -2,7 +2,8 @@ use crate::ui::{Node, UiItem};
 use std::collections::HashMap;
 
 pub enum N {
-    Stack(bool, f64, Vec<N>),
+    Stack(bool, f64, u8, Vec<N>),
+    ZStack(Vec<N>),
     Group(Vec<N>),
     Pad([f64; 4], Box<N>),
     Frame(Option<f64>, Box<N>),
@@ -62,6 +63,8 @@ impl Fonts {
     }
 }
 
+fn is_spacer(n: &N) -> bool { matches!(n, N::Leaf(l) if l.kind == "Spacer") }
+
 pub fn build(items: &[(usize, UiItem)]) -> N {
     fn kids(items: &[(usize, UiItem)], i: usize) -> (Vec<N>, usize) {
         let d = items[i].0;
@@ -80,7 +83,10 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
     fn node(items: &[(usize, UiItem)], i: usize) -> (Option<N>, usize) {
         let (ks, j) = kids(items, i);
         let n = match &items[i].1 {
-            UiItem::Stack(k, sp) => N::Stack(k != "HStack", *sp, flatten(ks)),
+            UiItem::Stack(k, sp) => {
+                let (base, al) = match k.split_once('/') { Some((b, "lead")) => (b, 1u8), Some((b, _)) => (b, 2u8), None => (k.as_str(), 0u8) };
+                if base == "ZStack" { N::ZStack(flatten(ks)) } else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
+            }
             UiItem::Group => N::Group(ks),
             UiItem::Pad(p) => N::Pad(*p, Box::new(one(ks))),
             UiItem::Frame(w) => N::Frame(*w, Box::new(one(ks))),
@@ -130,14 +136,16 @@ pub struct Canvas {
     pub h: usize,
     pub px: Vec<u8>,
     pub scale: f32,
+    pub clip: Option<[i64; 4]>,
 }
 
 impl Canvas {
     pub fn new(w: usize, h: usize, scale: f32) -> Canvas {
-        Canvas { w, h, px: vec![255; w * h * 4], scale }
+        Canvas { w, h, px: vec![255; w * h * 4], scale, clip: None }
     }
     fn blend(&mut self, x: i64, y: i64, c: [u8; 3], a: f32) {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h || a <= 0.0 { return; }
+        if let Some(c) = self.clip { if x < c[0] || y < c[1] || x >= c[2] || y >= c[3] { return; } }
         let i = (y as usize * self.w + x as usize) * 4;
         for k in 0..3 { self.px[i + k] = (self.px[i + k] as f32 * (1.0 - a) + c[k] as f32 * a) as u8; }
     }
@@ -147,6 +155,7 @@ impl Canvas {
             for ix in 0..px.width as i64 {
                 let (dx, dy) = (x0 + ix, y0 + iy);
                 if dx < 0 || dy < 0 || dx as usize >= self.w || dy as usize >= self.h { continue; }
+                if let Some(c) = self.clip { if dx < c[0] || dy < c[1] || dx >= c[2] || dy >= c[3] { continue; } }
                 let s = ((iy as u32 * px.width + ix as u32) * 4) as usize;
                 let a = px.rgba[s + 3] as u32;
                 if a == 0 { continue; }
@@ -282,17 +291,22 @@ impl<'a> Layout<'a> {
 
     pub fn measure(&self, n: &N, avail: f64, st: &Style) -> (f64, f64) {
         match n {
-            N::Group(g) => self.measure(&N::Stack(true, 8.0, vec![]), avail, st).max_with(g.iter().map(|c| self.measure(c, avail, st))),
-            N::Stack(v, sp, ks) => {
+            N::Group(g) => self.measure(&N::Stack(true, 8.0, 0, vec![]), avail, st).max_with(g.iter().map(|c| self.measure(c, avail, st))),
+            N::ZStack(ks) => ks.iter().map(|k| self.measure(k, avail, st)).fold((0.0, 0.0), |a, m| (f64::max(a.0, m.0), f64::max(a.1, m.1))),
+            N::Stack(v, sp, _, ks) => {
+                let spacers = ks.iter().filter(|k| is_spacer(k)).count();
                 let ms: Vec<(f64, f64)> = ks.iter().map(|k| self.measure(k, avail, st)).filter(|m| m.0 > 0.0 || m.1 > 0.0).collect();
-                if ms.is_empty() { return (0.0, 0.0); }
-                let gap = sp * (ms.len() as f64 - 1.0);
+                if ms.is_empty() && spacers == 0 { return (0.0, 0.0); }
+                let gap = sp * ((ms.len() + spacers) as f64 - 1.0).max(0.0);
                 if *v { (ms.iter().map(|m| m.0).fold(0.0, f64::max), ms.iter().map(|m| m.1).sum::<f64>() + gap) }
-                else { (ms.iter().map(|m| m.0).sum::<f64>() + gap, ms.iter().map(|m| m.1).fold(0.0, f64::max)) }
+                else {
+                    let tot = ms.iter().map(|m| m.0).sum::<f64>() + gap;
+                    (if spacers > 0 { avail.max(tot) } else { tot }, ms.iter().map(|m| m.1).fold(0.0, f64::max))
+                }
             }
             N::Pad(p, c) => { let m = self.measure(c, avail - p[1] - p[3], st); (m.0 + p[1] + p[3], m.1 + p[0] + p[2]) }
             N::Frame(w, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), m.1) }
-            N::Size(w, h, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), h.unwrap_or(m.1)) }
+            N::Size(w, h, c) => { let m = self.measure(c, w.unwrap_or(avail), st); (w.unwrap_or(m.0), h.unwrap_or(m.1)) }
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
                 if name == "buttonStyle" { s2.prominent = true; }
@@ -326,20 +340,27 @@ impl<'a> Layout<'a> {
 
     pub fn draw(&self, cv: &mut Canvas, n: &N, x: f64, y: f64, w: f64, h: f64, st: &Style) {
         match n {
+            N::Group(g) if g.len() == 1 => self.draw(cv, &g[0], x, y, w, h, st),
             N::Group(g) => { let mut yy = y; for c in g { let m = self.measure(c, w, st); self.draw(cv, c, x, yy, w, m.1, st); yy += m.1 + 8.0; } }
-            N::Stack(v, sp, ks) => {
-                let ms: Vec<(&N, (f64, f64))> = ks.iter().map(|k| (k, self.measure(k, w, st))).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0).collect();
+            N::ZStack(ks) => { for k in ks { self.draw(cv, k, x, y, w, h, st); } }
+            N::Stack(v, sp, al, ks) => {
+                let ms: Vec<(&N, (f64, f64))> = ks.iter().map(|k| (k, self.measure(k, w, st))).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0 || is_spacer(m.0)).collect();
+                let spacers = ms.iter().filter(|m| is_spacer(m.0)).count();
                 if *v {
                     let mut yy = y;
                     for (k, m) in ms {
+                        if is_spacer(k) { continue; }
                         let cw = m.0.min(w);
-                        self.draw(cv, k, x + (w - cw) / 2.0, yy, cw, m.1, st);
+                        let cx = match al { 1 => x, 2 => x + w - cw, _ => x + (w - cw) / 2.0 };
+                        self.draw(cv, k, cx, yy, cw, m.1, st);
                         yy += m.1 + sp;
                     }
                 } else {
-                    let tot: f64 = ms.iter().map(|m| m.1 .0).sum::<f64>() + sp * (ms.len() as f64 - 1.0).max(0.0);
-                    let mut xx = x + (w - tot) / 2.0;
+                    let used: f64 = ms.iter().filter(|m| !is_spacer(m.0)).map(|m| m.1 .0).sum::<f64>() + sp * (ms.len() as f64 - 1.0).max(0.0);
+                    let free = if spacers > 0 { ((w - used) / spacers as f64).max(0.0) } else { 0.0 };
+                    let mut xx = if spacers > 0 || used > w { x } else { x + (w - used) / 2.0 };
                     for (k, m) in ms {
+                        if is_spacer(k) { xx += free + sp; continue; }
                         self.draw(cv, k, xx, y + (h - m.1) / 2.0, m.0, m.1, st);
                         xx += m.0 + sp;
                     }
@@ -351,9 +372,20 @@ impl<'a> Layout<'a> {
                 self.draw(cv, c, x + (w - cw) / 2.0, y, cw, h, st)
             }
             N::Size(fw, fh, c) => {
-                let cw = fw.map(|f| f.min(w)).unwrap_or(w);
+                let cw = fw.unwrap_or(w);
                 let ch = fh.unwrap_or(h);
-                self.draw(cv, c, x + (w - cw) / 2.0, y + (h - ch) / 2.0, cw, ch, st)
+                let mw = self.measure(c, cw, st).0;
+                let cw = if fw.is_none() && mw > cw + 0.5 { mw } else { cw };
+                let cx = if cw > w { x } else { x + (w - cw) / 2.0 };
+                self.draw(cv, c, cx, y + (h - ch) / 2.0, cw, ch, st)
+            }
+            N::Mod(name, c) if name.contains("_ClipEffect") => {
+                let s = cv.scale as f64;
+                let r = [(x * s).floor() as i64, (y * s).floor() as i64, ((x + w) * s).ceil() as i64, ((y + h) * s).ceil() as i64];
+                let prev = cv.clip;
+                cv.clip = Some(match prev { Some(p) => [p[0].max(r[0]), p[1].max(r[1]), p[2].min(r[2]), p[3].min(r[3])], None => r });
+                self.draw(cv, c, x, y, w, h, st);
+                cv.clip = prev;
             }
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
@@ -467,7 +499,12 @@ pub fn render(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &Ha
 pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<(Canvas, Vec<(bool, [f64; 4])>)> {
     static CACHE: std::sync::OnceLock<Option<Fonts>> = std::sync::OnceLock::new();
     let fonts = CACHE.get_or_init(Fonts::load).as_ref()?;
-    let tree = build(items);
+    let tabs: Vec<(String, String)> = items.iter().find_map(|(_, it)| match it {
+        UiItem::Leaf(n) if n.kind == "TabBar" => Some(n.mods.iter().filter_map(|m| m.split_once('|').map(|(t, i)| (t.to_string(), i.to_string()))).collect()),
+        _ => None,
+    }).unwrap_or_default();
+    let body: Vec<(usize, UiItem)> = items.iter().filter(|(_, it)| !matches!(it, UiItem::Leaf(n) if n.kind == "TabBar")).cloned().collect();
+    let tree = build(&body);
     let lay = Layout { fonts, nodes, values, hits: Default::default() };
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
     let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
@@ -482,8 +519,25 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
         }
     }
     let m = lay.measure(&tree, w as f64, &st);
-    let y = ((h as f64 - m.1) / 2.0).max(40.0);
+    let y = if tabs.is_empty() { ((h as f64 - m.1) / 2.0).max(40.0) } else { 59.0 };
     lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);
+    if !tabs.is_empty() {
+        let bar_h = 83.0;
+        let top = h as f64 - bar_h;
+        cv.rrect(0.0, top, w as f64, bar_h, 0.0, [249, 249, 249], true, 0.0);
+        cv.rrect(0.0, top, w as f64, 0.5, 0.0, [200, 200, 204], true, 0.0);
+        let k = cv.scale as f64;
+        for (i, (title, icon)) in tabs.iter().enumerate() {
+            let cx = w as f64 * (i as f64 + 0.5) / tabs.len() as f64;
+            let c = if i == 0 { [0, 122, 255] } else { [142, 142, 147] };
+            if let Some(p) = crate::res::symbol(icon, (25.0 * k).ceil() as u32) {
+                let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
+                cv.blit(&p, cx - iw / 2.0, top + 8.0 + (25.0 - ih) / 2.0, Some(c));
+            }
+            let tw = text_width(&fonts.regular, title, 10.0);
+            cv.text(&fonts.regular, title, cx - tw / 2.0, top + 44.0, 10.0, c);
+        }
+    }
     let hits = lay.hits.borrow().clone();
     Some((cv, hits))
 }
@@ -514,5 +568,52 @@ mod tests {
         assert_eq!(&cv.px[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 3], &[10, 20, 30]);
         assert_eq!(&cv.px[(1 * 4 + 2) * 4..(1 * 4 + 2) * 4 + 3], &[255, 255, 255]);
         assert_eq!(&cv.px[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 3], &[10, 20, 30]);
+    }
+
+    fn shape() -> UiItem {
+        UiItem::Leaf(Node { kind: "Shape".into(), mods: vec!["radius:0".into()], ..Default::default() })
+    }
+
+    fn pixel(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * cv.w + x) * 4;
+        [cv.px[i], cv.px[i + 1], cv.px[i + 2]]
+    }
+
+    #[test]
+    fn a_spacer_pushes_the_trailing_view_to_the_far_edge() {
+        let items = vec![
+            (0, UiItem::Stack("HStack".into(), 0.0)),
+            (1, UiItem::Size(Some(20.0), Some(20.0))),
+            (2, shape()),
+            (1, UiItem::Leaf(Node { kind: "Spacer".into(), ..Default::default() })),
+            (1, UiItem::Size(Some(20.0), Some(20.0))),
+            (2, shape()),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 200, 100, 1.0).expect("fonts");
+        let y = 50;
+        assert_ne!(pixel(&cv, 5, y), [255, 255, 255]);
+        assert_eq!(pixel(&cv, 100, y), [255, 255, 255]);
+        assert_ne!(pixel(&cv, 195, y), [255, 255, 255]);
+    }
+
+    #[test]
+    fn a_fixed_frame_gives_a_shape_its_size() {
+        let items = vec![(0, UiItem::Size(Some(40.0), Some(30.0))), (1, shape())];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 200, 100, 1.0).expect("fonts");
+        let filled = (0..cv.h).filter(|y| pixel(&cv, 100, *y) != [255, 255, 255]).count();
+        assert_eq!(filled, 30);
+    }
+
+    #[test]
+    fn a_zstack_overlays_its_children_in_the_same_box() {
+        let items = vec![
+            (0, UiItem::Size(Some(40.0), Some(30.0))),
+            (1, UiItem::Stack("ZStack".into(), 0.0)),
+            (2, shape()),
+            (2, shape()),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 200, 100, 1.0).expect("fonts");
+        let filled = (0..cv.h).filter(|y| pixel(&cv, 100, *y) != [255, 255, 255]).count();
+        assert_eq!(filled, 30);
     }
 }
