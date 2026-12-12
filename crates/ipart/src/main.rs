@@ -15,6 +15,7 @@ mod swiftlib;
 mod render;
 mod car;
 mod res;
+mod symboles_libres;
 
 use macho::{fmt_version, FixupKind, MachO};
 use std::{env, fs, process::exit};

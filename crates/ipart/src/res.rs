@@ -52,17 +52,27 @@ fn cached(key: (String, u32), make: impl FnOnce() -> Option<Pixels>) -> Option<A
     v
 }
 
+const PLACEHOLDER_SYMBOL: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g id=\"Regular-M\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"4\"/></g></svg>";
+
 pub fn symbol(name: &str, px: u32) -> Option<Arc<Pixels>> {
-    let found = RESOURCES.get().and_then(|r| r.symbols.as_ref()).filter(|_| safe_symbol_name(name)).and_then(|dir| {
+    if !safe_symbol_name(name) {
+        missing("symbole", name);
+        return None;
+    }
+    let provided = RESOURCES.get().and_then(|r| r.symbols.as_ref()).and_then(|dir| {
         cached((format!("s:{name}"), px), || {
             let svg = std::fs::read(dir.join(format!("{name}.svg"))).ok()?;
             crate::car::render_svg(&svg, Some("Regular-M"), px as f32, px as f32)
         })
     });
-    if found.is_none() {
-        missing("symbole", name);
+    if provided.is_some() {
+        return provided;
     }
-    found
+    if let Some((_, svg)) = crate::symboles_libres::SYMBOLES.iter().find(|(n, _)| *n == name) {
+        return cached((format!("e:{name}"), px), || crate::car::render_svg(svg.as_bytes(), Some("Regular-M"), px as f32, px as f32));
+    }
+    missing("symbole", name);
+    cached(("placeholder".to_string(), px), || crate::car::render_svg(PLACEHOLDER_SYMBOL.as_bytes(), Some("Regular-M"), px as f32, px as f32))
 }
 
 pub fn asset(name: &str, px: u32) -> Option<Arc<Pixels>> {
@@ -100,5 +110,24 @@ mod tests {
         missing("symbole", "test.unique.name");
         let set = MISSING.lock().unwrap();
         assert_eq!(set.iter().filter(|k| k.as_str() == "symbole test.unique.name").count(), 1);
+    }
+
+    #[test]
+    fn every_embedded_substitute_symbol_renders() {
+        for (name, _) in crate::symboles_libres::SYMBOLES {
+            assert!(symbol(name, 24).is_some_and(|p| p.width > 0), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_symbol_gets_the_generic_glyph_and_is_recorded() {
+        assert!(symbol("no.such.symbol.anywhere", 24).is_some());
+        assert!(MISSING.lock().unwrap().contains("symbole no.such.symbol.anywhere"));
+    }
+
+    #[test]
+    fn substitute_symbols_are_not_recorded_as_missing() {
+        assert!(symbol("house.fill", 24).is_some());
+        assert!(!MISSING.lock().unwrap().contains("symbole house.fill"));
     }
 }

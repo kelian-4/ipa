@@ -57,10 +57,33 @@ impl Fonts {
             }
             None
         };
-        let regular = pick(&["SF-Pro-Text-Regular.otf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"])?;
-        let bold = pick(&["SF-Pro-Text-Bold.otf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf"]).or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
+        let extra: Vec<std::path::PathBuf> = std::env::var("IPART_FONT_DIRS").map(|v| v.split(':').filter(|d| !d.is_empty()).map(std::path::PathBuf::from).collect()).unwrap_or_default();
+        let by_fontconfig = |weight: &str| -> Option<fontdue::Font> {
+            let file = fontconfig_match(&format!("{SYSTEM_UI_FAMILIES}{weight}"), &extra)?;
+            fontdue::Font::from_bytes(std::fs::read(file).ok()?, fontdue::FontSettings::default()).ok()
+        };
+        let regular = by_fontconfig("").or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
+        let bold = by_fontconfig(":bold").or_else(|| pick(&["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf"])).or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
         Some(Fonts { regular, bold })
     }
+}
+
+const SYSTEM_UI_FAMILIES: &str = "SF Pro Text,San Francisco,.AppleSystemUIFont,sans-serif";
+
+fn fontconfig_match(pattern: &str, extra_dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let mut cmd = std::process::Command::new("fc-match");
+    cmd.args(["-f", "%{file}", pattern]);
+    if !extra_dirs.is_empty() {
+        let conf = std::env::temp_dir().join(format!("ipart-fonts-{}.conf", std::process::id()));
+        let dirs: String = extra_dirs.iter().map(|d| format!("<dir>{}</dir>", d.display())).collect();
+        std::fs::write(&conf, format!("<?xml version=\"1.0\"?><fontconfig><include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>{dirs}</fontconfig>")).ok()?;
+        cmd.env("FONTCONFIG_FILE", &conf);
+    }
+    let out = cmd.output().ok()?;
+    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("ipart-fonts-{}.conf", std::process::id())));
+    let file = String::from_utf8(out.stdout).ok()?;
+    let path = std::path::PathBuf::from(file.trim());
+    if out.status.success() && path.is_file() { Some(path) } else { None }
 }
 
 fn is_spacer(n: &N) -> bool { matches!(n, N::Leaf(l) if l.kind == "Spacer") }
@@ -615,5 +638,12 @@ mod tests {
         let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 200, 100, 1.0).expect("fonts");
         let filled = (0..cv.h).filter(|y| pixel(&cv, 100, *y) != [255, 255, 255]).count();
         assert_eq!(filled, 30);
+    }
+
+    #[test]
+    fn fontconfig_resolves_a_class_name_when_the_family_is_absent() {
+        if std::process::Command::new("fc-match").arg("--version").output().is_err() { return; }
+        let file = fontconfig_match("Family That Does Not Exist,sans-serif", &[]).expect("fontconfig fallback");
+        assert!(file.is_file());
     }
 }
