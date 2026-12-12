@@ -4,7 +4,7 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | le parcours va au bout (37 409 appels HLE, 0 import manquant). L'interface de l'app s'affiche : barre d'onglets (Home, New, Podcasts, Library, Search) et, dans Home, le haut du squelette de chargement avec ses pochettes, lignes et pastilles, aux tailles et alignements de l'app ; les icônes d'onglets manquent (symboles SF absents) ; les étagères du bas ne montrent que leur titre (le `ForEach` des cartes lit 0 élément) ; la vraie page d'accueil demande un réseau ou des données simulées | - | Amber.png | - |
+| Amber | démarre | le parcours va au bout (37 924 appels HLE, 0 import manquant). L'interface de l'app s'affiche : barre d'onglets (Home, New, Podcasts, Library, Search) et, dans Home, le haut du squelette de chargement avec ses pochettes, lignes et pastilles, aux tailles et alignements de l'app ; les icônes d'onglets sont des substituts libres ; les étagères du bas affichent leurs cartes (pochette carrée et deux barres de texte) ; la vraie page d'accueil demande un réseau ou des données simulées | - | Amber.png | - |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0

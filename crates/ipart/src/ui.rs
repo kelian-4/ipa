@@ -461,6 +461,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(0),
         n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
         n if n.contains("ViewPAAE14scrollDisabled") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE14contentMargins") => |uc| { pass_self_with(uc, R::X4); Action::Void },
         "_$s7SwiftUI8BindableV12wrappedValuexvg" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let v = rd_u64(uc, uc.reg_read(R::X20).unwrap());
