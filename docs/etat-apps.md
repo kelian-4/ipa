@@ -49,3 +49,7 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 ## Liquid Glass
 
 Le moteur dessine le verre avec `Canvas::glass` : flou du fond sous la forme, saturation relevée, teinte, tirage des pixels vers le centre près du bord (réfraction), reflet spéculaire sur le liseré et ombre portée. La barre d'onglets système est dessinée avec, en capsule flottante. Les appels `glassEffect(_:in:)` et les `Material` (`ultraThin`, `thin`, `regular`, `bar`) ne sont pas encore reliés au rendu : Amber ne les appelle pas sur l'écran d'accueil, donc leurs registres d'arguments ne sont pas vérifiés.
+
+## Cache partagé dyld
+
+Le cache de l'iPhone19,2 27.2.1 (24B156) est extrait par le workflow `apps-systeme` (option `avec_cache_dyld`) : 79 sous-caches, 4 771 images, format arm64e avec slide info de version 5. `macho::dyldcache` lit l'en-tête, la liste des sous-caches, les mappings de chaque fichier et les images, et renvoie les pages réancrées (pointeurs chaînés réguliers et authentifiés résolus sur la base du cache, bits PAC retirés par `pac_strip`). Le test `the_extracted_cache_exposes_images_and_rebased_pages` le vérifie sur le vrai cache (variable `IPART_DYLD_CACHE`, ignoré par défaut). Le chargement dans l'émulateur (pages à la demande, résolution des 134 bibliothèques de Notes, métadonnées ObjC) reste à faire.
