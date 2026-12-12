@@ -40,7 +40,7 @@ impl Fonts {
             let Ok(rd) = std::fs::read_dir(d) else { return };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() { walk(&p, depth + 1, out); } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) { out.push(p); }
+                if p.is_dir() { walk(&p, depth + 1, out); } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf")) { out.push(p); }
             }
         }
         let mut files = Vec::new();
@@ -57,8 +57,8 @@ impl Fonts {
             }
             None
         };
-        let regular = pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"])?;
-        let bold = pick(&["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf"]).or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
+        let regular = pick(&["SF-Pro-Text-Regular.otf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"])?;
+        let bold = pick(&["SF-Pro-Text-Bold.otf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf"]).or_else(|| pick(&["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "Roboto-Regular.ttf", "Arial.ttf"]))?;
         Some(Fonts { regular, bold })
     }
 }

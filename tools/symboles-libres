@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+import json, re, sys
+from pathlib import Path
+
+CARTE = {
+    "house.fill": ("home", 1), "house": ("home", 0),
+    "magnifyingglass": ("search", 0),
+    "mic.fill": ("microphone", 1), "mic": ("microphone", 0),
+    "square.grid.2x2.fill": ("layout-grid", 1), "square.grid.2x2": ("layout-grid", 0),
+    "square.stack.fill": ("stack-2", 1), "square.stack.3d.up": ("stack-2", 0), "square.stack.3d.up.fill": ("stack-2", 1),
+    "wifi": ("wifi", 0), "qrcode.viewfinder": ("qrcode", 0), "qrcode": ("qrcode", 0),
+    "arrow.counterclockwise": ("rotate", 0), "arrow.triangle.2.circlepath": ("refresh", 0),
+    "arrow.down.circle": ("circle-arrow-down", 0), "arrow.down.circle.fill": ("circle-arrow-down", 1),
+    "arrow.down.to.line": ("download", 0), "arrow.up.arrow.down": ("arrows-sort", 0),
+    "arrow.uturn.backward": ("arrow-back-up", 0), "arrow.up.right.square": ("external-link", 0),
+    "checkmark.circle": ("circle-check", 0), "checkmark.circle.fill": ("circle-check", 1),
+    "checkmark.icloud.fill": ("cloud-check", 0), "icloud.slash.fill": ("cloud-off", 0),
+    "icloud.and.arrow.up": ("cloud-upload", 0),
+    "chevron.backward": ("chevron-left", 0), "chevron.forward": ("chevron-right", 0),
+    "chevron.down": ("chevron-down", 0), "chevron.up": ("chevron-up", 0),
+    "exclamationmark.circle": ("exclamation-circle", 0), "exclamationmark.triangle.fill": ("alert-triangle", 1),
+    "info.circle.fill": ("info-circle", 1), "info.circle": ("info-circle", 0),
+    "questionmark.circle": ("help-circle", 0), "questionmark.circle.fill": ("help-circle", 1),
+    "xmark.circle.fill": ("circle-x", 1), "xmark": ("x", 0), "plus": ("plus", 0), "checkmark": ("check", 0),
+    "person.crop.circle": ("user-circle", 0), "person.badge.plus": ("user-plus", 0),
+    "person.2.wave.2.fill": ("users", 1), "person": ("user", 0),
+    "hand.thumbsup.fill": ("thumb-up", 1),
+    "speaker.wave.2.fill": ("volume-2", 0), "speaker.wave.3.fill": ("volume", 0), "speaker.slash.fill": ("volume-off", 0),
+    "backward.end.fill": ("player-skip-back", 1), "forward.end.fill": ("player-skip-forward", 1),
+    "play.fill": ("player-play", 1), "pause.fill": ("player-pause", 1),
+    "play.rectangle.fill": ("brand-youtube", 0),
+    "folder.badge.plus": ("folder-plus", 0), "folder.fill.badge.plus": ("folder-plus", 0), "folder.fill": ("folder", 1),
+    "internaldrive.fill": ("server", 0), "lock.shield.fill": ("shield-lock", 1),
+    "paintbrush.pointed.fill": ("brush", 0), "ellipsis": ("dots", 0),
+    "square.and.arrow.down": ("download", 0), "square.and.arrow.down.fill": ("download", 0),
+    "square.and.arrow.up": ("upload", 0), "square.and.arrow.up.fill": ("upload", 0),
+    "line.3.horizontal.decrease.circle.fill": ("filter", 1), "gearshape.fill": ("settings", 1), "gearshape": ("settings", 0),
+    "heart.fill": ("heart", 1), "heart": ("heart", 0), "star.fill": ("star", 1), "star": ("star", 0),
+    "text.magnifyingglass": ("zoom-question", 0), "doc.text.magnifyingglass": ("file-search", 0),
+    "clock.arrow.circlepath": ("history", 0), "hifispeaker.fill": ("speaker", 0), "hifispeaker.2.fill": ("speaker", 0),
+}
+
+def lire(pkg: Path, nom: str, plein: int):
+    f = pkg / "icons" / ("filled" if plein else "outline") / f"{nom}.svg"
+    return f.read_text() if f.exists() else None
+
+PLEIN = 'fill="currentColor"'
+TRAIT = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage : symboles-libres <dossier @tabler/icons décompressé (package)> <dossier de sortie>")
+    pkg, sortie = Path(sys.argv[1]), Path(sys.argv[2])
+    sortie.mkdir(parents=True, exist_ok=True)
+    manquants = []
+    for sf, (nom, plein) in CARTE.items():
+        style = plein
+        svg = lire(pkg, nom, style)
+        if svg is None:
+            style = 1 - plein
+            svg = lire(pkg, nom, style)
+        if svg is None:
+            manquants.append(sf)
+            continue
+        interieur = re.search(r"<svg[^>]*>(.*)</svg>", svg, re.S).group(1)
+        attrs = PLEIN if style else TRAIT
+        (sortie / f"{sf}.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g id="Regular-M" {attrs}>{interieur}</g></svg>')
+    print(f"{len(CARTE) - len(manquants)} symboles écrits dans {sortie}")
+    for m in manquants:
+        print(f"absent de Tabler : {m}", file=sys.stderr)
+
+main()
