@@ -1367,6 +1367,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         sa[0]
     } else if name.contains("7SwiftUI7ForEachVMn") && sa.len() == 3 {
         (align_up(sa[0].0, 8) + 24, 8u64)
+    } else if name.contains("7SwiftUI10ScrollViewVMn") && sa.len() == 1 {
+        (sa[0].0 + 2, sa[0].1.max(1))
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
     } else if name.contains("GeometryReaderVMn") {
