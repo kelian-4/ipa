@@ -441,7 +441,7 @@ fn parse(text: &[u8], resolve: &mut dyn FnMut(usize, u8) -> Option<Ref>) -> Opti
 
     #[test]
     fn opaque_reference_is_not_a_substitution_but_the_opaque_type_is() {
-        let mut ok = |text: &[u8]| parse(&[&[2u8, 0, 0, 0, 0][..], text].concat(), &mut |_, _| Some(Ref { desc: 9, opaque: true }));
+        let ok = |text: &[u8]| parse(&[&[2u8, 0, 0, 0, 0][..], text].concat(), &mut |_, _| Some(Ref { desc: 9, opaque: true }));
         assert_eq!(ok(b"ySiQo_AA"), Some(Ty::Opaque { desc: 9, args: vec![Ty::Std(b'i')] }));
         assert_eq!(ok(b"ySiQo_AB"), None);
     }

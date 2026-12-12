@@ -208,3 +208,84 @@ pub fn string_reserve(uc: &mut Uc) -> Action {
     }
     Action::Void
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+    use unicorn_engine::{RegisterARM64 as R, Unicorn};
+
+    const BASE: u64 = 0x1000_0000;
+
+    fn emu() -> Uc<'static> {
+        let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x40_0000, Prot::ALL).unwrap();
+        uc.get_data_mut().heap_next = BASE + 0x20_0000;
+        uc
+    }
+
+    fn put_cstr(uc: &mut Uc, at: u64, s: &str) {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        uc.mem_write(at, &b).unwrap();
+    }
+
+    #[test]
+    fn a_short_string_stays_inline_and_a_long_one_moves_to_the_heap() {
+        let mut uc = emu();
+        let s = BASE;
+        uc.mem_write(s, &[0u8; 24]).unwrap();
+        string_write(&mut uc, s, b"abc");
+        assert_eq!(string_read(&uc, s), b"abc");
+        assert_eq!(read_u8(&uc, s + 23), 3);
+        let long = b"a string that is longer than twenty-two bytes";
+        string_write(&mut uc, s, long);
+        assert_eq!(string_read(&uc, s), long);
+        assert!(read_u8(&uc, s + 23) & 0x80 != 0);
+        string_write(&mut uc, s, b"x");
+        assert_eq!(string_read(&uc, s), b"x");
+    }
+
+    #[test]
+    fn append_and_push_back_extend_the_string() {
+        let mut uc = emu();
+        let s = BASE;
+        uc.mem_write(s, &[0u8; 24]).unwrap();
+        put_cstr(&mut uc, BASE + 0x100, "hello ");
+        uc.reg_write(R::X0, s).unwrap();
+        uc.reg_write(R::X1, BASE + 0x100).unwrap();
+        string_append_cstr(&mut uc);
+        uc.reg_write(R::X0, s).unwrap();
+        uc.reg_write(R::X1, b'!' as u64).unwrap();
+        string_push_back(&mut uc);
+        assert_eq!(string_read(&uc, s), b"hello !");
+    }
+
+    #[test]
+    fn to_string_writes_the_decimal_text_into_the_return_slot() {
+        let mut uc = emu();
+        uc.reg_write(R::X0, (-42i32) as u32 as u64).unwrap();
+        uc.reg_write(R::X8, BASE + 0x200).unwrap();
+        to_string_i32(&mut uc);
+        assert_eq!(string_read(&uc, BASE + 0x200), b"-42");
+    }
+
+    #[test]
+    fn snprintf_formats_integers_strings_and_truncates_to_the_capacity() {
+        let mut uc = emu();
+        put_cstr(&mut uc, BASE + 0x100, "%s:%05d:%x");
+        put_cstr(&mut uc, BASE + 0x180, "ab");
+        let sp = BASE + 0x1000;
+        uc.reg_write(R::SP, sp).unwrap();
+        uc.mem_write(sp, &[BASE + 0x180, 42, 255].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        uc.reg_write(R::X0, BASE + 0x300).unwrap();
+        uc.reg_write(R::X1, 64).unwrap();
+        uc.reg_write(R::X2, BASE + 0x100).unwrap();
+        let ret = snprintf(&mut uc);
+        assert!(matches!(ret, Action::Ret(11)));
+        assert_eq!(rd_cstr(&uc, BASE + 0x300), "ab:00042:ff");
+        uc.reg_write(R::X1, 4).unwrap();
+        snprintf(&mut uc);
+        assert_eq!(rd_cstr(&uc, BASE + 0x300), "ab:");
+    }
+}
