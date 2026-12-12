@@ -206,6 +206,115 @@ impl Canvas {
             }
         }
     }
+    pub fn rrect_alpha(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, c: [u8; 3], alpha: f32) {
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
+        for py in (y0.floor() as i64 - 1)..(y1.ceil() as i64 + 1) {
+            for px in (x0.floor() as i64 - 1)..(x1.ceil() as i64 + 1) {
+                let d = Self::sdf_rrect(px as f64 + 0.5, py as f64 + 0.5, x0, y0, x1, y1, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0) as f32 * alpha;
+                if cov > 0.0 { self.blend(px, py, c, cov); }
+            }
+        }
+    }
+
+    fn sdf_rrect(fx: f64, fy: f64, x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> f64 {
+        let cx = (fx - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+        let cy = (fy - (y0 + y1) / 2.0).abs() - ((y1 - y0) / 2.0 - r);
+        (cx.max(0.0).powi(2) + cy.max(0.0).powi(2)).sqrt() + cx.max(cy).min(0.0) - r
+    }
+
+    fn blurred_copy(&self, x0: i64, y0: i64, x1: i64, y1: i64, radius: i64) -> Vec<u8> {
+        let (bw, bh) = ((x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
+        let mut a = vec![0u8; bw * bh * 3];
+        for by in 0..bh {
+            for bx in 0..bw {
+                let sx = (x0 + bx as i64).clamp(0, self.w as i64 - 1) as usize;
+                let sy = (y0 + by as i64).clamp(0, self.h as i64 - 1) as usize;
+                let i = (sy * self.w + sx) * 4;
+                a[(by * bw + bx) * 3..(by * bw + bx) * 3 + 3].copy_from_slice(&self.px[i..i + 3]);
+            }
+        }
+        let mut b = a.clone();
+        for _ in 0..3 {
+            for by in 0..bh {
+                for bx in 0..bw {
+                    for k in 0..3 {
+                        let (mut sum, mut n) = (0u32, 0u32);
+                        for d in -radius..=radius {
+                            let xx = bx as i64 + d;
+                            if xx >= 0 && (xx as usize) < bw { sum += a[(by * bw + xx as usize) * 3 + k] as u32; n += 1; }
+                        }
+                        b[(by * bw + bx) * 3 + k] = (sum / n.max(1)) as u8;
+                    }
+                }
+            }
+            for by in 0..bh {
+                for bx in 0..bw {
+                    for k in 0..3 {
+                        let (mut sum, mut n) = (0u32, 0u32);
+                        for d in -radius..=radius {
+                            let yy = by as i64 + d;
+                            if yy >= 0 && (yy as usize) < bh { sum += b[(yy as usize * bw + bx) * 3 + k] as u32; n += 1; }
+                        }
+                        a[(by * bw + bx) * 3 + k] = (sum / n.max(1)) as u8;
+                    }
+                }
+            }
+        }
+        a
+    }
+
+    pub fn glass(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, tint: Option<([u8; 3], f32)>) {
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
+        let shadow = (14.0 * s).ceil() as i64;
+        let (bx0, by0) = (x0.floor() as i64 - shadow, y0.floor() as i64 - shadow);
+        let (bx1, by1) = (x1.ceil() as i64 + shadow, y1.ceil() as i64 + shadow);
+        let blur = self.blurred_copy(bx0, by0, bx1, by1, ((8.0 * s) as i64).max(2));
+        let bw = (bx1 - bx0).max(1) as usize;
+        let bh = (by1 - by0).max(1) as usize;
+        let bevel = (10.0 * s).max(2.0);
+        for py in by0..by1 {
+            for px in bx0..bx1 {
+                let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                let d = Self::sdf_rrect(fx, fy, x0, y0, x1, y1, r);
+                if d > 0.0 {
+                    let sh = (1.0 - d / shadow as f64).clamp(0.0, 1.0).powi(2) as f32 * 0.16;
+                    if sh > 0.0 { self.blend(px, py, [0, 0, 0], sh); }
+                    continue;
+                }
+                let depth = -d;
+                let edge = (1.0 - depth / bevel).clamp(0.0, 1.0);
+                let pull = edge * edge * 6.0 * s;
+                let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                let (vx, vy) = (cx - fx, cy - fy);
+                let vl = (vx * vx + vy * vy).sqrt().max(1e-6);
+                let sx = (fx + vx / vl * pull - bx0 as f64).clamp(0.0, bw as f64 - 1.0) as usize;
+                let sy = (fy + vy / vl * pull - by0 as f64).clamp(0.0, bh as f64 - 1.0) as usize;
+                let i = (sy * bw + sx) * 3;
+                let mut c = [blur[i] as f32, blur[i + 1] as f32, blur[i + 2] as f32];
+                let lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                for v in c.iter_mut() { *v = (lum + (*v - lum) * 1.5).clamp(0.0, 255.0); }
+                let (tc, ta) = tint.unwrap_or(([255, 255, 255], 0.22));
+                for k in 0..3 { c[k] = c[k] * (1.0 - ta) + tc[k] as f32 * ta; }
+                let nx = (fx - cx) / ((x1 - x0) / 2.0).max(1.0);
+                let ny = (fy - cy) / ((y1 - y0) / 2.0).max(1.0);
+                let rim = (1.0 - depth / (1.6 * s)).clamp(0.0, 1.0);
+                let light = ((-nx - ny) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+                let spec = rim as f32 * (0.25 + 0.55 * (light - 0.5).abs() * 2.0);
+                for k in 0..3 { c[k] = c[k] * (1.0 - spec) + 255.0 * spec; }
+                let cov = (0.5 - d).clamp(0.0, 1.0) as f32;
+                let (ux, uy) = (px, py);
+                if ux < 0 || uy < 0 || ux as usize >= self.w || uy as usize >= self.h { continue; }
+                if let Some(cl) = self.clip { if ux < cl[0] || uy < cl[1] || ux >= cl[2] || uy >= cl[3] { continue; } }
+                let o = (uy as usize * self.w + ux as usize) * 4;
+                for k in 0..3 { self.px[o + k] = (self.px[o + k] as f32 * (1.0 - cov) + c[k] * cov) as u8; }
+            }
+        }
+    }
     pub fn poly(&mut self, pts: &[(f64, f64)], c: [u8; 4]) {
         if pts.len() < 3 || c[3] == 0 { return; }
         let s = self.scale as f64;
@@ -545,20 +654,21 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     let y = if tabs.is_empty() { ((h as f64 - m.1) / 2.0).max(40.0) } else { 59.0 };
     lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);
     if !tabs.is_empty() {
-        let bar_h = 83.0;
-        let top = h as f64 - bar_h;
-        cv.rrect(0.0, top, w as f64, bar_h, 0.0, [249, 249, 249], true, 0.0);
-        cv.rrect(0.0, top, w as f64, 0.5, 0.0, [200, 200, 204], true, 0.0);
+        let (bar_h, inset, bottom) = (62.0, 21.0, 25.0);
+        let (bar_w, top) = (w as f64 - 2.0 * inset, h as f64 - bar_h - bottom);
+        cv.glass(inset, top, bar_w, bar_h, bar_h / 2.0, None);
         let k = cv.scale as f64;
+        let slot = bar_w / tabs.len() as f64;
+        cv.rrect_alpha(inset + 4.0, top + 4.0, slot - 8.0, bar_h - 8.0, (bar_h - 8.0) / 2.0, [120, 120, 128], 0.16);
         for (i, (title, icon)) in tabs.iter().enumerate() {
-            let cx = w as f64 * (i as f64 + 0.5) / tabs.len() as f64;
-            let c = if i == 0 { [0, 122, 255] } else { [142, 142, 147] };
-            if let Some(p) = crate::res::symbol(icon, (25.0 * k).ceil() as u32) {
+            let cx = inset + slot * (i as f64 + 0.5);
+            let c = if i == 0 { [0, 122, 255] } else { [60, 60, 67] };
+            if let Some(p) = crate::res::symbol(icon, (24.0 * k).ceil() as u32) {
                 let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
-                cv.blit(&p, cx - iw / 2.0, top + 8.0 + (25.0 - ih) / 2.0, Some(c));
+                cv.blit(&p, cx - iw / 2.0, top + 10.0 + (24.0 - ih) / 2.0, Some(c));
             }
             let tw = text_width(&fonts.regular, title, 10.0);
-            cv.text(&fonts.regular, title, cx - tw / 2.0, top + 44.0, 10.0, c);
+            cv.text(&fonts.regular, title, cx - tw / 2.0, top + 46.0, 10.0, c);
         }
     }
     let hits = lay.hits.borrow().clone();
@@ -591,6 +701,17 @@ mod tests {
         assert_eq!(&cv.px[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 3], &[10, 20, 30]);
         assert_eq!(&cv.px[(1 * 4 + 2) * 4..(1 * 4 + 2) * 4 + 3], &[255, 255, 255]);
         assert_eq!(&cv.px[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn glass_blurs_the_backdrop_and_leaves_the_outside_untouched() {
+        let mut cv = Canvas::new(120, 120, 1.0);
+        for y in 0..120 { for x in 0..60 { let i = (y * 120 + x) * 4; cv.px[i..i + 3].copy_from_slice(&[0, 0, 0]); } }
+        cv.glass(30.0, 40.0, 60.0, 40.0, 20.0, None);
+        let inside = pixel(&cv, 58, 60);
+        assert!(inside[0] > 60 && inside[0] < 230, "{inside:?}");
+        assert_eq!(pixel(&cv, 5, 5), [0, 0, 0]);
+        assert_eq!(pixel(&cv, 110, 5), [255, 255, 255]);
     }
 
     fn shape() -> UiItem {
