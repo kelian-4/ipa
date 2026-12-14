@@ -1,0 +1,141 @@
+use crate::native::Nu;
+
+fn rd32(b: &[u8], o: usize) -> u32 { b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0) }
+
+pub fn reply(req: &[u8], retcode: i32, out: &[u8]) -> Vec<u8> {
+    let id = rd32(req, 20);
+    let local = rd32(req, 12);
+    let mut r = Vec::with_capacity(36 + out.len());
+    r.extend_from_slice(&0x12u32.to_le_bytes());
+    r.extend_from_slice(&((36 + out.len()) as u32).to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&local.to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&(id + 100).to_le_bytes());
+    r.extend_from_slice(req.get(24..32).unwrap_or(&[0, 0, 0, 0, 1, 0, 0, 0]));
+    r.extend_from_slice(&retcode.to_le_bytes());
+    r.extend_from_slice(out);
+    r
+}
+
+fn ints(v: &[u32]) -> Vec<u8> {
+    let mut o = Vec::new();
+    o.extend_from_slice(&(v.len() as u32).to_le_bytes());
+    for x in v { o.extend_from_slice(&x.to_le_bytes()); }
+    o
+}
+
+pub fn reply_port(req: &[u8], port: u32) -> Vec<u8> {
+    let id = rd32(req, 20);
+    let local = rd32(req, 12);
+    let mut r = Vec::with_capacity(40);
+    r.extend_from_slice(&0x8000_0012u32.to_le_bytes());
+    r.extend_from_slice(&40u32.to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&local.to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&(id + 100).to_le_bytes());
+    r.extend_from_slice(&1u32.to_le_bytes());
+    r.extend_from_slice(&port.to_le_bytes());
+    r.extend_from_slice(&0u32.to_le_bytes());
+    r.extend_from_slice(&[0, 0, 17, 0]);
+    r
+}
+
+pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
+    let id = rd32(req, 20);
+    if id != 4800 && id != 4811 { return pure(req); }
+    let (off, size_off, flags_off) = if id == 4811 { (48usize, 56usize, 72usize) } else { (32, 40, 48) };
+    let rd64 = |o: usize| req.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+    let (addr, size, flags) = (rd64(off), rd64(size_off), rd32(req, flags_off));
+    if uc.get_data().log { eprintln!("[mig] vm id={id} addr={addr:#x} size={size:#x} flags={flags:#x} mask={:#x}", rd64(off + 16)); }
+    let hint = if flags & 1 != 0 { 0 } else { addr };
+    match crate::kernel::alloc_pages(uc, size, hint) {
+        Some(a) => reply(req, 0, &a.to_le_bytes()),
+        None => reply(req, 3, &[]),
+    }
+}
+
+pub fn pure(req: &[u8]) -> Vec<u8> {
+    let id = rd32(req, 20);
+    match id {
+        200 => {
+            let flavor = rd32(req, 32);
+            match flavor {
+                1 => reply(req, 0, &ints(&[8, 8, 0xc000_0000, 0x0100_000c, 2, 0, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0])),
+                5 => reply(req, 0, &ints(&[80, 80, 80, 31, 0, 0, 0, 127])),
+                _ => reply(req, 4, &[]),
+            }
+        }
+        8000 | 8001 => reply(req, 0, &[]),
+        206 => reply_port(req, 0x2b03 + rd32(req, 32) * 0x100),
+        3418 => reply_port(req, 0x3303 + rd32(req, 36) * 0x100),
+        _ => reply(req, -303, &[]),
+    }
+}
+
+pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
+    let mut head = [0u8; 40];
+    if uc.mem_read(data, &mut head).is_err() { return 0x10000003; }
+    let size = rd32(&head, 4) as usize;
+    let mut req = vec![0u8; size.clamp(24, 4096)];
+    uc.mem_read(data, &mut req).ok();
+    let id = rd32(&req, 20);
+    let rep = handle(uc, &req);
+    if uc.get_data().log { eprintln!("[mig] id {id} taille={size} -> retcode={} taille réponse={}", rd32(&rep, 32) as i32, rep.len()); }
+    uc.get_data_mut().mig_unknown.push(id);
+    uc.mem_write(data, &rep).ok();
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host_info_request(flavor: u32) -> Vec<u8> {
+        let mut r = vec![0u8; 40];
+        r[0..4].copy_from_slice(&0x1513u32.to_le_bytes());
+        r[4..8].copy_from_slice(&40u32.to_le_bytes());
+        r[8..12].copy_from_slice(&0x303u32.to_le_bytes());
+        r[12..16].copy_from_slice(&0x1303u32.to_le_bytes());
+        r[20..24].copy_from_slice(&200u32.to_le_bytes());
+        r[28] = 1;
+        r[32..36].copy_from_slice(&flavor.to_le_bytes());
+        r[36..40].copy_from_slice(&8u32.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn host_priority_info_replies_with_eight_priorities() {
+        let rep = pure(&host_info_request(5));
+        assert_eq!(rd32(&rep, 20), 300);
+        assert_eq!(rd32(&rep, 32), 0);
+        assert_eq!(rd32(&rep, 36), 8);
+        assert_eq!(rd32(&rep, 4) as usize, rep.len());
+        assert_eq!(rd32(&rep, 8), 0);
+        assert_eq!(rd32(&rep, 12), 0x1303);
+    }
+
+    #[test]
+    fn a_clock_service_reply_carries_one_port_descriptor() {
+        let mut r = host_info_request(0);
+        r[20..24].copy_from_slice(&206u32.to_le_bytes());
+        r[4..8].copy_from_slice(&36u32.to_le_bytes());
+        let rep = pure(&r);
+        assert_eq!(rep.len(), 40);
+        assert_eq!(rd32(&rep, 4), 40);
+        assert!(rd32(&rep, 0) & 0x8000_0000 != 0);
+        assert_eq!(rd32(&rep, 24), 1);
+        assert_ne!(rd32(&rep, 28), 0);
+        assert_eq!(rd32(&rep, 20), 306);
+    }
+
+    #[test]
+    fn an_unknown_routine_answers_with_the_mig_bad_id_error() {
+        let mut r = host_info_request(5);
+        r[20..24].copy_from_slice(&9999u32.to_le_bytes());
+        let rep = pure(&r);
+        assert_eq!(rd32(&rep, 32) as i32, -303);
+        assert_eq!(rd32(&rep, 20), 10099);
+    }
+}

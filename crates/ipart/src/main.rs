@@ -16,6 +16,10 @@ mod render;
 mod car;
 mod res;
 mod symboles_libres;
+mod native;
+mod kernel;
+mod isa;
+mod mig;
 
 use macho::{fmt_version, FixupKind, MachO};
 use std::{env, fs, process::exit};
@@ -64,6 +68,33 @@ fn print_macho(m: &MachO) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("native") {
+        let (Some(cache), Some(image)) = (args.get(2), args.get(3)) else { eprintln!("usage: ipart native <cache-principal> <chemin-image>"); exit(2) };
+        if let Err(e) = native::run(std::path::Path::new(cache), image) { eprintln!("erreur: {e}"); exit(1) }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("native-sym") {
+        let (Some(cache), Some(_)) = (args.get(2), args.get(3)) else { exit(2) };
+        let c = macho::dyldcache::Cache::open(std::path::Path::new(cache)).unwrap_or_else(|e| { eprintln!("erreur: {e}"); exit(1) });
+        if args[3] == "exports" {
+            let img = c.image(&args[4]).unwrap_or_else(|| { eprintln!("image absente"); exit(1) });
+            let mut e = c.exports(img.addr).unwrap_or_default();
+            e.sort_by_key(|x| x.1);
+            for (n, a) in e { println!("{a:#x} {n}"); }
+            return;
+        }
+        for a in &args[3..] {
+            let v = u64::from_str_radix(a.trim_start_matches("0x"), 16).unwrap_or(0);
+            println!("{a} {:?}", c.symbolicate(v));
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("native-dump") {
+        let (Some(cache), Some(addr), Some(len)) = (args.get(2), args.get(3), args.get(4)) else { exit(2) };
+        let a = u64::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
+        if let Err(e) = native::dump(std::path::Path::new(cache), a, len.parse().unwrap_or(16)) { eprintln!("erreur: {e}"); exit(1) }
+        return;
+    }
     let (cmd, path) = match (args.get(1), args.get(2)) {
         (Some(c), Some(p)) => (c.as_str(), p.as_str()),
         _ => { eprintln!("usage: ipart <inspect|run> <fichier.ipa|binaire-macho> [--trace]"); exit(2) }

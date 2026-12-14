@@ -84,6 +84,7 @@ pub struct MachO<'a> {
     pub fixups: FixupKind,
     pub uuid: Option<[u8; 16]>,
     pub chained_range: Option<(u32, u32)>,
+    pub exports_trie: Option<(u32, u32)>,
 }
 
 fn u32le(d: &[u8], o: usize) -> Result<u32, Error> {
@@ -144,6 +145,7 @@ impl<'a> MachO<'a> {
             fixups: FixupKind::None,
             uuid: None,
             chained_range: None,
+            exports_trie: None,
         };
         let ncmds = u32le(data, 16)? as usize;
         let mut off = 32;
@@ -195,7 +197,11 @@ impl<'a> MachO<'a> {
                     m.sdk = Some(u32le(body, 16)?);
                 }
                 LC_ENCRYPTION_INFO_64 => m.cryptid = Some(u32le(body, 20)?),
-                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => m.fixups = FixupKind::DyldInfo,
+                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+                    m.fixups = FixupKind::DyldInfo;
+                    m.exports_trie = Some((u32le(body, 40)?, u32le(body, 44)?));
+                }
+                0x8000_0033 => m.exports_trie = Some((u32le(body, 8)?, u32le(body, 12)?)),
                 LC_DYLD_CHAINED_FIXUPS => {
                     m.fixups = FixupKind::Chained;
                     m.chained_range = Some((u32le(body, 8)?, u32le(body, 12)?));

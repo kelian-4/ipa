@@ -25,6 +25,41 @@ impl std::fmt::Display for CacheError {
 
 impl std::error::Error for CacheError {}
 
+fn uleb(b: &[u8], o: &mut usize) -> u64 {
+    let (mut r, mut sh) = (0u64, 0);
+    while let Some(&c) = b.get(*o) {
+        *o += 1;
+        r |= ((c & 0x7f) as u64) << sh;
+        if c & 0x80 == 0 { break; }
+        sh += 7;
+    }
+    r
+}
+
+fn walk_trie(b: &[u8], at: usize, prefix: String, base: u64, out: &mut Vec<(String, u64)>, depth: usize) {
+    if depth > 64 || at >= b.len() { return; }
+    let mut o = at;
+    let term = uleb(b, &mut o) as usize;
+    let after = o + term;
+    if term > 0 {
+        let flags = uleb(b, &mut o);
+        if flags & 0x8 == 0 {
+            let off = uleb(b, &mut o);
+            out.push((prefix.clone(), base + off));
+        }
+    }
+    let mut o = after;
+    let Some(&n) = b.get(o) else { return };
+    o += 1;
+    for _ in 0..n {
+        let end = b[o..].iter().position(|&c| c == 0).map(|p| o + p).unwrap_or(b.len());
+        let edge = String::from_utf8_lossy(&b[o..end]).into_owned();
+        o = end + 1;
+        let next = uleb(b, &mut o) as usize;
+        walk_trie(b, next, format!("{prefix}{edge}"), base, out, depth + 1);
+    }
+}
+
 fn u32at(b: &[u8], o: usize) -> Result<u32, CacheError> {
     b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or(CacheError::Format("en-tête tronqué"))
 }
@@ -53,6 +88,10 @@ pub struct Image {
 
 pub struct Cache {
     files: Vec<File>,
+    symbols: Option<File>,
+    sym_cache: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<Vec<(u64, String)>>>>,
+    sym_strings: std::cell::RefCell<Option<std::rc::Rc<Vec<u8>>>>,
+    exp_cache: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<Vec<(u64, String)>>>>,
     pub names: Vec<PathBuf>,
     pub mappings: Vec<Mapping>,
     pub images: Vec<Image>,
@@ -152,7 +191,112 @@ impl Cache {
             let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
             images.push(Image { addr, path: String::from_utf8_lossy(&raw[..end]).into_owned() });
         }
-        Ok(Cache { files, names, mappings, images })
+        let mut sp = main.as_os_str().to_owned();
+        sp.push(".symbols");
+        let symbols = File::open(PathBuf::from(sp)).ok();
+        Ok(Cache { files, symbols, sym_cache: Default::default(), sym_strings: Default::default(), exp_cache: Default::default(), names, mappings, images })
+    }
+
+    pub fn local_symbols(&self, image_addr: u64) -> Result<std::rc::Rc<Vec<(u64, String)>>, CacheError> {
+        if let Some(v) = self.sym_cache.borrow().get(&image_addr) { return Ok(v.clone()); }
+        let f = self.symbols.as_ref().ok_or(CacheError::Format("fichier .symbols absent"))?;
+        let mut head = vec![0u8; 0x100];
+        f.read_exact_at(&mut head, 0)?;
+        let (off, _size) = (u64at(&head, 0x48)?, u64at(&head, 0x50)?);
+        let mut info = [0u8; 24];
+        f.read_exact_at(&mut info, off)?;
+        let (nlist_off, _nlist_cnt, str_off, str_size, ent_off, ent_cnt) = (u32at(&info, 0)? as u64, u32at(&info, 4)?, u32at(&info, 8)? as u64, u32at(&info, 12)? as usize, u32at(&info, 16)? as u64, u32at(&info, 20)? as u64);
+        let rel = image_addr.wrapping_sub(self.base());
+        let mut ents = vec![0u8; (ent_cnt * 16) as usize];
+        f.read_exact_at(&mut ents, off + ent_off)?;
+        let mut out = Vec::new();
+        for e in ents.chunks_exact(16) {
+            if u64at(e, 0)? != rel { continue; }
+            let (start, count) = (u32at(e, 8)? as u64, u32at(e, 12)? as u64);
+            let mut nl = vec![0u8; (count * 16) as usize];
+            f.read_exact_at(&mut nl, off + nlist_off + start * 16)?;
+            let strs = {
+                let mut slot = self.sym_strings.borrow_mut();
+                if slot.is_none() {
+                    let mut b = vec![0u8; str_size];
+                    f.read_exact_at(&mut b, off + str_off)?;
+                    *slot = Some(std::rc::Rc::new(b));
+                }
+                slot.clone().unwrap()
+            };
+            for n in nl.chunks_exact(16) {
+                let strx = u32at(n, 0)? as usize;
+                let value = u64at(n, 8)?;
+                if n[4] & 0xe0 != 0 || value == 0 { continue; }
+                let end = strs[strx..].iter().position(|&c| c == 0).map(|p| strx + p).unwrap_or(strs.len());
+                out.push((value, String::from_utf8_lossy(&strs[strx..end]).into_owned()));
+            }
+            break;
+        }
+        out.sort();
+        let rc = std::rc::Rc::new(out);
+        self.sym_cache.borrow_mut().insert(image_addr, rc.clone());
+        Ok(rc)
+    }
+
+    pub fn read_range(&self, addr: u64, len: usize) -> Result<Vec<u8>, CacheError> {
+        let page = 16384u64;
+        let start = addr & !(page - 1);
+        let mut out = Vec::new();
+        let mut a = start;
+        while out.len() < len + (addr - start) as usize {
+            out.extend(self.read_page(a, page)?);
+            a += page;
+        }
+        let skip = (addr - start) as usize;
+        Ok(out[skip..skip + len].to_vec())
+    }
+
+    pub fn exports(&self, image_addr: u64) -> Result<Vec<(String, u64)>, CacheError> {
+        let head = self.read_range(image_addr, 0x10000)?;
+        let m = crate::MachO::parse(&head).map_err(|_| CacheError::Format("en-tête Mach-O illisible"))?;
+        let (off, size) = m.exports_trie.ok_or(CacheError::Format("pas de table d'exports"))?;
+        let le = m.segments.iter().find(|s| s.name == "__LINKEDIT").ok_or(CacheError::Format("pas de __LINKEDIT"))?;
+        let trie = self.read_range(le.vmaddr + (off as u64 - le.fileoff), size as usize)?;
+        let mut out = Vec::new();
+        walk_trie(&trie, 0, String::new(), image_addr, &mut out, 0);
+        Ok(out)
+    }
+
+    pub fn export_near(&self, addr: u64) -> Option<String> {
+        let img = self.images.iter().filter(|i| i.addr <= addr).max_by_key(|i| i.addr)?;
+        let list = {
+            let mut c = self.exp_cache.borrow_mut();
+            if let Some(v) = c.get(&img.addr) { v.clone() } else {
+                let mut e: Vec<(u64, String)> = self.exports(img.addr).ok()?.into_iter().map(|(n, a)| (a, n)).collect();
+                e.sort();
+                let rc = std::rc::Rc::new(e);
+                c.insert(img.addr, rc.clone());
+                rc
+            }
+        };
+        let i = list.partition_point(|(a, _)| *a <= addr);
+        let (a, n) = list.get(i.checked_sub(1)?)?;
+        Some(format!("{n}+{:#x}", addr - a))
+    }
+
+    pub fn find_export(&self, image_path: &str, name: &str) -> Option<u64> {
+        let img = self.image(image_path)?;
+        self.exports(img.addr).ok()?.into_iter().find(|(n, _)| n == name).map(|(_, a)| a)
+    }
+
+    pub fn find_symbol(&self, image_path: &str, name: &str) -> Option<u64> {
+        let img = self.image(image_path)?;
+        let syms = self.local_symbols(img.addr).ok()?;
+        syms.iter().find(|(_, n)| n == name).map(|(a, _)| *a)
+    }
+
+    pub fn symbolicate(&self, addr: u64) -> Option<String> {
+        let img = self.images.iter().filter(|i| i.addr <= addr).max_by_key(|i| i.addr)?;
+        let syms = self.local_symbols(img.addr).ok()?;
+        let i = syms.partition_point(|(a, _)| *a <= addr);
+        let (a, n) = syms.get(i.checked_sub(1)?)?;
+        Some(format!("{}`{n}+{:#x}", img.path.rsplit('/').next().unwrap_or(&img.path), addr - a))
     }
 
     pub fn base(&self) -> u64 { self.mappings.iter().map(|m| m.addr).min().unwrap_or(0) }

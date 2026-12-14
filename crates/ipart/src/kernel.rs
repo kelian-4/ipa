@@ -1,0 +1,212 @@
+use crate::native::{Nu, HEAP_BASE, PAGE};
+use unicorn_engine::unicorn_const::Prot;
+use unicorn_engine::RegisterARM64 as R;
+
+pub const MMAP_BASE: u64 = 0x9_0000_0000;
+const ENOSYS: u64 = 78;
+const PORT_TASK: u64 = 0x103;
+const PORT_THREAD: u64 = 0x203;
+const PORT_HOST: u64 = 0x303;
+
+fn arg(uc: &Nu<'_>, i: usize) -> u64 {
+    let regs = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7];
+    uc.reg_read(regs[i]).unwrap_or(0)
+}
+
+fn done(uc: &mut Nu<'_>, v: u64) {
+    uc.reg_write(R::X0, v).ok();
+    let nzcv = uc.reg_read(R::NZCV).unwrap_or(0) & !(1 << 29);
+    uc.reg_write(R::NZCV, nzcv).ok();
+}
+
+fn fail(uc: &mut Nu<'_>, errno: u64) {
+    if uc.get_data().log { eprintln!("[échec] errno={errno} x16={:#x} pc={:#x}", uc.reg_read(R::X16).unwrap_or(0), uc.reg_read(R::PC).unwrap_or(0)); }
+    uc.reg_write(R::X0, errno).ok();
+    let nzcv = uc.reg_read(R::NZCV).unwrap_or(0) | (1 << 29);
+    uc.reg_write(R::NZCV, nzcv).ok();
+}
+
+pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
+    let size = size.next_multiple_of(PAGE);
+    let hint = hint & !(PAGE - 1);
+    if hint != 0 && uc.get_data().log { eprintln!("[alloc_pages] fixe {hint:#x} taille {size:#x}"); }
+    if hint != 0 && uc.get_data().cache.mapping_at(hint).is_some() { return None; }
+    if hint != 0 { uc.mem_unmap(hint, size).ok(); }
+    let at = if hint != 0 && uc.mem_map(hint, size, Prot::READ | Prot::WRITE).is_ok() {
+        hint
+    } else {
+        let h = uc.get_data_mut();
+        let a = h.mmap_next;
+        h.mmap_next += size + PAGE;
+        uc.mem_map(a, size, Prot::READ | Prot::WRITE).ok()?;
+        a
+    };
+    uc.mem_write(at, &vec![0u8; size as usize]).ok();
+    Some(at)
+}
+
+pub fn svc(uc: &mut Nu<'_>) {
+    let pc = uc.reg_read(R::PC).unwrap_or(0);
+    let word = |uc: &Nu<'_>, a: u64| { let mut w = [0u8; 4]; uc.mem_read(a, &mut w).ok(); u32::from_le_bytes(w) };
+    for (at, back) in [(pc, 0u64), (pc.wrapping_sub(4), 4)] {
+        let insn = word(uc, at);
+        if insn & 0xffe0_001f == 0xd400_0001 && (insn >> 5) & 0xffff >= 0x7000 {
+            let imm = (insn >> 5) & 0xffff;
+            let f = uc.get_data().handlers.get((imm - 0x7000) as usize).map(|h| h.1);
+            if let Some(f) = f {
+                let _ = back;
+                uc.get_data_mut().cur_hook = (imm - 0x7000) as usize;
+                let to = f(uc).unwrap_or_else(|| uc.reg_read(R::LR).unwrap_or(0));
+                uc.reg_write(R::PC, to).ok();
+                return;
+            }
+        }
+    }
+    let n = uc.reg_read(R::X16).unwrap_or(0) as u32 as i32 as i64;
+    let pc = uc.reg_read(R::PC).unwrap_or(0);
+    let log = uc.get_data().log;
+    if n < 0 {
+        match n {
+            -10 => {
+                let (target, addr_p, size, flags) = (arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3));
+                let _ = target;
+                let mut b = [0u8; 8];
+                uc.mem_read(addr_p, &mut b).ok();
+                let hint = if flags & 1 == 0 { u64::from_le_bytes(b) } else { 0 };
+                if log { eprintln!("[vm_allocate] addr_in={:#x} size={size:#x} flags={flags:#x}", u64::from_le_bytes(b)); }
+                match alloc_pages(uc, size, hint) {
+                    Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
+                    None => done(uc, 3),
+                }
+            }
+            -15 => {
+                let (addr_p, size, flags) = (arg(uc, 1), arg(uc, 2), arg(uc, 4));
+                let mut b = [0u8; 8];
+                uc.mem_read(addr_p, &mut b).ok();
+                let hint = if flags & 1 == 0 { u64::from_le_bytes(b) } else { 0 };
+                if log { crate::native::print_stack(uc); }
+                if log { eprintln!("[vm_map] regs={:x?} lr={:#x}", (0..6).map(|i| arg(uc, i)).collect::<Vec<_>>(), uc.reg_read(R::LR).unwrap_or(0)); }
+                if log { eprintln!("[vm_map] addr_in={:#x} size={size:#x} mask={:#x} flags={flags:#x} prot={:#x}", u64::from_le_bytes(b), arg(uc, 3), arg(uc, 5)); }
+                match alloc_pages(uc, size.max(1), hint) {
+                    Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
+                    None => done(uc, 3),
+                }
+            }
+            -24 => {
+                let name_p = arg(uc, 3);
+                let n = uc.get_data().next_port;
+                uc.get_data_mut().next_port += 0x100;
+                uc.mem_write(name_p, &(n as u32).to_le_bytes()).ok();
+                done(uc, 0)
+            }
+            -16 => {
+                let name_p = arg(uc, 2);
+                let n = uc.get_data().next_port;
+                uc.get_data_mut().next_port += 0x100;
+                uc.mem_write(name_p, &(n as u32).to_le_bytes()).ok();
+                done(uc, 0)
+            }
+            -47 => {
+                let data = arg(uc, 0);
+                let r = crate::mig::msg2(uc, data);
+                done(uc, r)
+            }
+            -18 | -19 | -21 | -17 => done(uc, 0),
+            -12 | -14 => done(uc, 0),
+            -3 => {
+                let t = uc.get_data().ticks + 1000;
+                uc.get_data_mut().ticks = t;
+                done(uc, t)
+            }
+            -26 => done(uc, 0x1003),
+            -27 => done(uc, PORT_THREAD),
+            -28 => done(uc, PORT_TASK),
+            -29 => done(uc, PORT_HOST),
+            _ => {
+                if log { eprintln!("[mach] trap {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} pc={pc:#x}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4), arg(uc, 5)); }
+                uc.get_data_mut().unknown.push((n, pc));
+                done(uc, 0)
+            }
+        }
+        return;
+    }
+    match n {
+        20 => done(uc, 100),
+        24 | 25 | 43 | 47 => done(uc, 501),
+        327 => done(uc, 0),
+        500 => {
+            let (addr, len) = (arg(uc, 0), arg(uc, 1));
+            if len > 256 { return fail(uc, 22); }
+            let mut buf = vec![0u8; len as usize];
+            if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_err() { return fail(uc, 5); }
+            match uc.mem_write(addr, &buf) { Ok(()) => done(uc, 0), Err(_) => fail(uc, 14) }
+        }
+        197 => {
+            let (addr, len, _prot, flags) = (arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3));
+            let anon = flags & 0x1000 != 0;
+            if !anon { return fail(uc, 9); }
+            match alloc_pages(uc, len, if flags & 0x10 != 0 { addr } else { 0 }) {
+                Some(a) => done(uc, a),
+                None => fail(uc, 12),
+            }
+        }
+        202 => {
+            let (name_p, namelen, oldp, oldlen_p) = (arg(uc, 0), arg(uc, 1) as usize, arg(uc, 2), arg(uc, 3));
+            let mut mib = vec![0u8; namelen.min(8) * 4];
+            uc.mem_read(name_p, &mut mib).ok();
+            let ids: Vec<i32> = mib.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
+            let value: Option<Vec<u8>> = match ids.as_slice() {
+                [6, 3] => Some(8u32.to_le_bytes().to_vec()),
+                [6, 7] => Some(8u32.to_le_bytes().to_vec()),
+                [6, 24] => Some(8u32.to_le_bytes().to_vec()),
+                [6, 25] => Some(8u32.to_le_bytes().to_vec()),
+                [6, 6] => Some(0x4000u32.to_le_bytes().to_vec()),
+                [6, 29] => Some(0x4000u32.to_le_bytes().to_vec()),
+                [1, 59] => Some(crate::native::STACK_TOP.to_le_bytes().to_vec()),
+                [1, 24] => Some(1u32.to_le_bytes().to_vec()),
+                _ => None,
+            };
+            if log && ids == [0, 3] { let mut nm = vec![0u8; (arg(uc, 5) as usize).min(64)]; uc.mem_read(arg(uc, 4), &mut nm).ok(); eprintln!("[sysctl] nom {:?}", String::from_utf8_lossy(&nm)); }
+            if log { eprintln!("[sysctl] {ids:?} -> {}", if value.is_some() { "ok" } else { "inconnu" }); }
+            match value {
+                Some(v) => {
+                    if oldp != 0 { uc.mem_write(oldp, &v).ok(); }
+                    if oldlen_p != 0 { uc.mem_write(oldlen_p, &(v.len() as u64).to_le_bytes()).ok(); }
+                    done(uc, 0)
+                }
+                None => fail(uc, 2),
+            }
+        }
+        116 => {
+            let (tv, tz) = (arg(uc, 0), arg(uc, 1));
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            if tv != 0 {
+                let mut b = [0u8; 16];
+                b[..8].copy_from_slice(&now.as_secs().to_le_bytes());
+                b[8..12].copy_from_slice(&now.subsec_micros().to_le_bytes());
+                uc.mem_write(tv, &b).ok();
+            }
+            if tz != 0 { uc.mem_write(tz, &[0u8; 8]).ok(); }
+            done(uc, now.as_secs());
+            uc.reg_write(R::X1, now.subsec_micros() as u64).ok();
+        }
+        521 | 520 => {
+            let (ns, code, strp) = (arg(uc, 0), arg(uc, 1), if n == 521 { arg(uc, 4) } else { arg(uc, 4) });
+            let mut buf = [0u8; 256];
+            uc.mem_read(strp, &mut buf).ok();
+            let msg = String::from_utf8_lossy(buf.split(|b| *b == 0).next().unwrap_or(&[])).to_string();
+            eprintln!("[abort] espace={ns} code={code} raison={msg:?}");
+            crate::native::print_stack(uc);
+            uc.emu_stop().ok();
+        }
+        266 | 336 => fail(uc, 1),
+        97 => fail(uc, 1),
+        73 | 74 => done(uc, 0),
+        _ => {
+            if log { eprintln!("[bsd] syscall {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} pc={pc:#x} {:?}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), uc.get_data().cache.export_near(pc)); }
+            uc.get_data_mut().unknown.push((n, pc));
+            fail(uc, ENOSYS)
+        }
+    }
+    let _ = HEAP_BASE;
+}
