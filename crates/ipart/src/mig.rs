@@ -67,7 +67,8 @@ pub fn pure(req: &[u8]) -> Vec<u8> {
                 _ => reply(req, 4, &[]),
             }
         }
-        8000 | 8001 => reply(req, 0, &[]),
+        8000 | 8001 | 3410 => reply(req, 0, &[]),
+        3409 => reply_port(req, 0x1003),
         206 => reply_port(req, 0x2b03 + rd32(req, 32) * 0x100),
         3418 => reply_port(req, 0x3303 + rd32(req, 36) * 0x100),
         _ => reply(req, -303, &[]),

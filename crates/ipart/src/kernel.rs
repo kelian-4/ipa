@@ -32,13 +32,13 @@ pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
     if hint != 0 && uc.get_data().log { eprintln!("[alloc_pages] fixe {hint:#x} taille {size:#x}"); }
     if hint != 0 && uc.get_data().cache.mapping_at(hint).is_some() { return None; }
     if hint != 0 { uc.mem_unmap(hint, size).ok(); }
-    let at = if hint != 0 && uc.mem_map(hint, size, Prot::READ | Prot::WRITE).is_ok() {
+    let at = if hint != 0 && crate::native::map_backed(uc, hint, size, Prot::READ | Prot::WRITE).is_ok() {
         hint
     } else {
         let h = uc.get_data_mut();
         let a = h.mmap_next;
         h.mmap_next += size + PAGE;
-        uc.mem_map(a, size, Prot::READ | Prot::WRITE).ok()?;
+        crate::native::map_backed(uc, a, size, Prot::READ | Prot::WRITE).ok()?;
         a
     };
     uc.mem_write(at, &vec![0u8; size as usize]).ok();
@@ -108,7 +108,9 @@ pub fn svc(uc: &mut Nu<'_>) {
             }
             -47 => {
                 let data = arg(uc, 0);
-                let r = crate::mig::msg2(uc, data);
+                if log { eprintln!("[mach_msg2] options={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} x6={:#x} x7={:#x}", arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4), arg(uc, 5), arg(uc, 6), arg(uc, 7)); }
+                let options = arg(uc, 1);
+                let r = if options & 1 == 0 && options & 2 != 0 { 0x1000_4003 } else { crate::mig::msg2(uc, data) };
                 done(uc, r)
             }
             -18 | -19 | -21 | -17 => done(uc, 0),
@@ -138,7 +140,9 @@ pub fn svc(uc: &mut Nu<'_>) {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }
             let mut buf = vec![0u8; len as usize];
-            if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_err() { return fail(uc, 5); }
+            if std::env::var("IPART_NATIVE_DET").is_ok() {
+                for (i, b) in buf.iter_mut().enumerate() { *b = (i as u8).wrapping_mul(37).wrapping_add(11); }
+            } else if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_err() { return fail(uc, 5); }
             match uc.mem_write(addr, &buf) { Ok(()) => done(uc, 0), Err(_) => fail(uc, 14) }
         }
         197 => {
@@ -164,8 +168,36 @@ pub fn svc(uc: &mut Nu<'_>) {
                 [6, 29] => Some(0x4000u32.to_le_bytes().to_vec()),
                 [1, 59] => Some(crate::native::STACK_TOP.to_le_bytes().to_vec()),
                 [1, 24] => Some(1u32.to_le_bytes().to_vec()),
+                [1, 14, 1, pid] => { let mut b = vec![0u8; 648]; b[40..44].copy_from_slice(&pid.to_le_bytes()); Some(b) }
+                [1, 21] => { let mut b = vec![0u8; 16]; b[..8].copy_from_slice(&1_765_000_000u64.to_le_bytes()); Some(b) }
+                [1, 2] => Some(b"27.2.1\0".to_vec()),
+                [1, 65] => Some(b"24B156\0".to_vec()),
+                [6, 1] => Some(b"iPhone19,2\0".to_vec()),
                 _ => None,
             };
+            if ids == [0, 3] {
+                let mut nm = vec![0u8; (arg(uc, 5) as usize).min(64)];
+                uc.mem_read(arg(uc, 4), &mut nm).ok();
+                let name = String::from_utf8_lossy(&nm).into_owned();
+                let mib: Option<&[i32]> = match name.as_str() {
+                    "kern.boottime" => Some(&[1, 21]),
+                    "kern.osrelease" => Some(&[1, 2]),
+                    "kern.hostname" => Some(&[1, 10]),
+                    "kern.osversion" => Some(&[1, 65]),
+                    "hw.machine" => Some(&[6, 1]),
+                    "hw.model" => Some(&[6, 2]),
+                    "hw.ncpu" => Some(&[6, 3]),
+                    "hw.pagesize" => Some(&[6, 7]),
+                    "hw.memsize" => Some(&[6, 24]),
+                    _ => None,
+                };
+                if let Some(m) = mib {
+                    let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    if oldp != 0 { uc.mem_write(oldp, &bytes).ok(); }
+                    if oldlen_p != 0 { uc.mem_write(oldlen_p, &(bytes.len() as u64).to_le_bytes()).ok(); }
+                    return done(uc, 0);
+                }
+            }
             if log && ids == [0, 3] { let mut nm = vec![0u8; (arg(uc, 5) as usize).min(64)]; uc.mem_read(arg(uc, 4), &mut nm).ok(); eprintln!("[sysctl] nom {:?}", String::from_utf8_lossy(&nm)); }
             if log { eprintln!("[sysctl] {ids:?} -> {}", if value.is_some() { "ok" } else { "inconnu" }); }
             match value {
@@ -179,7 +211,7 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         116 => {
             let (tv, tz) = (arg(uc, 0), arg(uc, 1));
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let now = if std::env::var("IPART_NATIVE_DET").is_ok() { std::time::Duration::new(1_765_100_000, 123_456_000) } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() };
             if tv != 0 {
                 let mut b = [0u8; 16];
                 b[..8].copy_from_slice(&now.as_secs().to_le_bytes());
@@ -197,11 +229,32 @@ pub fn svc(uc: &mut Nu<'_>) {
             let msg = String::from_utf8_lossy(buf.split(|b| *b == 0).next().unwrap_or(&[])).to_string();
             eprintln!("[abort] espace={ns} code={code} raison={msg:?}");
             crate::native::print_stack(uc);
+            if let Some(i) = msg.find("instance 0x") {
+                if let Ok(a) = u64::from_str_radix(msg[i + 11..].split(|c: char| !c.is_ascii_hexdigit()).next().unwrap_or(""), 16) {
+                    crate::native::dump_instance(uc, a);
+                }
+            }
             uc.emu_stop().ok();
+        }
+        5 | 338 | 340 | 190 | 33 | 189 | 220 => fail(uc, 2),
+        336 if arg(uc, 0) == 2 && matches!((arg(uc, 2), arg(uc, 5)), (13, 64..) | (17, 56..)) => {
+            let (buf, flavor) = (arg(uc, 4), arg(uc, 2));
+            let size = if flavor == 13 { 64usize } else { 56 };
+            let mut b = vec![0u8; size];
+            if flavor == 13 {
+                b[..4].copy_from_slice(&(arg(uc, 1) as u32).to_le_bytes());
+                b[16..20].copy_from_slice(b"nati");
+            } else {
+                b[16..24].copy_from_slice(&0x1234u64.to_le_bytes());
+                b[0..4].copy_from_slice(&0x5a5a_5a5au32.to_le_bytes());
+            }
+            uc.mem_write(buf, &b).ok();
+            done(uc, size as u64)
         }
         266 | 336 => fail(uc, 1),
         97 => fail(uc, 1),
-        73 | 74 => done(uc, 0),
+        73 | 74 | 48 => done(uc, 0),
+        339 => fail(uc, 9),
         _ => {
             if log { eprintln!("[bsd] syscall {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} pc={pc:#x} {:?}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), uc.get_data().cache.export_near(pc)); }
             uc.get_data_mut().unknown.push((n, pc));

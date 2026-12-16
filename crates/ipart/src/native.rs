@@ -11,6 +11,7 @@ pub const STACK_SIZE: u64 = 0x80_0000;
 pub const HEAP_BASE: u64 = 0x8_0000_0000;
 pub const HEAP_SIZE: u64 = 0x1000_0000;
 pub const COMMPAGE: u64 = 0x0000_000f_ffff_c000;
+pub const STUB_PAGE: u64 = 0x6_8000_0000;
 pub const COMMPAGE_RO: u64 = 0x0000_000f_ffff_4000;
 pub const TSD_BASE: u64 = 0x6_0000_0000;
 pub const PROGVARS: u64 = HEAP_BASE + 0x400;
@@ -29,6 +30,12 @@ pub struct NativeHost {
     pub hooks: HashMap<u64, usize>,
     pub cur_hook: usize,
     pub dyld_images: Vec<u64>,
+    pub cb_queue: Vec<(u64, [u64; 4])>,
+    pub cb_ret: u64,
+    pub prog_header: u64,
+    pub selectors: Option<macho::objcopt::SelectorTable>,
+    pub backing: Vec<(u64, u64, Box<[u8]>)>,
+    pub cb_stub: u64,
     pub handlers: Vec<(String, fn(&mut Nu<'_>) -> Option<u64>)>,
     pub segs: Vec<(u64, u64, usize)>,
     pub tls: HashMap<usize, (u64, u64, u64)>,
@@ -64,6 +71,24 @@ pub fn lower_cpa(code: &mut [u8]) {
     }
 }
 
+pub fn map_backed(uc: &mut Nu<'_>, addr: u64, size: u64, prot: Prot) -> Result<(), uc_error> {
+    let mut buf = vec![0u8; size as usize].into_boxed_slice();
+    unsafe { uc.mem_map_ptr(addr, size, prot, buf.as_mut_ptr().cast())? };
+    uc.get_data_mut().backing.push((addr, size, buf));
+    Ok(())
+}
+
+fn alias_tagged(uc: &mut Nu<'_>, addr: u64) -> bool {
+    let low = addr & 0x00ff_ffff_ffff_ffff;
+    if low == addr || addr & (1 << 55) != 0 { return false; }
+    let page = low & !(PAGE - 1);
+    let find = |uc: &Nu<'_>| uc.get_data().backing.iter().rev().find(|(s, n, _)| page >= *s && page + PAGE <= s + n).map(|(s, _, b)| unsafe { b.as_ptr().add((page - s) as usize) } as *mut u8);
+    let host = find(uc).or_else(|| if page_in(uc, low) { find(uc) } else { None });
+    let Some(host) = host else { return false };
+    let alias = addr & !(PAGE - 1);
+    unsafe { uc.mem_map_ptr(alias, PAGE, Prot::ALL, host.cast()).is_ok() }
+}
+
 pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
     let page = addr & !(PAGE - 1);
     let Some(m) = uc.get_data().cache.mapping_at(page).cloned() else { return false };
@@ -78,7 +103,7 @@ pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
             buf[o..o + 4].copy_from_slice(&(0xd400_0001u32 | ((0x7000 + i as u32) << 5)).to_le_bytes());
         }
     }
-    if uc.mem_map(page, PAGE, prot).is_err() { return false; }
+    if map_backed(uc, page, PAGE, prot).is_err() { return false; }
     uc.mem_write(page, &buf).is_ok()
 }
 
@@ -93,19 +118,19 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 }
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
-    uc.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
-    uc.mem_map(HEAP_BASE, HEAP_SIZE, Prot::READ | Prot::WRITE)?;
-    uc.mem_map(TSD_BASE - 4 * PAGE, PAGE * 8, Prot::READ | Prot::WRITE)?;
-    uc.mem_map(COMMPAGE - 2 * PAGE, 3 * PAGE, Prot::READ | Prot::WRITE)?;
+    map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
+    map_backed(&mut uc, HEAP_BASE, HEAP_SIZE, Prot::READ | Prot::WRITE)?;
+    map_backed(&mut uc, TSD_BASE - 4 * PAGE, PAGE * 8, Prot::READ | Prot::WRITE)?;
+    map_backed(&mut uc, COMMPAGE - 2 * PAGE, 3 * PAGE, Prot::READ | Prot::WRITE)?;
     for off in [0x22u64, 0x2f, 0x35, 0x36] { uc.mem_write(COMMPAGE + off, &[2])?; }
     for off in [0x25u64, 0x37] { uc.mem_write(COMMPAGE_RO + off, &[14])?; }
     uc.reg_write(R::TPIDRRO_EL0, TSD_BASE)?;
     uc.reg_write(R::SP, STACK_TOP - 0x1000)?;
     uc.add_mem_hook(HookType::MEM_UNMAPPED, 0, u64::MAX, |uc, kind, addr, size, _| {
-        let ok = page_in(uc, addr);
+        let ok = page_in(uc, addr) || alias_tagged(uc, addr);
         if !ok {
             let pc = uc.reg_read(R::PC).unwrap_or(0);
             uc.get_data_mut().faults.push((addr, pc));
@@ -164,9 +189,32 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
             eprintln!("[trace] {a:#x} {:x?}", g);
         })?;
     }
+    if let Ok(r) = std::env::var("IPART_NATIVE_BP") {
+        for t in r.split(',') {
+            let a = u64::from_str_radix(t.trim_start_matches("0x"), 16).unwrap_or(0);
+            uc.add_block_hook(a, a + 1, |uc, a, _| {
+                let g: Vec<u64> = [R::X0, R::X1, R::X2, R::LR].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
+                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} {:?}", g[0], g[1], g[2], g[3], sym_of(&uc.get_data().cache, g[3]));
+            })?;
+        }
+    }
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "__tlv_get_addr", tlv_get_addr);
+    let mut loaded = closure(&uc, image);
+    for extra in closure(&uc, "/usr/lib/libobjc.A.dylib") {
+        if !loaded.contains(&extra) { loaded.push(extra); }
+    }
+    uc.get_data_mut().dyld_images = loaded;
     install_dyld(&mut uc);
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "__dyld_call_with_writable_tpro_memory", call_with_writable_tpro_memory);
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dladdr", dladdr);
+    interpose(&mut uc, "/usr/lib/system/libsystem_trace.dylib", "__os_trace_get_logd_port", |uc| ret_const(uc, 0));
+    for name in ["_notify_check", "_notify_post", "_notify_set_state", "_notify_get_state", "_notify_register_check", "_notify_register_dispatch", "_notify_register_mach_port", "_notify_monitor_file", "_notify_register_plain", "_notify_register_signal", "_notify_register_file_descriptor", "_notify_peek", "_notify_simple_post"] {
+        interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 1_000_000));
+    }
+    interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
+    for name in ["_notify_cancel", "_notify_suspend", "_notify_resume", "_notify_set_options"] {
+        interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 0));
+    }
     uc.add_intr_hook(|uc, intno| {
         if intno == 2 { crate::kernel::svc(uc); } else if intno == 1 && { let pc = uc.reg_read(R::PC).unwrap_or(0); crate::isa::emulate(uc, pc) } {} else {
             let pc = uc.reg_read(R::PC).unwrap_or(0);
@@ -205,7 +253,15 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
         cursor += t.len() as u64 + 1;
     }
     uc.mem_write(argv, &ptrs[0].to_le_bytes())?;
-    uc.mem_write(envp, &0u64.to_le_bytes())?;
+    let env_strs = HEAP_BASE + 0x800;
+    let vars: [&[u8]; 1] = [b"OS_ACTIVITY_MODE=disable\0"];
+    let mut at = env_strs;
+    for (i, v) in vars.iter().enumerate() {
+        uc.mem_write(at, v)?;
+        uc.mem_write(envp + i as u64 * 8, &at.to_le_bytes())?;
+        at += v.len() as u64;
+    }
+    uc.mem_write(envp + vars.len() as u64 * 8, &0u64.to_le_bytes())?;
     for (i, p) in ptrs[1..].iter().enumerate() { uc.mem_write(apple + i as u64 * 8, &p.to_le_bytes())?; }
     if let Ok(w) = std::env::var("IPART_NATIVE_WATCH") {
         let lo = u64::from_str_radix(w.trim_start_matches("0x"), 16).unwrap_or(0);
@@ -229,6 +285,7 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
         uc.reg_write(R::LR, ret)?;
         let r = uc.emu_start(f, ret, 0, 2_000_000);
         println!("arrêt : {r:?} pc={:#x} lr={:#x} x0={:#x}", uc.reg_read(R::PC)?, uc.reg_read(R::LR)?, uc.reg_read(R::X0)?);
+        if uc.reg_read(R::PC)? != ret { print_stack(&mut uc); }
     }
     Ok(())
 }
@@ -329,17 +386,162 @@ pub fn dyld_default(uc: &mut Nu<'_>) -> Option<u64> {
     let i = uc.get_data().cur_hook;
     let name = uc.get_data().handlers.get(i).map(|h| h.0.clone()).unwrap_or_default();
     let lr = uc.reg_read(R::LR).unwrap_or(0);
-    if uc.get_data().log { eprintln!("[dyld] {name} x0={:#x} x1={:#x} appelé depuis {:?}", uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0), uc.get_data().cache.export_near(lr)); }
-    if name == "__dyld_objc_register_callbacks" {
-        let p = uc.reg_read(R::X0).unwrap_or(0);
-        let mut b = [0u8; 64];
-        uc.mem_read(p, &mut b).ok();
-        for (i, c) in b.chunks(8).enumerate() {
-            let v = u64::from_le_bytes(c.try_into().unwrap());
-            eprintln!("[objc-cb] +{:#x} = {v:#x} {:?}", i * 8, uc.get_data().cache.export_near(v & 0x7f_ffff_ffff));
-        }
-    }
+    if uc.get_data().log { eprintln!("[dyld] {name} x0={:#x} x1={:#x} x2={:#x} x3={:#x} lr={lr:#x} {:?}", uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0), uc.reg_read(R::X2).unwrap_or(0), uc.reg_read(R::X3).unwrap_or(0), sym_of(&uc.get_data().cache, lr)); if std::env::var("IPART_NATIVE_STACK").is_ok() { print_stack(uc); } }
+    if name == "__dyld_objc_register_callbacks" { return objc_callbacks(uc); }
     ret_const(uc, 0)
+}
+
+fn objc_opt_header(uc: &Nu<'_>) -> u64 {
+    let c = &uc.get_data().cache;
+    let b = c.read_range(c.base() + 0x1d0, 8).unwrap_or_else(|_| vec![0; 8]);
+    c.base() + u64::from_le_bytes(b[..8].try_into().unwrap())
+}
+
+fn objc_opt_field(uc: &Nu<'_>, off: u64) -> u64 {
+    let h = objc_opt_header(uc);
+    let c = &uc.get_data().cache;
+    let b = c.read_range(h + off, 8).unwrap_or_else(|_| vec![0; 8]);
+    c.base() + u64::from_le_bytes(b[..8].try_into().unwrap())
+}
+
+fn objc_selector(uc: &mut Nu<'_>) -> Option<u64> {
+    let name_ptr = uc.reg_read(R::X0).unwrap_or(0);
+    let mut name = Vec::new();
+    let mut b = [0u8; 1];
+    while name.len() < 4096 && uc.mem_read(name_ptr + name.len() as u64, &mut b).is_ok() && b[0] != 0 {
+        name.push(b[0]);
+    }
+    if uc.get_data().selectors.is_none() {
+        let h = objc_opt_header(uc);
+        let c = &uc.get_data().cache;
+        let f = c.read_range(h + 24, 8).ok()?;
+        let t = macho::objcopt::SelectorTable::open(c, c.base() + u64::from_le_bytes(f[..8].try_into().unwrap())).ok()?;
+        uc.get_data_mut().selectors = Some(t);
+    }
+    let d = uc.get_data();
+    let a = d.selectors.as_ref().and_then(|t| t.lookup(&d.cache, &name)).unwrap_or(0);
+    if d.log { eprintln!("[sel] {} -> {a:#x}", String::from_utf8_lossy(&name)); }
+    ret_const(uc, a)
+}
+
+fn rd_ptr(uc: &Nu<'_>, a: u64) -> u64 {
+    let mut b = [0u8; 8];
+    uc.mem_read(a, &mut b).ok();
+    u64::from_le_bytes(b) & 0x7f_ffff_ffff
+}
+
+fn has_objc_info(uc: &Nu<'_>, addr: u64) -> bool {
+    let Ok(hdr) = header(&uc.get_data().cache, addr) else { return false };
+    let Ok(m) = MachO::parse(&hdr) else { return false };
+    m.segments.iter().flat_map(|g| g.sections.iter()).any(|x| x.sectname == "__objc_imageinfo")
+}
+
+fn objc_callbacks(uc: &mut Nu<'_>) -> Option<u64> {
+    let p = uc.reg_read(R::X0).unwrap_or(0);
+    let (mapped, init) = (rd_ptr(uc, p + 8), rd_ptr(uc, p + 16));
+    let lr = uc.reg_read(R::LR).unwrap_or(0);
+    let imgs: Vec<u64> = uc.get_data().dyld_images.iter().copied().filter(|a| has_objc_info(uc, *a)).collect();
+    if uc.get_data().log {
+        for a in &imgs { eprintln!("[objc-map] {a:#x} {}", uc.get_data().cache.images.iter().find(|x| x.addr == *a).map(|x| x.path.as_str()).unwrap_or("?")); }
+        let all = uc.get_data().dyld_images.iter().filter(|a| **a == 0x180404000).count();
+        eprintln!("[objc-map] {} images en tout, libobjc dans la fermeture: {}", uc.get_data().dyld_images.len(), all);
+    }
+    let paths: Vec<u64> = imgs.iter().map(|a| {
+        let path = uc.get_data().cache.images.iter().find(|x| x.addr == *a).map(|x| x.path.clone()).unwrap_or_default();
+        let q = heap_alloc(uc, path.len() as u64 + 1);
+        uc.mem_write(q, path.as_bytes()).ok();
+        q
+    }).collect();
+    let infos = heap_alloc(uc, 32 * imgs.len() as u64 + 32);
+    for (i, a) in imgs.iter().enumerate() {
+        let mut e = [0u8; 32];
+        e[..8].copy_from_slice(&a.to_le_bytes());
+        e[8..16].copy_from_slice(&paths[i].to_le_bytes());
+        e[24..28].copy_from_slice(&1u32.to_le_bytes());
+        uc.mem_write(infos + 32 * i as u64, &e).ok();
+    }
+    let block = objc_mutable_block(uc);
+    let mut queue = vec![(mapped, [imgs.len() as u64, infos, block, 0])];
+    for i in 0..imgs.len() { queue.push((init, [infos + 32 * i as u64, 0, 0, 0])); }
+    queue.reverse();
+    if uc.get_data().log { eprintln!("[objc] {} images notifiées à libobjc", imgs.len()); }
+    let stub = STUB_PAGE;
+    if map_backed(uc, stub, PAGE, Prot::ALL).is_err() { uc.mem_protect(stub, PAGE, Prot::ALL).ok(); }
+    let idx = uc.get_data().handlers.len();
+    uc.get_data_mut().handlers.push(("objc-cb-next".into(), objc_next));
+    uc.mem_write(stub, &(0xd400_0001u32 | ((0x7000 + idx as u32) << 5)).to_le_bytes()).ok();
+    let h = uc.get_data_mut();
+    h.cb_queue = queue;
+    h.cb_ret = lr;
+    h.cb_stub = stub;
+    objc_next(uc)
+}
+
+fn objc_mutable_block(uc: &mut Nu<'_>) -> u64 {
+    if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() { uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok(); }
+    let isa = uc.get_data().cache.find_export("/usr/lib/system/libsystem_blocks.dylib", "__NSConcreteGlobalBlock").unwrap_or(0);
+    let (block, invoke, desc) = (STUB_PAGE + 0x100, STUB_PAGE + 0x200, STUB_PAGE + 0x300);
+    let mut b = [0u8; 32];
+    b[..8].copy_from_slice(&isa.to_le_bytes());
+    b[8..12].copy_from_slice(&0x1000_0000u32.to_le_bytes());
+    b[16..24].copy_from_slice(&invoke.to_le_bytes());
+    b[24..32].copy_from_slice(&desc.to_le_bytes());
+    uc.mem_write(block, &b).ok();
+    uc.mem_write(invoke, &0xd65f_03c0u32.to_le_bytes()).ok();
+    uc.mem_write(desc + 8, &32u64.to_le_bytes()).ok();
+    block
+}
+
+fn lookup_section_info(uc: &mut Nu<'_>) -> Option<u64> {
+    const NAMES: [&str; 21] = ["__swift5_protos", "__swift5_proto", "__swift5_types", "__swift5_replace", "__swift5_replac2", "__swift5_acfuncs", "__objc_imageinfo", "__objc_selrefs", "__objc_msgrefs", "__objc_classrefs", "__objc_superrefs", "__objc_protorefs", "__objc_classlist", "__objc_nlclslist", "__objc_stubs", "__objc_catlist", "__objc_catlist2", "__objc_nlcatlist", "__objc_protolist", "__objc_fork_ok", "__objc_rawisa"];
+    let (mh, kind) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X2).unwrap_or(0) as usize);
+    let found = NAMES.get(kind).and_then(|want| {
+        let hdr = header(&uc.get_data().cache, mh).ok()?;
+        let m = MachO::parse(&hdr).ok()?;
+        m.segments.iter().flat_map(|g| g.sections.iter()).find(|x| x.sectname == *want).map(|x| (x.addr, x.size))
+    });
+    let (a, n) = found.unwrap_or((0, 0));
+    uc.reg_write(R::X1, n).ok();
+    ret_const(uc, a)
+}
+
+fn objc_next(uc: &mut Nu<'_>) -> Option<u64> {
+    let Some((f, args)) = uc.get_data_mut().cb_queue.pop() else {
+        uc.reg_write(R::X0, 0).ok();
+        return Some(uc.get_data().cb_ret);
+    };
+    for (r, v) in [R::X0, R::X1, R::X2, R::X3].into_iter().zip(args) { uc.reg_write(r, v).ok(); }
+    let stub = uc.get_data().cb_stub;
+    uc.reg_write(R::LR, stub).ok();
+    Some(f)
+}
+
+pub fn closure(uc: &Nu<'_>, root: &str) -> Vec<u64> {
+    fn visit(uc: &Nu<'_>, path: &str, seen: &mut Vec<String>, out: &mut Vec<u64>) {
+        if seen.iter().any(|s| s == path) { return; }
+        seen.push(path.to_string());
+        let Some(img) = uc.get_data().cache.image(path).cloned() else { return };
+        let Ok(hdr) = header(&uc.get_data().cache, img.addr) else { return };
+        let Ok(m) = MachO::parse(&hdr) else { return };
+        for d in m.dylibs.clone() { visit(uc, &d, seen, out); }
+        out.push(img.addr);
+    }
+    let (mut seen, mut out) = (vec![], vec![]);
+    visit(uc, root, &mut seen, &mut out);
+    out
+}
+
+fn dladdr(uc: &mut Nu<'_>) -> Option<u64> {
+    let (addr, info) = (uc.reg_read(R::X0).unwrap_or(0) & 0x7f_ffff_ffff, uc.reg_read(R::X1).unwrap_or(0));
+    let found = uc.get_data().cache.images.iter().filter(|i| i.addr <= addr).max_by_key(|i| i.addr).map(|i| (i.addr, i.path.clone()));
+    let Some((base, path)) = found.filter(|_| addr >= 0x1_8000_0000) else { return ret_const(uc, 0) };
+    let q = heap_alloc(uc, path.len() as u64 + 1);
+    uc.mem_write(q, path.as_bytes()).ok();
+    let mut out = [0u8; 32];
+    out[..8].copy_from_slice(&q.to_le_bytes());
+    out[8..16].copy_from_slice(&base.to_le_bytes());
+    uc.mem_write(info, &out).ok();
+    ret_const(uc, 1)
 }
 
 pub fn dyld_image_count(uc: &mut Nu<'_>) -> Option<u64> {
@@ -365,11 +567,48 @@ pub fn dyld_get_image_name(uc: &mut Nu<'_>) -> Option<u64> {
 
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 5] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 14] = [
+        ("__dyld_get_objc_selector", objc_selector),
         ("__dyld_image_count", dyld_image_count),
         ("__dyld_get_image_header", dyld_get_image_header),
         ("__dyld_get_image_name", dyld_get_image_name),
         ("__dyld_get_image_vmaddr_slide", |uc| ret_const(uc, 0)),
+        ("__NSGetExecutablePath", |uc| {
+            let (buf, size_p) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+            let path = b"/private/var/containers/Bundle/Application/native/native.app/native\0";
+            let mut cap = [0u8; 4];
+            uc.mem_read(size_p, &mut cap).ok();
+            uc.mem_write(size_p, &(path.len() as u32).to_le_bytes()).ok();
+            if (u32::from_le_bytes(cap) as usize) < path.len() { return ret_const(uc, u64::MAX); }
+            uc.mem_write(buf, path).ok();
+            ret_const(uc, 0)
+        }),
+        ("_dyld_get_active_platform", |uc| ret_const(uc, 2)),
+        ("_dyld_get_base_platform", |uc| ret_const(uc, 2)),
+        ("__dyld_lookup_section_info", lookup_section_info),
+        ("__dyld_get_shared_cache_range", |uc| {
+            let len_p = uc.reg_read(R::X0).unwrap_or(0);
+            let c = &uc.get_data().cache;
+            let (base, end) = (c.base(), c.mappings.iter().map(|m| m.addr + m.size).max().unwrap_or(0));
+            if len_p != 0 { uc.mem_write(len_p, &(end - base).to_le_bytes()).ok(); }
+            ret_const(uc, base)
+        }),
+        ("__dyld_for_objc_header_opt_ro", |uc| { let a = objc_opt_field(uc, 8); ret_const(uc, a) }),
+        ("__dyld_for_objc_header_opt_rw", |uc| { let a = objc_opt_field(uc, 16); ret_const(uc, a) }),
+        ("__dyld_get_prog_image_header", |uc| {
+            let a = uc.get_data().prog_header;
+            let a = if a != 0 { a } else {
+                let a = heap_alloc(uc, 64);
+                let mut h = [0u8; 32];
+                h[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+                h[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes());
+                h[12..16].copy_from_slice(&2u32.to_le_bytes());
+                uc.mem_write(a, &h).ok();
+                uc.get_data_mut().prog_header = a;
+                a
+            };
+            ret_const(uc, a)
+        }),
         ("__dyld_get_lib_msg_send_offsets", |uc| {
             let table = heap_alloc(uc, 64);
             uc.reg_write(R::X1, 1).ok();
@@ -390,13 +629,109 @@ pub fn install_dyld(uc: &mut Nu<'_>) {
     }
 }
 
+fn rd64(uc: &Nu<'_>, a: u64) -> u64 {
+    let mut b = [0u8; 8];
+    uc.mem_read(a, &mut b).ok();
+    u64::from_le_bytes(b)
+}
+
+fn rd_str(uc: &Nu<'_>, a: u64) -> String {
+    let mut buf = [0u8; 80];
+    let n = if uc.mem_read(a, &mut buf).is_ok() {
+        80
+    } else if let Ok(v) = uc.get_data().cache.read_range(a, 80) {
+        buf.copy_from_slice(&v);
+        80
+    } else {
+        0
+    };
+    let end = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+pub fn dump_instance(uc: &Nu<'_>, inst: u64) {
+    let sel_base = {
+        let c = &uc.get_data().cache;
+        let h = objc_opt_header(uc);
+        let o = c.read_range(h + 48, 8).map(|b| u64::from_le_bytes(b[..8].try_into().unwrap())).unwrap_or(0);
+        c.base() + o
+    };
+    let rw_tab = objc_opt_field(uc, 16);
+    let words: Vec<String> = (0..6).map(|i| format!("{:#x}", rd64(uc, rw_tab + 8 + i * 8))).collect();
+    eprintln!("[obj] HeaderInfoRW@{rw_tab:#x} entrées 0..6: {}", words.join(" "));
+    let mut cls = rd64(uc, inst) & 0x7f_ffff_fff8;
+    eprintln!("[obj] instance={inst:#x} isa-brut={:#x} selbase={sel_base:#x}", rd64(uc, inst));
+    for _ in 0..6 {
+        if cls == 0 { break; }
+        let bits = rd64(uc, cls + 32);
+        let rw = bits & 0x7f_ffff_fff8;
+        let rwx = rd64(uc, rw + 8);
+        let ro = if rwx & 1 == 1 { rd64(uc, (rwx & !1) + 0) & 0x7f_ffff_ffff } else { rwx & 0x7f_ffff_ffff };
+        let name = rd_str(uc, rd64(uc, ro + 24) & 0x7f_ffff_ffff);
+        let ml = rd64(uc, ro + 32) & 0x7f_ffff_ffff;
+        let mut b = [0u8; 8];
+        uc.mem_read(ml, &mut b).ok();
+        let (ef, cnt) = (u32::from_le_bytes(b[..4].try_into().unwrap()), u32::from_le_bytes(b[4..].try_into().unwrap()));
+        eprintln!("[obj] cls={cls:#x} bits={bits:#x} rw.flags={:#x} rwx={rwx:#x} ro={ro:#x} nom={name:?} méthodes@{ml:#x} entsize/flags={ef:#x} n={cnt}", rd64(uc, rw) & 0xffff_ffff);
+        if ml != 0 && cnt < 400 {
+            for i in 0..cnt as u64 {
+                let (e, small) = if ef & 0x8000_0000 != 0 { (ml + 8 + i * 12, true) } else { (ml + 8 + i * 24, false) };
+                let sel = if small {
+                    let mut w = [0u8; 4];
+                    uc.mem_read(e, &mut w).ok();
+                    let off = i32::from_le_bytes(w) as i64;
+                    let a = if ef & 0x4000_0000 != 0 { sel_base.wrapping_add(off as u64) } else { rd64(uc, e.wrapping_add(off as u64)) & 0x7f_ffff_ffff };
+                    rd_str(uc, a)
+                } else {
+                    rd_str(uc, rd64(uc, e) & 0x7f_ffff_ffff)
+                };
+                if sel.contains("dealloc") || cnt < 12 { eprintln!("[obj]   méthode {i}: {sel:?}"); }
+            }
+        }
+        if rwx & 1 == 1 {
+            let ext = rwx & !1;
+            let w: Vec<String> = (0..6).map(|i| format!("{:#x}", rd64(uc, ext + i * 8))).collect();
+            eprintln!("[obj]   rw_ext {ext:#x}: {}", w.join(" "));
+            let arr = rd64(uc, ext + 8);
+            let lists: Vec<u64> = if arr & 1 == 1 {
+                let a = arr & !1;
+                let n = rd64(uc, a) & 0xffff_ffff;
+                eprintln!("[obj]   tableau {a:#x}: {:#x} {:#x} {:#x} {:#x}", rd64(uc, a), rd64(uc, a + 8), rd64(uc, a + 16), rd64(uc, a + 24));
+                (0..n).map(|i| rd64(uc, a + 8 + i * 8)).collect()
+            } else if arr != 0 { vec![arr] } else { vec![] };
+            for l in lists {
+                let l = l & 0x7f_ffff_ffff & !3;
+                let mut h = [0u8; 8];
+                uc.mem_read(l, &mut h).ok();
+                let (ef, n) = (u32::from_le_bytes(h[..4].try_into().unwrap()), u32::from_le_bytes(h[4..].try_into().unwrap()));
+                eprintln!("[obj]   liste {l:#x} ef={ef:#x} n={n}");
+                for i in 0..n.min(80) as u64 {
+                    if ef & 0x8000_0000 != 0 {
+                        let mut w = [0u8; 4];
+                        uc.mem_read(l + 8 + i * 12, &mut w).ok();
+                        let off = i32::from_le_bytes(w) as i64;
+                        let a = if ef & 0x4000_0000 != 0 { sel_base.wrapping_add(off as u64) } else { rd64(uc, (l + 8 + i * 12).wrapping_add(off as u64)) & 0x7f_ffff_ffff };
+                        let nm = rd_str(uc, a);
+                        if nm.contains("dealloc") { eprintln!("[obj]     {i}: {nm:?} sel={a:#x}"); }
+                    }
+                }
+            }
+        }
+        cls = rd64(uc, cls + 8) & 0x7f_ffff_fff8;
+    }
+}
+
+fn sym_of(c: &Cache, a: u64) -> Option<String> {
+    c.symbolicate(a).or_else(|| c.export_near(a))
+}
+
 pub fn print_stack(uc: &mut Nu) {
     let mut fp = uc.reg_read(R::X29).unwrap_or(0);
     for _ in 0..14 {
         let mut fr = [0u8; 16];
         if fp == 0 || uc.mem_read(fp, &mut fr).is_err() { break; }
         let ret = u64::from_le_bytes(fr[8..16].try_into().unwrap());
-        eprintln!("  [pile] {ret:#x} {:?}", uc.get_data().cache.export_near(ret));
+        eprintln!("  [pile] {ret:#x} {:?}", sym_of(&uc.get_data().cache, ret));
         fp = u64::from_le_bytes(fr[0..8].try_into().unwrap());
     }
 }

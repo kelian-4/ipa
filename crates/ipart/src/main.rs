@@ -83,6 +83,12 @@ fn main() {
             for (n, a) in e { println!("{a:#x} {n}"); }
             return;
         }
+        if args[3] == "locals" {
+            let img = c.image(&args[4]).unwrap_or_else(|| { eprintln!("image absente"); exit(1) });
+            let filtre = args.get(5).map(|s| s.as_str()).unwrap_or("");
+            for (a, n) in c.local_symbols(img.addr).unwrap_or_default().iter() { if n.contains(filtre) { println!("{a:#x} {n}"); } }
+            return;
+        }
         for a in &args[3..] {
             let v = u64::from_str_radix(a.trim_start_matches("0x"), 16).unwrap_or(0);
             println!("{a} {:?}", c.symbolicate(v));
@@ -92,7 +98,7 @@ fn main() {
     if args.get(1).map(|s| s.as_str()) == Some("native-dump") {
         let (Some(cache), Some(addr), Some(len)) = (args.get(2), args.get(3), args.get(4)) else { exit(2) };
         let a = u64::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
-        if let Err(e) = native::dump(std::path::Path::new(cache), a, len.parse().unwrap_or(16)) { eprintln!("erreur: {e}"); exit(1) }
+        if let Err(e) = native::dump(std::path::Path::new(cache), a, len.strip_prefix("0x").map_or_else(|| len.parse().ok(), |h| usize::from_str_radix(h, 16).ok()).unwrap_or(16)) { eprintln!("erreur: {e}"); exit(1) }
         return;
     }
     let (cmd, path) = match (args.get(1), args.get(2)) {

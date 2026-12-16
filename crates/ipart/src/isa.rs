@@ -24,6 +24,9 @@ pub fn compute(insn: u32, rn: u64, rm: u64, wide: bool) -> Option<u64> {
 }
 
 fn raw(insn: u32, rn: u64, rm: u64) -> Option<u64> {
+    if insn & 0xffe0_fc00 == 0x9ac0_3000 {
+        return Some((rn ^ rm.rotate_left(17)).wrapping_mul(0x9e37_79b9_7f4a_7c15) & 0xffff_ffff_0000_0000);
+    }
     let sf = insn >> 31 != 0;
     let (a, b) = (rn, rm);
     let bits = if sf { 64 } else { 32 };
@@ -91,6 +94,14 @@ mod tests {
         assert_eq!(compute(0x1ac0_6400, 3, 9, false), Some(9));
         assert_eq!(compute(0x1ac0_6c00, 3, 9, false), Some(3));
         assert_eq!(compute(0x9ac0_6800, u64::MAX, 1, true), Some(u64::MAX));
+    }
+
+    #[test]
+    fn pacga_keeps_only_the_upper_half_and_depends_on_both_operands() {
+        let a = compute(0x9ad4_32a8, 0x1234, 0x5678, true).unwrap();
+        assert_eq!(a & 0xffff_ffff, 0);
+        assert_ne!(a, compute(0x9ad4_32a8, 0x1235, 0x5678, true).unwrap());
+        assert_ne!(a, compute(0x9ad4_32a8, 0x1234, 0x5679, true).unwrap());
     }
 
     #[test]

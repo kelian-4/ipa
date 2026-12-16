@@ -1,6 +1,7 @@
 use std::fmt;
 
 pub mod dyldcache;
+pub mod objcopt;
 
 pub const MH_MAGIC_64: u32 = 0xfeed_facf;
 pub const FAT_MAGIC: u32 = 0xcafe_babe;
