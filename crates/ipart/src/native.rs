@@ -30,10 +30,19 @@ pub struct NativeHost {
     pub hooks: HashMap<u64, usize>,
     pub cur_hook: usize,
     pub dyld_images: Vec<u64>,
+    pub exe: Option<Exe>,
+    pub app_mode: bool,
+    pub initialized: Vec<u64>,
+    pub objc_init: u64,
+    pub objc_infos: HashMap<u64, u64>,
     pub cb_queue: Vec<(u64, [u64; 4])>,
     pub cb_ret: u64,
     pub prog_header: u64,
     pub selectors: Option<macho::objcopt::SelectorTable>,
+    pub svc_count: u64,
+    pub variant_slots: HashMap<u64, u64>,
+    pub mapped_chunks: std::collections::HashSet<u64>,
+    pub class_tables: [Option<macho::objcopt::SelectorTable>; 2],
     pub backing: Vec<(u64, u64, Box<[u8]>)>,
     pub cb_stub: u64,
     pub handlers: Vec<(String, fn(&mut Nu<'_>) -> Option<u64>)>,
@@ -75,6 +84,7 @@ pub fn map_backed(uc: &mut Nu<'_>, addr: u64, size: u64, prot: Prot) -> Result<(
     let mut buf = vec![0u8; size as usize].into_boxed_slice();
     unsafe { uc.mem_map_ptr(addr, size, prot, buf.as_mut_ptr().cast())? };
     uc.get_data_mut().backing.push((addr, size, buf));
+    if uc.get_data().log { let n = uc.mem_regions().map(|r| r.len()).unwrap_or(0); if n % 250 == 0 { eprintln!("[mem] map_backed zones={n} taille={size:#x} à {addr:#x}"); } }
     Ok(())
 }
 
@@ -82,29 +92,74 @@ fn alias_tagged(uc: &mut Nu<'_>, addr: u64) -> bool {
     let low = addr & 0x00ff_ffff_ffff_ffff;
     if low == addr || addr & (1 << 55) != 0 { return false; }
     let page = low & !(PAGE - 1);
-    let find = |uc: &Nu<'_>| uc.get_data().backing.iter().rev().find(|(s, n, _)| page >= *s && page + PAGE <= s + n).map(|(s, _, b)| unsafe { b.as_ptr().add((page - s) as usize) } as *mut u8);
-    let host = find(uc).or_else(|| if page_in(uc, low) { find(uc) } else { None });
-    let Some(host) = host else { return false };
+    let find = |uc: &Nu<'_>| uc.get_data().backing.iter().rev().find(|(s, n, _)| page >= *s && page + PAGE <= s + n).map(|(s, n, b)| (*s, *n, b.as_ptr() as *mut u8));
+    let blk = find(uc).or_else(|| if page_in(uc, low) { find(uc) } else { None });
+    let Some((start, len, host)) = blk else { return false };
+    let tag = addr & !0x00ff_ffff_ffff_ffff;
+    let win = (low & !(CHUNK - 1)).max(start);
+    let end = ((low & !(CHUNK - 1)) + CHUNK).min(start + len);
+    if win < end && unsafe { uc.mem_map_ptr(tag | win, end - win, Prot::ALL, host.add((win - start) as usize).cast()).is_ok() } { return true; }
     let alias = addr & !(PAGE - 1);
-    unsafe { uc.mem_map_ptr(alias, PAGE, Prot::ALL, host.cast()).is_ok() }
+    unsafe { uc.mem_map_ptr(alias, PAGE, Prot::ALL, host.add((page - start) as usize).cast()).is_ok() }
 }
 
+fn load_variant_slots(cache: &Cache) -> HashMap<u64, u64> {
+    let mut out = HashMap::new();
+    let Ok(h) = cache.read_range(cache.base() + 0x208, 16) else { return out };
+    let (addr, size) = (u64::from_le_bytes(h[..8].try_into().unwrap()), u64::from_le_bytes(h[8..16].try_into().unwrap()));
+    let Ok(t) = cache.read_range(addr, size as usize) else { return out };
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let count = u32_at(&t, 4) as usize;
+    for i in 0..count {
+        let o = 8 + 32 * i;
+        if o + 32 > t.len() { break; }
+        let (slot, desc, image, flags) = (u64_at(&t, o), u64_at(&t, o + 8), u64_at(&t, o + 16), u64_at(&t, o + 24));
+        let Ok(d) = cache.read_range(desc, 0x200) else { continue };
+        let n = u32_at(&d, 0) as usize;
+        let k = (flags & 0xff) as usize;
+        if k >= n { continue; }
+        let mut p = u32_at(&d, 4 + 4 * k) as usize + 4;
+        let mut last = 0u32;
+        while p + 8 <= d.len() && u32_at(&d, p) != 0 {
+            last = u32_at(&d, p + 4);
+            p += 8;
+        }
+        if last != 0 { out.insert(slot, image + last as u64); }
+    }
+    out
+}
+
+const CHUNK: u64 = 1 << 22;
+
 pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
-    let page = addr & !(PAGE - 1);
-    let Some(m) = uc.get_data().cache.mapping_at(page).cloned() else { return false };
-    let Ok(mut buf) = uc.get_data().cache.read_page(page, PAGE) else { return false };
-    if m.init_prot & 4 != 0 { crate::emu::lower_pauth_lr(&mut buf); lower_cpa(&mut buf); }
+    let first = addr & !(PAGE - 1);
+    let Some(m) = uc.get_data().cache.mapping_at(first).cloned() else { return false };
+    let id = addr / CHUNK;
+    let lo = (id * CHUNK).max(m.addr & !(PAGE - 1));
+    let hi = ((id + 1) * CHUNK).min((m.addr + m.size + PAGE - 1) & !(PAGE - 1));
+    if lo >= hi || uc.get_data().mapped_chunks.contains(&lo) { return false; }
+    let mut buf = vec![0u8; (hi - lo) as usize];
+    for (i, page) in (lo..hi).step_by(PAGE as usize).enumerate() {
+        if let Ok(p) = uc.get_data().cache.read_page(page, PAGE) { buf[i * PAGE as usize..(i + 1) * PAGE as usize].copy_from_slice(&p); }
+    }
+    let exec = m.init_prot & 4 != 0;
+    if exec { crate::emu::lower_pauth_lr(&mut buf); lower_cpa(&mut buf); }
     let prot = prot_of(m.init_prot) | Prot::READ | Prot::WRITE;
-    let prot = if m.init_prot & 4 != 0 { prot | Prot::EXEC } else { prot };
-    if m.init_prot & 4 != 0 {
-        let patches: Vec<(u64, usize)> = uc.get_data().hooks.iter().filter(|(a, _)| **a >= page && **a < page + PAGE).map(|(a, i)| (*a, *i)).collect();
+    let prot = if exec { prot | Prot::EXEC } else { prot };
+    let slots: Vec<(u64, u64)> = uc.get_data().variant_slots.iter().filter(|(a, _)| **a >= lo && **a < hi).map(|(a, v)| (*a, *v)).collect();
+    for (a, v) in slots { let o = (a - lo) as usize; buf[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
+    if exec {
+        let patches: Vec<(u64, usize)> = uc.get_data().hooks.iter().filter(|(a, _)| **a >= lo && **a < hi).map(|(a, i)| (*a, *i)).collect();
         for (a, i) in patches {
-            let o = (a - page) as usize;
+            let o = (a - lo) as usize;
             buf[o..o + 4].copy_from_slice(&(0xd400_0001u32 | ((0x7000 + i as u32) << 5)).to_le_bytes());
         }
     }
-    if map_backed(uc, page, PAGE, prot).is_err() { return false; }
-    uc.mem_write(page, &buf).is_ok()
+    if map_backed(uc, lo, hi - lo, prot).is_err() { return false; }
+    uc.get_data_mut().mapped_chunks.insert(lo);
+    if uc.get_data().log && uc.get_data().backing.len() % 200 == 0 { eprintln!("[mem] régions={} blocs={} octets={}", uc.get_data().backing.len(), uc.get_data().mapped_chunks.len(), uc.get_data().backing.iter().map(|b| b.1).sum::<u64>() >> 20); }
+    uc.mem_write(lo, &buf).is_ok()
 }
 
 pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -118,7 +173,8 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 }
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let variant_slots = load_variant_slots(&cache);
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -131,6 +187,7 @@ pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     uc.reg_write(R::SP, STACK_TOP - 0x1000)?;
     uc.add_mem_hook(HookType::MEM_UNMAPPED, 0, u64::MAX, |uc, kind, addr, size, _| {
         let ok = page_in(uc, addr) || alias_tagged(uc, addr);
+        if uc.get_data().log { let n = uc.mem_regions().map(|r| r.len()).unwrap_or(0); if n >= 1000 && n % 50 == 0 { eprintln!("[mem] zones unicorn={n} adresse={addr:#x}"); } }
         if !ok {
             let pc = uc.reg_read(R::PC).unwrap_or(0);
             uc.get_data_mut().faults.push((addr, pc));
@@ -147,7 +204,178 @@ pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     Ok(uc)
 }
 
-pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Error>> {
+#[derive(Clone)]
+pub struct Exe {
+    pub mh: u64,
+    pub path: String,
+    pub sections: Vec<(String, u64, u64)>,
+    pub inits: Vec<u64>,
+    pub main: u64,
+}
+
+struct LibExports {
+    syms: HashMap<String, u64>,
+    reexp: HashMap<String, (u64, String)>,
+    deps: Vec<String>,
+}
+
+#[derive(Default)]
+struct Resolver {
+    libs: HashMap<String, std::rc::Rc<LibExports>>,
+}
+
+impl Resolver {
+    fn lib(&mut self, cache: &Cache, path: &str) -> Option<std::rc::Rc<LibExports>> {
+        if let Some(l) = self.libs.get(path) { return Some(l.clone()); }
+        let img = cache.image(path)?;
+        let (syms, re) = cache.exports_ex(img.addr).ok()?;
+        let hdr = header(cache, img.addr).ok()?;
+        let deps = MachO::parse(&hdr).ok()?.dylibs;
+        let l = std::rc::Rc::new(LibExports { syms: syms.into_iter().collect(), reexp: re.into_iter().map(|(n, o, i)| (n, (o, i))).collect(), deps });
+        self.libs.insert(path.to_string(), l.clone());
+        Some(l)
+    }
+
+    fn resolve(&mut self, cache: &Cache, lib: &str, name: &str, depth: u8) -> Option<u64> {
+        if depth > 6 { return None; }
+        let l = self.lib(cache, lib)?;
+        if let Some(a) = l.syms.get(name) { return Some(*a); }
+        if let Some((ord, imported)) = l.reexp.get(name) {
+            let target = l.deps.get((*ord as usize).wrapping_sub(1))?.clone();
+            let n = if imported.is_empty() { name } else { imported.as_str() };
+            if let Some(a) = self.resolve(cache, &target, n, depth + 1) { return Some(a); }
+        }
+        for d in l.deps.clone() {
+            if let Some(a) = self.resolve(cache, &d, name, depth + 1) { return Some(a); }
+        }
+        None
+    }
+}
+
+fn load_exe(uc: &mut Nu<'static>, m: &MachO, data: &[u8], path: &str) -> Result<Exe, Box<dyn std::error::Error>> {
+    let slice = macho::arm64_slice(data)?;
+    let base = m.text_base();
+    for g in &m.segments {
+        if g.name == "__PAGEZERO" || g.vmsize == 0 { continue; }
+        let size = (g.vmsize + PAGE - 1) & !(PAGE - 1);
+        map_backed(uc, g.vmaddr, size, Prot::ALL)?;
+        let mut bytes = m.segment_bytes(g)?.to_vec();
+        for sec in &g.sections {
+            if matches!(sec.sectname.as_str(), "__text" | "__stubs" | "__stub_helper" | "__auth_stubs") {
+                let (o, n) = ((sec.addr - g.vmaddr) as usize, sec.size as usize);
+                if o + n <= bytes.len() {
+                    let mut part = bytes[o..o + n].to_vec();
+                    crate::emu::lower_pauth_lr(&mut part);
+                    lower_cpa(&mut part);
+                    bytes[o..o + n].copy_from_slice(&part);
+                }
+            }
+        }
+        uc.mem_write(g.vmaddr, &bytes)?;
+    }
+    let _ = slice;
+    let mut resolver = Resolver::default();
+    let mut missing: Vec<String> = Vec::new();
+    let mut bound = 0usize;
+    if let Some(cf) = m.chained_fixups()? {
+        let cache_ptr: *const Cache = &uc.get_data().cache;
+        let cache: &Cache = unsafe { &*cache_ptr };
+        let mut addrs: Vec<Option<u64>> = Vec::with_capacity(cf.imports.len());
+        for imp in &cf.imports {
+            let lib = match imp.lib_ordinal {
+                o if o >= 1 => m.dylibs.get(o as usize - 1).cloned(),
+                _ => None,
+            };
+            let a = match &lib {
+                Some(l) => resolver.resolve(cache, l, &imp.name, 0),
+                None => m.dylibs.iter().find_map(|l| resolver.resolve(cache, l, &imp.name, 0)),
+            };
+            if a.is_none() && !imp.weak { missing.push(format!("{} ({})", imp.name, lib.as_deref().unwrap_or("?"))); }
+            addrs.push(a);
+        }
+        for (at, f) in &cf.fixups {
+            let v = match f {
+                macho::Fixup::Rebase { target, high8, is_offset } => {
+                    let t = if *is_offset { base + target } else { *target };
+                    t | ((*high8 as u64) << 56)
+                }
+                macho::Fixup::Bind { import, addend } => {
+                    bound += 1;
+                    let a = addrs.get(*import as usize).copied().flatten().unwrap_or(0);
+                    a.wrapping_add(*addend as u64).wrapping_add(cf.imports[*import as usize].addend as u64)
+                }
+            };
+            uc.mem_write(*at, &v.to_le_bytes())?;
+        }
+    }
+    println!("exécutable {path} @ {base:#x}: {} dépendances, {bound} liaisons, {} symboles introuvables", m.dylibs.len(), missing.len());
+    for x in missing.iter().take(40) { println!("  introuvable : {x}"); }
+    let secs: Vec<(String, u64, u64)> = m.segments.iter().flat_map(|g| g.sections.iter()).map(|x| (x.sectname.clone(), x.addr, x.size)).collect();
+    let mut inits = Vec::new();
+    for (n, a, sz) in &secs {
+        if n == "__init_offsets" {
+            for i in 0..sz / 4 { let mut b = [0u8; 4]; uc.mem_read(a + i * 4, &mut b)?; inits.push(base + u32::from_le_bytes(b) as u64); }
+        } else if n == "__mod_init_func" {
+            for i in 0..sz / 8 { let mut b = [0u8; 8]; uc.mem_read(a + i * 8, &mut b)?; inits.push(u64::from_le_bytes(b) & 0x7f_ffff_ffff); }
+        }
+    }
+    let main = m.entry_vmaddr().ok_or("pas de point d'entrée")?;
+    Ok(Exe { mh: base, path: path.to_string(), sections: secs, inits, main })
+}
+
+fn image_inits(uc: &mut Nu<'_>, addr: u64) -> Vec<u64> {
+    let Ok(hdr) = header(&uc.get_data().cache, addr) else { return vec![] };
+    let Ok(m) = MachO::parse(&hdr) else { return vec![] };
+    let mut out = Vec::new();
+    for sec in m.segments.iter().flat_map(|g| g.sections.iter()) {
+        if sec.sectname == "__init_offsets" {
+            for i in 0..sec.size / 4 {
+                let mut b = [0u8; 4];
+                page_in(uc, sec.addr + i * 4);
+                if uc.mem_read(sec.addr + i * 4, &mut b).is_ok() { out.push(addr + u32::from_le_bytes(b) as u64); }
+            }
+        } else if sec.sectname == "__mod_init_func" {
+            for i in 0..sec.size / 8 {
+                let mut b = [0u8; 8];
+                page_in(uc, sec.addr + i * 8);
+                if uc.mem_read(sec.addr + i * 8, &mut b).is_ok() { out.push(u64::from_le_bytes(b) & 0x7f_ffff_ffff); }
+            }
+        }
+    }
+    out
+}
+
+fn unique_selrefs(uc: &mut Nu<'static>, exe: &Exe, ret: u64, budget: usize) {
+    let Some((_, addr, size)) = exe.sections.iter().find(|(n, _, _)| n == "__objc_selrefs").cloned() else { return };
+    let reg = uc.get_data().cache.find_export("/usr/lib/libobjc.A.dylib", "_sel_registerName").unwrap_or(0);
+    if reg == 0 { return; }
+    let mut changed = 0u32;
+    for i in 0..size / 8 {
+        let slot = addr + i * 8;
+        let cur = rd64(uc, slot);
+        if cur == 0 { continue; }
+        uc.reg_write(R::X0, cur).ok();
+        uc.reg_write(R::LR, ret).ok();
+        if uc.emu_start(reg, ret, 0, budget).is_err() { continue; }
+        let sel = uc.reg_read(R::X0).unwrap_or(0);
+        if sel != 0 && sel != cur { uc.mem_write(slot, &sel.to_le_bytes()).ok(); changed += 1; }
+    }
+    println!("sélecteurs de l'exécutable unifiés : {changed} sur {}", size / 8);
+}
+
+fn call_objc_init(uc: &mut Nu<'static>, f: u64, info: u64, ret: u64, label: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    println!("objc init {label}");
+    uc.reg_write(R::X0, info)?;
+    uc.reg_write(R::LR, ret)?;
+    let r = uc.emu_start(f, ret, 0, 400_000_000);
+    let ok = uc.reg_read(R::PC)? == ret;
+    if !ok { println!("arrêt : {r:?} pc={:#x}", uc.reg_read(R::PC)?); print_stack(uc); }
+    Ok(ok)
+}
+
+pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let app_bytes = match app { Some(p) => Some(std::fs::read(p)?), None => None };
+    let app_macho = match &app_bytes { Some(b) => Some(MachO::parse(macho::arm64_slice(b)?)?), None => None };
     let cache = Cache::open(cache_main)?;
     let img = cache.image(image).ok_or("image absente du cache")?.clone();
     let hdr = header(&cache, img.addr)?;
@@ -194,15 +422,24 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
             let a = u64::from_str_radix(t.trim_start_matches("0x"), 16).unwrap_or(0);
             uc.add_block_hook(a, a + 1, |uc, a, _| {
                 let g: Vec<u64> = [R::X0, R::X1, R::X2, R::LR].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
-                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} {:?}", g[0], g[1], g[2], g[3], sym_of(&uc.get_data().cache, g[3]));
+                let mut t = [0u8; 40];
+                let txt = if uc.mem_read(g[0], &mut t).is_ok() { let e = t.iter().position(|&c| c == 0).unwrap_or(40); if e > 1 && t[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t[..e]).to_string() } else { String::new() } } else { String::new() };
+                let mut t2 = [0u8; 48];
+                let txt2 = if uc.mem_read(g[2], &mut t2).is_ok() { let e = t2.iter().position(|&c| c == 0).unwrap_or(48); if e > 1 && t2[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t2[..e]).to_string() } else { String::new() } } else { String::new() };
+                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} {:?} {txt:?} sel2={txt2:?}", g[0], g[1], g[2], g[3], sym_of(&uc.get_data().cache, g[3]));
             })?;
         }
     }
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "__tlv_get_addr", tlv_get_addr);
     let mut loaded = closure(&uc, image);
-    for extra in closure(&uc, "/usr/lib/libobjc.A.dylib") {
-        if !loaded.contains(&extra) { loaded.push(extra); }
+    let mut extras: Vec<String> = app_macho.iter().flat_map(|m| m.dylibs.clone()).collect();
+    extras.push("/usr/lib/libobjc.A.dylib".to_string());
+    for root in extras {
+        for extra in closure(&uc, &root) {
+            if !loaded.contains(&extra) { loaded.push(extra); }
+        }
     }
+    uc.get_data_mut().app_mode = app.is_some();
     uc.get_data_mut().dyld_images = loaded;
     install_dyld(&mut uc);
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "__dyld_call_with_writable_tpro_memory", call_with_writable_tpro_memory);
@@ -212,11 +449,18 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
         interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 1_000_000));
     }
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
+    for name in ["__os_feature_enabled_simple_impl", "__os_feature_enabled_impl"] {
+        interpose(&mut uc, "/usr/lib/system/libsystem_featureflags.dylib", name, |uc| ret_const(uc, 0));
+    }
     for name in ["_notify_cancel", "_notify_suspend", "_notify_resume", "_notify_set_options"] {
         interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 0));
     }
     uc.add_intr_hook(|uc, intno| {
-        if intno == 2 { crate::kernel::svc(uc); } else if intno == 1 && { let pc = uc.reg_read(R::PC).unwrap_or(0); crate::isa::emulate(uc, pc) } {} else {
+        if intno == 2 {
+            if uc.get_data().log { let c = uc.get_data().svc_count + 1; uc.get_data_mut().svc_count = c; if c % 100 == 0 { let n = uc.mem_regions().map(|r| r.len()).unwrap_or(0); if n > 1100 { eprintln!("[mem] svc#{c} zones={n}"); } } }
+            crate::kernel::svc(uc);
+        } else if intno == 1 && { let pc = uc.reg_read(R::PC).unwrap_or(0); crate::isa::emulate(uc, pc) } {} else {
             let pc = uc.reg_read(R::PC).unwrap_or(0);
             let mut w = [0u8; 12];
             uc.mem_read(pc.wrapping_sub(4), &mut w).ok();
@@ -224,8 +468,19 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
             let ring: Vec<u64> = uc.get_data().ring.iter().copied().collect();
             for a in ring { eprintln!("  [bloc] {a:#x} {:?}", uc.get_data().cache.symbolicate(a)); }
             print_stack(uc);
+            { let mut fp = uc.reg_read(R::X29).unwrap_or(0); let mut lr = uc.reg_read(R::LR).unwrap_or(0); for _ in 0..24 {
+                eprintln!("  [fp] {lr:#x} {:?}", uc.get_data().cache.symbolicate(lr));
+                let mut f = [0u8; 16];
+                if fp == 0 || uc.mem_read(fp, &mut f).is_err() { break; }
+                fp = u64::from_le_bytes(f[..8].try_into().unwrap()); lr = u64::from_le_bytes(f[8..].try_into().unwrap());
+            } }
             if std::env::var("IPART_NATIVE_DUMPEXC").is_ok() { let mut b = [0u8; 64]; uc.mem_read(pc & !0x1f, &mut b).ok(); eprintln!("[mem] {:#x} {}", pc & !0x1f, b.iter().map(|x| format!("{x:02x}")).collect::<String>()); }
             if std::env::var("IPART_NATIVE_REGS").is_ok() { let regs = [R::X0,R::X1,R::X2,R::X3,R::X4,R::X5,R::X6,R::X7,R::X8,R::X9,R::X19,R::X20,R::X21,R::X22]; eprintln!("[regs] {:x?}", regs.iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect::<Vec<_>>()); }
+            if std::env::var("IPART_NATIVE_REGS").is_ok() {
+                let (p0, n1) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0) as usize);
+                let mut b = vec![0u8; n1.min(4096)];
+                if uc.mem_read(p0, &mut b).is_ok() { eprintln!("[x0 texte] {}", String::from_utf8_lossy(&b)); }
+            }
             eprintln!("[exc] intno={intno} pc={pc:#x} lr={:#x} insns[-1,0,+1]={ws:?}", uc.reg_read(R::LR).unwrap_or(0));
             uc.emu_stop().ok();
         }
@@ -265,28 +520,103 @@ pub fn run(cache_main: &Path, image: &str) -> Result<(), Box<dyn std::error::Err
     for (i, p) in ptrs[1..].iter().enumerate() { uc.mem_write(apple + i as u64 * 8, &p.to_le_bytes())?; }
     if let Ok(w) = std::env::var("IPART_NATIVE_WATCH") {
         let lo = u64::from_str_radix(w.trim_start_matches("0x"), 16).unwrap_or(0);
-        uc.add_mem_hook(HookType::MEM_WRITE, lo, lo + 0x3f, |uc, _k, a, sz, val| { eprintln!("[watch] écriture {a:#x} taille {sz} valeur {val:#x} pc={:#x} lr={:#x}", uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0)); true })?;
+        let hi = std::env::var("IPART_NATIVE_WATCH_LEN").ok().and_then(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).ok()).unwrap_or(0x40);
+        uc.add_mem_hook(HookType::MEM_WRITE, lo, lo + hi - 1, |uc, _k, a, sz, val| { eprintln!("[watch] écriture {a:#x} taille {sz} valeur {val:#x} pc={:#x} lr={:#x}", uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0)); true })?;
     }
     let store = PROGVARS + 0x40;
     uc.mem_write(store, &1u64.to_le_bytes())?;
     uc.mem_write(store + 8, &argv.to_le_bytes())?;
     uc.mem_write(store + 16, &envp.to_le_bytes())?;
     uc.mem_write(store + 24, &ptrs[0].to_le_bytes())?;
-    for (i, v) in [img.addr, store, store + 8, store + 16, store + 24].iter().enumerate() { uc.mem_write(PROGVARS + i as u64 * 8, &v.to_le_bytes())?; }
+    let exe_mh = if let (Some(m), Some(p)) = (&app_macho, app) {
+        let info = load_exe(&mut uc, m, app_bytes.as_deref().unwrap_or(&[]), &p.to_string_lossy())?;
+        let mh = info.mh;
+        uc.get_data_mut().exe = Some(info);
+        mh
+    } else { img.addr };
+    for (i, v) in [exe_mh, store, store + 8, store + 16, store + 24].iter().enumerate() { uc.mem_write(PROGVARS + i as u64 * 8, &v.to_le_bytes())?; }
+    for (sym, v, size) in [("_NXArgc", 1u64, 4usize), ("_NXArgv", argv, 8), ("_environ", envp, 8), ("___progname", ptrs[0], 8)] {
+        if let Some(a) = uc.get_data().cache.find_export("/usr/lib/system/libdyld.dylib", sym) {
+            page_in(&mut uc, a);
+            uc.mem_write(a, &v.to_le_bytes()[..size])?;
+        }
+    }
     uc.get_data_mut().heap_next = HEAP_BASE + 0x10000;
-    for off in offs {
-        let f = img.addr + off;
-        println!("initialiseur {f:#x}");
+    let budget = if app.is_some() { 400_000_000 } else { 2_000_000 };
+    let call = |uc: &mut Nu<'static>, f: u64, label: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        println!("initialiseur {f:#x} {label}");
         uc.reg_write(R::X0, 1)?;
         uc.reg_write(R::X1, argv)?;
         uc.reg_write(R::X2, envp)?;
         uc.reg_write(R::X3, apple)?;
         uc.reg_write(R::X4, PROGVARS)?;
         uc.reg_write(R::LR, ret)?;
-        let r = uc.emu_start(f, ret, 0, 2_000_000);
+        let r = uc.emu_start(f, ret, 0, budget);
+        let ok = uc.reg_read(R::PC)? == ret;
         println!("arrêt : {r:?} pc={:#x} lr={:#x} x0={:#x}", uc.reg_read(R::PC)?, uc.reg_read(R::LR)?, uc.reg_read(R::X0)?);
-        if uc.reg_read(R::PC)? != ret { print_stack(&mut uc); }
+        if !ok { print_stack(uc); }
+        Ok(ok)
+    };
+    if app.is_none() {
+        for off in offs {
+            call(&mut uc, img.addr + off, "")?;
+        }
+        return Ok(());
     }
+    let sys = closure(&uc, image);
+    uc.get_data_mut().initialized = sys.clone();
+    for f in image_inits(&mut uc, img.addr) {
+        if !call(&mut uc, f, image)? { return Ok(()); }
+    }
+    let order: Vec<u64> = uc.get_data().dyld_images.iter().copied().filter(|a| !sys.contains(a)).collect();
+    for a in order {
+        let name = uc.get_data().cache.images.iter().find(|i| i.addr == a).map(|i| i.path.clone()).unwrap_or_default();
+        let (init_cb, info) = (uc.get_data().objc_init, uc.get_data().objc_infos.get(&a).copied());
+        if let (true, Some(info)) = (init_cb != 0, info) {
+            if !call_objc_init(&mut uc, init_cb, info, ret, &name)? { return Ok(()); }
+        }
+        uc.get_data_mut().initialized.push(a);
+        for f in image_inits(&mut uc, a) {
+            if !call(&mut uc, f, &name)? { return Ok(()); }
+        }
+    }
+    let exe = uc.get_data().exe.clone().ok_or("exécutable absent")?;
+    unique_selrefs(&mut uc, &exe, ret, budget);
+    let (init_cb, info) = (uc.get_data().objc_init, uc.get_data().objc_infos.get(&exe.mh).copied());
+    if let (true, Some(info)) = (init_cb != 0, info) {
+        if !call_objc_init(&mut uc, init_cb, info, ret, &exe.path)? { return Ok(()); }
+    }
+    for f in exe.inits.clone() {
+        if !call(&mut uc, f, "exécutable")? { return Ok(()); }
+    }
+    if let Ok(pk) = std::env::var("IPART_NATIVE_PEEK") {
+        for t in pk.split(',') {
+            let a = u64::from_str_radix(t.trim_start_matches("0x"), 16).unwrap_or(0);
+            println!("[peek] {a:#x} = {:#x}", rd64(&mut uc, a));
+        }
+    }
+    if let Ok(pr) = std::env::var("IPART_NATIVE_PROBE") {
+        let (cn, sn) = pr.split_once(',').unwrap_or((&pr, "init"));
+        let ex = |n: &str| uc.get_data().cache.find_export("/usr/lib/libobjc.A.dylib", n).unwrap_or(0);
+        let (getclass, objget, getinst, selreg, getimp) = (ex("_objc_getClass"), ex("_object_getClass"), ex("_class_getInstanceMethod"), ex("_sel_registerName"), ex("_class_getMethodImplementation"));
+        let run1 = |uc: &mut Nu<'static>, f: u64, a: [u64; 2]| -> u64 {
+            uc.reg_write(R::X0, a[0]).ok(); uc.reg_write(R::X1, a[1]).ok(); uc.reg_write(R::LR, ret).ok();
+            uc.emu_start(f, ret, 0, budget).ok();
+            uc.reg_read(R::X0).unwrap_or(0)
+        };
+        let (cp, sp) = (heap_alloc(&mut uc, 64), heap_alloc(&mut uc, 64));
+        uc.mem_write(cp, format!("{cn}\0").as_bytes())?;
+        uc.mem_write(sp, format!("{sn}\0").as_bytes())?;
+        let cls = run1(&mut uc, getclass, [cp, 0]);
+        let meta = run1(&mut uc, objget, [cls, 0]);
+        let sel = run1(&mut uc, selreg, [sp, 0]);
+        let m1 = run1(&mut uc, getinst, [meta, sel]);
+        let m2 = run1(&mut uc, getinst, [cls, sel]);
+        let imp = run1(&mut uc, getimp, [meta, sel]);
+        println!("[sonde] classe={cls:#x} meta={meta:#x} sel={sel:#x} méthode(meta)={m1:#x} méthode(inst)={m2:#x} imp(meta)={imp:#x}");
+    }
+    println!("main {:#x}", exe.main);
+    call(&mut uc, exe.main, "main")?;
     Ok(())
 }
 
@@ -404,6 +734,61 @@ fn objc_opt_field(uc: &Nu<'_>, off: u64) -> u64 {
     c.base() + u64::from_le_bytes(b[..8].try_into().unwrap())
 }
 
+fn read_cstr(uc: &Nu<'_>, p: u64) -> Vec<u8> {
+    let mut name = Vec::new();
+    let mut b = [0u8; 1];
+    while name.len() < 4096 && uc.mem_read(p + name.len() as u64, &mut b).is_ok() && b[0] != 0 {
+        name.push(b[0]);
+    }
+    name
+}
+
+fn objc_image_header(uc: &Nu<'_>, idx: u64) -> Option<u64> {
+    let ro = objc_opt_field(uc, 8);
+    let c = &uc.get_data().cache;
+    let h = c.read_range(ro, 8).ok()?;
+    let (count, entsize) = (u32::from_le_bytes(h[..4].try_into().ok()?) as u64, u32::from_le_bytes(h[4..8].try_into().ok()?) as u64);
+    if idx >= count { return None; }
+    let e = ro + 8 + idx * entsize;
+    let off = i64::from_le_bytes(c.read_range(e, 8).ok()?[..8].try_into().ok()?);
+    Some(e.wrapping_add(off as u64))
+}
+
+fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
+    let (name_ptr, block) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+    let name = read_cstr(uc, name_ptr);
+    if uc.get_data().class_tables[which].is_none() {
+        let a = objc_opt_field(uc, if which == 0 { 32 } else { 40 });
+        let t = macho::objcopt::SelectorTable::open(&uc.get_data().cache, a).ok()?;
+        uc.get_data_mut().class_tables[which] = Some(t);
+    }
+    let d = uc.get_data();
+    let t = d.class_tables[which].as_ref()?;
+    let (idx, _) = t.lookup_index(&d.cache, &name)?;
+    let ent = |a: u64| -> Option<u64> { Some(u64::from_le_bytes(d.cache.read_range(a, 8).ok()?[..8].try_into().ok()?)) };
+    let e = ent(t.payload_start() + 8 * idx as u64)?;
+    let mut cands = vec![e];
+    if e & 1 == 1 {
+        let (first, count) = ((e & 0xffff_ffff_ffff) >> 1, e >> 48);
+        let dups = t.payload_start() + 8 * t.capacity() as u64 + 4;
+        cands = (0..count).filter_map(|i| ent(dups + 8 * (first + i))).collect();
+    }
+    let split = |e: u64| (d.cache.base() + ((e & 0xffff_ffff_ffff) >> 1), e >> 48);
+    let pick = cands.iter().copied().find(|c| objc_image_header(uc, split(*c).1).map(|mh| d.dyld_images.contains(&mh)).unwrap_or(false)).or_else(|| cands.first().copied())?;
+    let (obj, dylib) = split(pick);
+    let loaded = objc_image_header(uc, dylib).map(|mh| uc.get_data().dyld_images.contains(&mh)).unwrap_or(false);
+    if uc.get_data().log { eprintln!("[objc-tab] {} -> {obj:#x} image {dylib} chargée={loaded}", String::from_utf8_lossy(&name)); }
+    let sp = uc.reg_read(R::SP).unwrap_or(0);
+    let stop = sp.wrapping_sub(64);
+    uc.mem_write(stop, &[0u8; 8]).ok();
+    let invoke = rd64(uc, block + 16);
+    uc.reg_write(R::X0, block).ok();
+    uc.reg_write(R::X1, obj).ok();
+    uc.reg_write(R::X2, loaded as u64).ok();
+    uc.reg_write(R::X3, stop).ok();
+    Some(macho::dyldcache::pac_strip(invoke))
+}
+
 fn objc_selector(uc: &mut Nu<'_>) -> Option<u64> {
     let name_ptr = uc.reg_read(R::X0).unwrap_or(0);
     let mut name = Vec::new();
@@ -431,6 +816,7 @@ fn rd_ptr(uc: &Nu<'_>, a: u64) -> u64 {
 }
 
 fn has_objc_info(uc: &Nu<'_>, addr: u64) -> bool {
+    if let Some(e) = &uc.get_data().exe { if e.mh == addr { return e.sections.iter().any(|x| x.0 == "__objc_imageinfo"); } }
     let Ok(hdr) = header(&uc.get_data().cache, addr) else { return false };
     let Ok(m) = MachO::parse(&hdr) else { return false };
     m.segments.iter().flat_map(|g| g.sections.iter()).any(|x| x.sectname == "__objc_imageinfo")
@@ -440,14 +826,15 @@ fn objc_callbacks(uc: &mut Nu<'_>) -> Option<u64> {
     let p = uc.reg_read(R::X0).unwrap_or(0);
     let (mapped, init) = (rd_ptr(uc, p + 8), rd_ptr(uc, p + 16));
     let lr = uc.reg_read(R::LR).unwrap_or(0);
-    let imgs: Vec<u64> = uc.get_data().dyld_images.iter().copied().filter(|a| has_objc_info(uc, *a)).collect();
+    let mut imgs: Vec<u64> = uc.get_data().dyld_images.iter().copied().filter(|a| has_objc_info(uc, *a)).collect();
+    if let Some(e) = uc.get_data().exe.clone() { if has_objc_info(uc, e.mh) { imgs.push(e.mh); } }
     if uc.get_data().log {
         for a in &imgs { eprintln!("[objc-map] {a:#x} {}", uc.get_data().cache.images.iter().find(|x| x.addr == *a).map(|x| x.path.as_str()).unwrap_or("?")); }
         let all = uc.get_data().dyld_images.iter().filter(|a| **a == 0x180404000).count();
         eprintln!("[objc-map] {} images en tout, libobjc dans la fermeture: {}", uc.get_data().dyld_images.len(), all);
     }
     let paths: Vec<u64> = imgs.iter().map(|a| {
-        let path = uc.get_data().cache.images.iter().find(|x| x.addr == *a).map(|x| x.path.clone()).unwrap_or_default();
+        let path = uc.get_data().cache.images.iter().find(|x| x.addr == *a).map(|x| x.path.clone()).or_else(|| uc.get_data().exe.as_ref().filter(|e| e.mh == *a).map(|e| e.path.clone())).unwrap_or_default();
         let q = heap_alloc(uc, path.len() as u64 + 1);
         uc.mem_write(q, path.as_bytes()).ok();
         q
@@ -462,7 +849,12 @@ fn objc_callbacks(uc: &mut Nu<'_>) -> Option<u64> {
     }
     let block = objc_mutable_block(uc);
     let mut queue = vec![(mapped, [imgs.len() as u64, infos, block, 0])];
-    for i in 0..imgs.len() { queue.push((init, [infos + 32 * i as u64, 0, 0, 0])); }
+    let app = uc.get_data().app_mode;
+    for (i, a) in imgs.iter().enumerate() {
+        uc.get_data_mut().objc_infos.insert(*a, infos + 32 * i as u64);
+        if !app || uc.get_data().initialized.contains(a) { queue.push((init, [infos + 32 * i as u64, 0, 0, 0])); }
+    }
+    uc.get_data_mut().objc_init = init;
     queue.reverse();
     if uc.get_data().log { eprintln!("[objc] {} images notifiées à libobjc", imgs.len()); }
     let stub = STUB_PAGE;
@@ -496,6 +888,7 @@ fn lookup_section_info(uc: &mut Nu<'_>) -> Option<u64> {
     const NAMES: [&str; 21] = ["__swift5_protos", "__swift5_proto", "__swift5_types", "__swift5_replace", "__swift5_replac2", "__swift5_acfuncs", "__objc_imageinfo", "__objc_selrefs", "__objc_msgrefs", "__objc_classrefs", "__objc_superrefs", "__objc_protorefs", "__objc_classlist", "__objc_nlclslist", "__objc_stubs", "__objc_catlist", "__objc_catlist2", "__objc_nlcatlist", "__objc_protolist", "__objc_fork_ok", "__objc_rawisa"];
     let (mh, kind) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X2).unwrap_or(0) as usize);
     let found = NAMES.get(kind).and_then(|want| {
+        if let Some(e) = &uc.get_data().exe { if e.mh == mh { return e.sections.iter().find(|x| x.0 == *want).map(|x| (x.1, x.2)); } }
         let hdr = header(&uc.get_data().cache, mh).ok()?;
         let m = MachO::parse(&hdr).ok()?;
         m.segments.iter().flat_map(|g| g.sections.iter()).find(|x| x.sectname == *want).map(|x| (x.addr, x.size))
@@ -567,7 +960,9 @@ pub fn dyld_get_image_name(uc: &mut Nu<'_>) -> Option<u64> {
 
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 14] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 16] = [
+        ("__dyld_for_each_objc_class", |uc| for_each_objc(uc, 0)),
+        ("__dyld_for_each_objc_protocol", |uc| for_each_objc(uc, 1)),
         ("__dyld_get_objc_selector", objc_selector),
         ("__dyld_image_count", dyld_image_count),
         ("__dyld_get_image_header", dyld_get_image_header),

@@ -70,17 +70,65 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("native") {
         let (Some(cache), Some(image)) = (args.get(2), args.get(3)) else { eprintln!("usage: ipart native <cache-principal> <chemin-image>"); exit(2) };
-        if let Err(e) = native::run(std::path::Path::new(cache), image) { eprintln!("erreur: {e}"); exit(1) }
+        if let Err(e) = native::run(std::path::Path::new(cache), image, None) { eprintln!("erreur: {e}"); exit(1) }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("native-app") {
+        let (Some(cache), Some(exe)) = (args.get(2), args.get(3)) else { eprintln!("usage: ipart native-app <cache-principal> <executable>"); exit(2) };
+        if let Err(e) = native::run(std::path::Path::new(cache), "/usr/lib/libSystem.B.dylib", Some(std::path::Path::new(exe))) { eprintln!("erreur: {e}"); exit(1) }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("objc-class") {
+        let c = macho::dyldcache::Cache::open(std::path::Path::new(&args[2])).unwrap();
+        let hdr = c.read_range(c.base() + 0x1d0, 8).unwrap();
+        let opt = c.base() + u64::from_le_bytes(hdr[..8].try_into().unwrap());
+        let f = c.read_range(opt + args.get(4).and_then(|x| x.parse().ok()).unwrap_or(32u64), 8).unwrap();
+        let taddr = c.base() + u64::from_le_bytes(f[..8].try_into().unwrap());
+        let t = macho::objcopt::SelectorTable::open(&c, taddr).unwrap();
+        println!("table {taddr:#x} capacité {} charge {:#x}", t.capacity(), t.payload_start());
+        match t.lookup_index(&c, args[3].as_bytes()) {
+            Some((i, s)) => {
+                let e = c.read_range(t.payload_start() + 8 * i as u64, 32).unwrap();
+                let v: Vec<u64> = e.chunks(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).collect();
+                println!("idx {i} chaîne {s:#x} entrées {:x?}", v);
+            }
+            None => println!("introuvable"),
+        }
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("native-sym") {
         let (Some(cache), Some(_)) = (args.get(2), args.get(3)) else { exit(2) };
         let c = macho::dyldcache::Cache::open(std::path::Path::new(cache)).unwrap_or_else(|e| { eprintln!("erreur: {e}"); exit(1) });
+        if args[3] == "map" {
+            let a = u64::from_str_radix(args[4].trim_start_matches("0x"), 16).unwrap_or(0);
+            println!("{:?}", c.mapping_at(a));
+            return;
+        }
         if args[3] == "exports" {
             let img = c.image(&args[4]).unwrap_or_else(|| { eprintln!("image absente"); exit(1) });
             let mut e = c.exports(img.addr).unwrap_or_default();
             e.sort_by_key(|x| x.1);
             for (n, a) in e { println!("{a:#x} {n}"); }
+            return;
+        }
+        if args[3] == "bls" {
+            let start = u64::from_str_radix(args[4].trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = args.get(5).and_then(|x| x.parse::<usize>().ok()).unwrap_or(256);
+            let code = c.read_range(start, len).unwrap_or_default();
+            let word = |a: u64| -> u32 { c.read_range(a, 4).map(|b| u32::from_le_bytes(b[..4].try_into().unwrap())).unwrap_or(0) };
+            for (i, w) in code.chunks(4).enumerate() {
+                let insn = u32::from_le_bytes(w.try_into().unwrap());
+                if insn & 0xfc00_0000 != 0x9400_0000 { continue; }
+                let off = (((insn & 0x03ff_ffff) as i64) << 38) >> 36;
+                let at = start + i as u64 * 4;
+                let mut t = (at as i64 + off) as u64;
+                let (i0, i1, i2) = (word(t), word(t + 4), word(t + 8));
+                if i0 & 0x9f00_0000 == 0x9000_0000 && i1 & 0xffc0_0000 == 0x9100_0000 && i2 == 0xd61f_0200 {
+                    let imm = ((((i0 >> 5) & 0x7ffff) << 2 | ((i0 >> 29) & 3)) as i64) << 43 >> 31;
+                    t = (((t & !0xfff) as i64 + imm) as u64) + ((i1 >> 10) & 0xfff) as u64;
+                }
+                println!("{at:#x} -> {t:#x} {:?}", c.symbolicate(t).or_else(|| c.export_near(t)));
+            }
             return;
         }
         if args[3] == "locals" {

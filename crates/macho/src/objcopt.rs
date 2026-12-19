@@ -70,6 +70,19 @@ impl SelectorTable {
     }
 
     pub fn lookup(&self, cache: &Cache, name: &[u8]) -> Option<u64> {
+        self.lookup_index(cache, name).map(|(_, s)| s)
+    }
+
+    pub fn payload_start(&self) -> u64 {
+        let end = self.addr + 32 + 1024 + self.mask as u64 + 1 + self.cap as u64 * 5;
+        (end + 7) & !7
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.cap
+    }
+
+    pub fn lookup_index(&self, cache: &Cache, name: &[u8]) -> Option<(u32, u64)> {
         if name.is_empty() {
             return None;
         }
@@ -87,7 +100,7 @@ impl SelectorTable {
         let o = u32_at(&cache.read_range(offs + 4 * idx as u64, 4).ok()?, 0) as i32;
         let s = self.addr.wrapping_add(o as i64 as u64);
         let got = cache.read_range(s, name.len() + 1).ok()?;
-        (&got[..name.len()] == name && got[name.len()] == 0).then_some(s)
+        (&got[..name.len()] == name && got[name.len()] == 0).then_some((idx, s))
     }
 }
 

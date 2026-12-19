@@ -253,6 +253,17 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         266 | 336 => fail(uc, 1),
         97 => fail(uc, 1),
+        4 | 397 if matches!(arg(uc, 0), 1 | 2) => {
+            let (fd, buf, n) = (arg(uc, 0), arg(uc, 1), arg(uc, 2) as usize);
+            let mut b = vec![0u8; n.min(1 << 16)];
+            uc.mem_read(buf, &mut b).ok();
+            eprint!("[fd{fd}] {}", String::from_utf8_lossy(&b));
+            done(uc, n as u64)
+        }
+        169 if arg(uc, 1) == 0 && arg(uc, 3) >= 4 => {
+            uc.mem_write(arg(uc, 2), &0x0400_0001u32.to_le_bytes()).ok();
+            done(uc, 0)
+        }
         73 | 74 | 48 => done(uc, 0),
         339 => fail(uc, 9),
         _ => {

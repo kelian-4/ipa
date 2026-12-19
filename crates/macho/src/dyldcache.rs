@@ -60,6 +60,34 @@ fn walk_trie(b: &[u8], at: usize, prefix: String, base: u64, out: &mut Vec<(Stri
     }
 }
 
+fn walk_trie_ex(b: &[u8], at: usize, prefix: String, base: u64, out: &mut Vec<(String, u64)>, re: &mut Vec<(String, u64, String)>, depth: usize) {
+    if depth > 64 || at >= b.len() { return; }
+    let mut o = at;
+    let term = uleb(b, &mut o) as usize;
+    let after = o + term;
+    if term > 0 {
+        let flags = uleb(b, &mut o);
+        if flags & 0x8 == 0 {
+            let off = uleb(b, &mut o);
+            out.push((prefix.clone(), base + off));
+        } else {
+            let ordinal = uleb(b, &mut o);
+            let end = b[o..].iter().position(|&c| c == 0).map(|p| o + p).unwrap_or(b.len());
+            re.push((prefix.clone(), ordinal, String::from_utf8_lossy(&b[o..end]).into_owned()));
+        }
+    }
+    let mut o = after;
+    let Some(&n) = b.get(o) else { return };
+    o += 1;
+    for _ in 0..n {
+        let end = b[o..].iter().position(|&c| c == 0).map(|p| o + p).unwrap_or(b.len());
+        let edge = String::from_utf8_lossy(&b[o..end]).into_owned();
+        o = end + 1;
+        let next = uleb(b, &mut o) as usize;
+        walk_trie_ex(b, next, format!("{prefix}{edge}"), base, out, re, depth + 1);
+    }
+}
+
 fn u32at(b: &[u8], o: usize) -> Result<u32, CacheError> {
     b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or(CacheError::Format("en-tête tronqué"))
 }
@@ -278,6 +306,17 @@ impl Cache {
         let i = list.partition_point(|(a, _)| *a <= addr);
         let (a, n) = list.get(i.checked_sub(1)?)?;
         Some(format!("{n}+{:#x}", addr - a))
+    }
+
+    pub fn exports_ex(&self, image_addr: u64) -> Result<(Vec<(String, u64)>, Vec<(String, u64, String)>), CacheError> {
+        let head = self.read_range(image_addr, 0x10000)?;
+        let m = crate::MachO::parse(&head).map_err(|_| CacheError::Format("en-tête Mach-O illisible"))?;
+        let (off, size) = m.exports_trie.ok_or(CacheError::Format("pas de table d'exports"))?;
+        let le = m.segments.iter().find(|s| s.name == "__LINKEDIT").ok_or(CacheError::Format("pas de __LINKEDIT"))?;
+        let trie = self.read_range(le.vmaddr + (off as u64 - le.fileoff), size as usize)?;
+        let (mut out, mut re) = (Vec::new(), Vec::new());
+        walk_trie_ex(&trie, 0, String::new(), image_addr, &mut out, &mut re, 0);
+        Ok((out, re))
     }
 
     pub fn find_export(&self, image_path: &str, name: &str) -> Option<u64> {

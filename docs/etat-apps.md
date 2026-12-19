@@ -62,3 +62,10 @@ Services absents, court-circuités et à remplacer par de vrais services : le lo
 
 Limites : un seul thread (`pthread_create` ne lance rien), pas de Metal ni de CoreAnimation, pas de vrais services XPC. La prochaine étape est le chargement d'un binaire d'application (MobileNotes) lié aux frameworks du cache, puis UIKit et le rendu.
 
+
+
+Lancement natif d'une app (`ipart native-app <cache> <exécutable>`) : l'exécutable Mach-O est chargé par `native::load_exe` (segments, rebases, liaisons résolues par ordinal contre les exports du cache avec les ré-exports, initialiseurs `__init_offsets` et `__mod_init_func`). Le pilote exécute d'abord l'initialiseur de `libSystem`, puis, pour chaque image de la fermeture, le rappel `init` d'ObjC et ses initialiseurs, puis l'exécutable, puis `main`. Les références de sélecteurs de l'exécutable sont unifiées par `sel_registerName` avant son `init` ObjC, ce que dyld fait normalement au lancement. Les emplacements de variantes de fonctions du cache (table à l'offset 0x208 de l'en-tête) sont remplis au chargement des pages avec la dernière variante de chaque descripteur, c'est-à-dire la variante par défaut. Le cache est mappé par blocs de 4 Mo, car Unicorn plafonne le nombre de zones mémoire, et les adresses étiquetées (TBI) sont aliasées par fenêtres de 4 Mo. `_dyld_for_each_objc_class` et `_dyld_for_each_objc_protocol` lisent les tables de classes et de protocoles du cache (entrée : bit 0 = tête de doublons, décalage d'objet sur 47 bits à partir du bit 1, index d'image en tête).
+
+Services absents et leur échec documenté : `launchd` (les messages Mach vers un identifiant inconnu renvoient `MACH_SEND_INVALID_DEST`), `xpc_user_sessions_enabled` (renvoie faux), `notifyd` (`notify_*` échoue), `containermanagerd` (`container_init` renvoie 0), `logd`. `task_info(TASK_AUDIT_TOKEN)` renvoie un jeton fixe (pid 100, uid 501).
+
+Où s'arrête MobileNotes : tous les initialiseurs passent, `main` est atteint et `+[ICUIApplicationShim sharedInstance]` répond. L'arrêt a lieu à l'activation d'une connexion XPC, quand `libdispatch` initialise sa file de travail (`workq_open` et `kevent_workq`), que le noyau émulé ne fournit pas.

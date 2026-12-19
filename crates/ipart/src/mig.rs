@@ -68,6 +68,14 @@ pub fn pure(req: &[u8]) -> Vec<u8> {
             }
         }
         8000 | 8001 | 3410 => reply(req, 0, &[]),
+        3405 => match rd32(req, 32) {
+            15 => {
+                let mut o = 8u32.to_le_bytes().to_vec();
+                for v in [501u32, 501, 20, 501, 20, 100, 100_000, 1] { o.extend_from_slice(&v.to_le_bytes()); }
+                reply(req, 0, &o)
+            }
+            _ => reply(req, 4, &[]),
+        },
         3409 => reply_port(req, 0x1003),
         206 => reply_port(req, 0x2b03 + rd32(req, 32) * 0x100),
         3418 => reply_port(req, 0x3303 + rd32(req, 36) * 0x100),
@@ -82,6 +90,11 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
     let mut req = vec![0u8; size.clamp(24, 4096)];
     uc.mem_read(data, &mut req).ok();
     let id = rd32(&req, 20);
+    if !matches!(id, 200 | 206 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 8000 | 8001) {
+        if uc.get_data().log { eprintln!("[mig] id {id} taille={size} : service absent, destination invalide"); }
+        uc.get_data_mut().mig_unknown.push(id);
+        return 0x1000_0003;
+    }
     let rep = handle(uc, &req);
     if uc.get_data().log { eprintln!("[mig] id {id} taille={size} -> retcode={} taille réponse={}", rd32(&rep, 32) as i32, rep.len()); }
     uc.get_data_mut().mig_unknown.push(id);
@@ -92,6 +105,27 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task_info_request(flavor: u32) -> Vec<u8> {
+        let mut r = vec![0u8; 40];
+        r[4..8].copy_from_slice(&40u32.to_le_bytes());
+        r[20..24].copy_from_slice(&3405u32.to_le_bytes());
+        r[32..36].copy_from_slice(&flavor.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn task_info_renvoie_le_jeton_d_audit() {
+        let rep = pure(&task_info_request(15));
+        assert_eq!(rd32(&rep, 32), 0);
+        assert_eq!(rd32(&rep, 36), 8);
+        assert_eq!(rd32(&rep, 36 + 4 + 5 * 4), 100);
+    }
+
+    #[test]
+    fn task_info_refuse_les_autres_flavors() {
+        assert_eq!(rd32(&pure(&task_info_request(99)), 32), 4);
+    }
 
     fn host_info_request(flavor: u32) -> Vec<u8> {
         let mut r = vec![0u8; 40];
