@@ -69,3 +69,13 @@ Lancement natif d'une app (`ipart native-app <cache> <exécutable>`) : l'exécut
 Services absents et leur échec documenté : `launchd` (les messages Mach vers un identifiant inconnu renvoient `MACH_SEND_INVALID_DEST`), `xpc_user_sessions_enabled` (renvoie faux), `notifyd` (`notify_*` échoue), `containermanagerd` (`container_init` renvoie 0), `logd`. `task_info(TASK_AUDIT_TOKEN)` renvoie un jeton fixe (pid 100, uid 501).
 
 Où s'arrête MobileNotes : tous les initialiseurs passent, `main` est atteint et `+[ICUIApplicationShim sharedInstance]` répond. L'arrêt a lieu à l'activation d'une connexion XPC, quand `libdispatch` initialise sa file de travail (`workq_open` et `kevent_workq`), que le noyau émulé ne fournit pas.
+
+
+Lancement natif de MobileNotes, état au 19 décembre 2026 :
+- Franchi : indicateurs de support libpthread (`bsdthread_register` renvoie 0x4000007f, masque requis 0x4000001e), kqueue et kevent sans événement, minuteries Mach (`mk_timer_*`), `mach_port_type`, `task_info` (jeton d'audit).
+- Services absents, avec réponse documentée : envois XPC synchrones (erreur « connexion invalide »), `__xpc_look_up_endpoint` (renvoie NULL), `BKSDisplayServicesStart` (sans effet), cfprefsd, launchd.
+- Système de fichiers virtuel (`vfs.rs`) : le bundle de l'app sous `/Applications/<app>.app`, un bac à sable inscriptible pour `/var` et `/tmp` (`IPART_VFS_DATA`), `/dev`, et une racine optionnelle pour un volume système extrait (`IPART_VFS_ROOT`). Sans cette racine, les plists et ressources des frameworks système sont absents.
+- libdyld : `NSVersionOfLinkTimeLibrary` et `NSVersionOfRunTimeLibrary` lus dans les vraies commandes de chargement, `dlopen`, `dlsym`, `dlclose`, `dlerror`. `dlopen` ne charge pas une image du cache qui n'est pas déjà initialisée.
+- libobjc : `imp_implementationWithBlock`, `imp_getBlock`, `imp_removeBlock` réécrits, car `libobjc-trampolines.dylib` n'est pas dans le cache. Un stub par bloc, les blocs de pile sont copiés par le vrai `_Block_copy`.
+- Où ça s'arrête : `UIApplicationMain` appelle `-[UISApplicationSupportClient applicationInitializationContextWithParameters:]`, qui attend la réponse de SpringBoard par XPC. Sans réponse, BoardServices réessaie (≈10 000 envois) jusqu'à épuisement du budget d'instructions.
+- Reste pour afficher Notes : répondre côté FrontBoard (contexte d'initialisation, scène, configuration d'écran), appeler des méthodes Objective-C du guest depuis l'hôte (arrêt et reprise de l'émulation), puis recevoir les commits de CoreAnimation (serveur de rendu) ou lire l'arbre de calques pour le dessiner.

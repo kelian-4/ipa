@@ -17,6 +17,7 @@ mod car;
 mod res;
 mod symboles_libres;
 mod native;
+mod vfs;
 mod kernel;
 mod isa;
 mod mig;

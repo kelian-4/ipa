@@ -42,6 +42,11 @@ pub struct NativeHost {
     pub svc_count: u64,
     pub variant_slots: HashMap<u64, u64>,
     pub mapped_chunks: std::collections::HashSet<u64>,
+    pub vfs: crate::vfs::Vfs,
+    pub exe_guest: String,
+    pub imp_next: u64,
+    pub imp_retour: u64,
+    pub imp_pile: Vec<u64>,
     pub class_tables: [Option<macho::objcopt::SelectorTable>; 2],
     pub backing: Vec<(u64, u64, Box<[u8]>)>,
     pub cb_stub: u64,
@@ -174,7 +179,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), imp_next: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -390,6 +395,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     for d in &m.dylibs { println!("  dép : {d}"); }
     let init = m.segments.iter().flat_map(|g| g.sections.iter()).find(|x| x.sectname == "__init_offsets").map(|x| (x.addr, x.size));
     let mut uc = new(cache)?;
+    uc.get_data_mut().vfs = crate::vfs::Vfs::new(app);
     let Some((ia, isz)) = init else { println!("pas d'__init_offsets"); return Ok(()) };
     let mut offs = Vec::new();
     for i in 0..isz / 4 {
@@ -450,6 +456,31 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     }
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfLinkTimeLibrary", version_edition_liens);
+    interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_imp_implementationWithBlock", imp_depuis_bloc);
+    interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_imp_getBlock", |uc| {
+        let imp = uc.reg_read(R::X0).unwrap_or(0);
+        let bloc = if (IMP_REGION..IMP_REGION + IMP_TAILLE).contains(&imp) { rd64(uc, imp + 16) } else { 0 };
+        ret_const(uc, bloc)
+    });
+    interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_imp_removeBlock", |uc| {
+        let imp = uc.reg_read(R::X0).unwrap_or(0);
+        ret_const(uc, (IMP_REGION..IMP_REGION + IMP_TAILLE).contains(&imp) as u64)
+    });
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlopen", dlopen_nu);
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlopen_preflight", |uc| {
+        let p = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+        let present = uc.get_data().cache.image(&p).is_some();
+        ret_const(uc, present as u64)
+    });
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlsym", dlsym_nu);
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlclose", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlerror", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfRunTimeLibrary", version_execution);
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply_sync", xpc_connexion_invalide);
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "__xpc_look_up_endpoint", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", "_BKSDisplayServicesStart", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply", |uc| ret_const(uc, 0));
     for name in ["__os_feature_enabled_simple_impl", "__os_feature_enabled_impl"] {
         interpose(&mut uc, "/usr/lib/system/libsystem_featureflags.dylib", name, |uc| ret_const(uc, 0));
     }
@@ -487,7 +518,13 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     })?;
     let ret = HEAP_BASE + HEAP_SIZE - 0x1000;
     uc.mem_write(ret, &0xd420_0000u32.to_le_bytes())?;
-    let exe = "/Applications/MobileNotes.app/MobileNotes";
+    let exe_chemin = app.map(|p| {
+        let nom = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let dossier = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+        format!("/Applications/{dossier}/{nom}")
+    }).unwrap_or_default();
+    let exe = exe_chemin.as_str();
+    uc.get_data_mut().exe_guest = exe_chemin.clone();
     let apple_strs = [
         format!("executable_path={exe}"),
         "stack_guard=0x3a7f19c2d4e5b600".to_string(),
@@ -707,6 +744,146 @@ pub fn call_with_writable_tpro_memory(uc: &mut Nu<'_>) -> Option<u64> {
     Some(macho::dyldcache::pac_strip(func))
 }
 
+const IMP_REGION: u64 = STUB_PAGE + 0x1_0000;
+const IMP_TAILLE: u64 = 0x1_0000;
+
+fn creer_imp(uc: &mut Nu<'_>, bloc: u64) -> u64 {
+    if uc.get_data().imp_next == 0 {
+        if map_backed(uc, IMP_REGION, IMP_TAILLE, Prot::ALL).is_err() {
+            uc.mem_protect(IMP_REGION, IMP_TAILLE, Prot::ALL).ok();
+        }
+        uc.get_data_mut().imp_next = IMP_REGION;
+    }
+    let a = uc.get_data().imp_next;
+    if a + 32 > IMP_REGION + IMP_TAILLE {
+        return 0;
+    }
+    uc.get_data_mut().imp_next = a + 32;
+    let mut code = [0u8; 24];
+    for (i, mot) in [0xAA0003E1u32, 0x58000060, 0xF9400810, 0xD61F0200].into_iter().enumerate() {
+        code[i * 4..i * 4 + 4].copy_from_slice(&mot.to_le_bytes());
+    }
+    code[16..24].copy_from_slice(&bloc.to_le_bytes());
+    uc.mem_write(a, &code).ok();
+    a
+}
+
+fn imp_depuis_bloc(uc: &mut Nu<'_>) -> Option<u64> {
+    let bloc = uc.reg_read(R::X0).unwrap_or(0);
+    let blocs = "/usr/lib/system/libsystem_blocks.dylib";
+    let pile = uc.get_data().cache.find_export(blocs, "__NSConcreteStackBlock").unwrap_or(1);
+    if rd64(uc, bloc) != pile {
+        let imp = creer_imp(uc, bloc);
+        return ret_const(uc, imp);
+    }
+    let copie = uc.get_data().cache.find_export(blocs, "__Block_copy")?;
+    if uc.get_data().imp_retour == 0 {
+        let stub = STUB_PAGE + 0x400;
+        if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() {
+            uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok();
+        }
+        let idx = uc.get_data().handlers.len();
+        uc.get_data_mut().handlers.push(("imp-apres-copie".into(), imp_apres_copie));
+        uc.mem_write(stub, &(0xd400_0001u32 | ((0x7000 + idx as u32) << 5)).to_le_bytes()).ok();
+        uc.get_data_mut().imp_retour = stub;
+    }
+    let (lr, retour) = (uc.reg_read(R::LR).unwrap_or(0), uc.get_data().imp_retour);
+    uc.get_data_mut().imp_pile.push(lr);
+    uc.reg_write(R::LR, retour).ok();
+    Some(copie)
+}
+
+fn imp_apres_copie(uc: &mut Nu<'_>) -> Option<u64> {
+    let copie = uc.reg_read(R::X0).unwrap_or(0);
+    let imp = creer_imp(uc, copie);
+    uc.reg_write(R::X0, imp).ok();
+    uc.get_data_mut().imp_pile.pop()
+}
+
+fn dlopen_nu(uc: &mut Nu<'_>) -> Option<u64> {
+    let p = uc.reg_read(R::X0).unwrap_or(0);
+    if p == 0 {
+        return ret_const(uc, uc.get_data().exe.as_ref().map(|e| e.mh).unwrap_or(1));
+    }
+    let chemin = String::from_utf8_lossy(&read_cstr(uc, p)).to_string();
+    let adresse = uc.get_data().cache.image(&chemin).map(|i| i.addr);
+    let charge = adresse.is_some_and(|a| uc.get_data().dyld_images.contains(&a));
+    if uc.get_data().log {
+        eprintln!("[dlopen] {chemin} -> {}", match (adresse, charge) { (Some(_), true) => "déjà chargée", (Some(_), false) => "dans le cache, non initialisée", _ => "absente" });
+    }
+    ret_const(uc, adresse.unwrap_or(0))
+}
+
+fn dlsym_nu(uc: &mut Nu<'_>) -> Option<u64> {
+    let (poignee, nom) = (uc.reg_read(R::X0).unwrap_or(0), String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X1).unwrap_or(0))).to_string());
+    let symbole = format!("_{nom}");
+    let cible = uc.get_data().cache.images.iter().find(|i| i.addr == poignee).map(|i| i.path.clone());
+    let trouve = match cible {
+        Some(chemin) => uc.get_data().cache.find_export(&chemin, &symbole),
+        None => {
+            let chemins: Vec<String> = uc.get_data().dyld_images.iter().filter_map(|a| uc.get_data().cache.images.iter().find(|i| i.addr == *a).map(|i| i.path.clone())).collect();
+            chemins.iter().find_map(|c| uc.get_data().cache.find_export(c, &symbole))
+        }
+    };
+    if uc.get_data().log {
+        eprintln!("[dlsym] {nom} -> {}", trouve.map(|a| format!("{a:#x}")).unwrap_or_else(|| "absent".into()));
+    }
+    ret_const(uc, trouve.unwrap_or(0))
+}
+
+fn version_dylib(donnees: &[u8], nom: &str, identifiant: bool) -> u32 {
+    let lire = |o: usize| donnees.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let Some(ncmds) = lire(16) else { return u32::MAX };
+    let mut off = 32usize;
+    for _ in 0..ncmds {
+        let (Some(cmd), Some(taille)) = (lire(off), lire(off + 4)) else { break };
+        let retenu = if identifiant { cmd == 0xd } else { matches!(cmd, 0xc | 0x8000_0018 | 0x8000_001f | 0x8000_0023) };
+        if retenu {
+            let (Some(debut), Some(version)) = (lire(off + 8), lire(off + 16)) else { break };
+            let brut = donnees.get(off + debut as usize..).unwrap_or(&[]);
+            let chemin = String::from_utf8_lossy(brut.split(|b| *b == 0).next().unwrap_or(&[])).to_string();
+            let feuille = chemin.rsplit('/').next().unwrap_or("");
+            if feuille == nom || feuille.starts_with(&format!("{nom}.")) || feuille.starts_with(&format!("lib{nom}.")) {
+                return version;
+            }
+        }
+        off += taille as usize;
+        if taille == 0 {
+            break;
+        }
+    }
+    u32::MAX
+}
+
+fn version_edition_liens(uc: &mut Nu<'_>) -> Option<u64> {
+    let nom = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+    let mh = uc.get_data().exe.as_ref().map(|e| e.mh).unwrap_or(0);
+    let mut entete = vec![0u8; 0x4000];
+    if mh != 0 {
+        uc.mem_read(mh, &mut entete).ok();
+    }
+    let v = if mh == 0 { u32::MAX } else { version_dylib(&entete, &nom, false) };
+    ret_const(uc, v as u64)
+}
+
+fn version_execution(uc: &mut Nu<'_>) -> Option<u64> {
+    let nom = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+    let adresses: Vec<u64> = uc.get_data().cache.images.iter().filter(|i| i.path.rsplit('/').next() == Some(nom.as_str())).map(|i| i.addr).collect();
+    let mut v = u32::MAX;
+    for a in adresses {
+        if let Ok(h) = header(&uc.get_data().cache, a) {
+            v = version_dylib(&h, &nom, true);
+            break;
+        }
+    }
+    ret_const(uc, v as u64)
+}
+
+fn xpc_connexion_invalide(uc: &mut Nu<'_>) -> Option<u64> {
+    let erreur = uc.get_data().cache.find_export("/usr/lib/system/libxpc.dylib", "__xpc_error_connection_invalid").unwrap_or(0);
+    ret_const(uc, erreur)
+}
+
 fn ret_const(uc: &mut Nu<'_>, v: u64) -> Option<u64> {
     uc.reg_write(R::X0, v).ok();
     None
@@ -734,7 +911,7 @@ fn objc_opt_field(uc: &Nu<'_>, off: u64) -> u64 {
     c.base() + u64::from_le_bytes(b[..8].try_into().unwrap())
 }
 
-fn read_cstr(uc: &Nu<'_>, p: u64) -> Vec<u8> {
+pub fn read_cstr(uc: &Nu<'_>, p: u64) -> Vec<u8> {
     let mut name = Vec::new();
     let mut b = [0u8; 1];
     while name.len() < 4096 && uc.mem_read(p + name.len() as u64, &mut b).is_ok() && b[0] != 0 {
@@ -970,7 +1147,9 @@ pub fn install_dyld(uc: &mut Nu<'_>) {
         ("__dyld_get_image_vmaddr_slide", |uc| ret_const(uc, 0)),
         ("__NSGetExecutablePath", |uc| {
             let (buf, size_p) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
-            let path = b"/private/var/containers/Bundle/Application/native/native.app/native\0";
+            let mut octets = if uc.get_data().exe_guest.is_empty() { b"/private/var/containers/Bundle/Application/native/native.app/native".to_vec() } else { uc.get_data().exe_guest.clone().into_bytes() };
+            octets.push(0);
+            let path = octets.as_slice();
             let mut cap = [0u8; 4];
             uc.mem_read(size_p, &mut cap).ok();
             uc.mem_write(size_p, &(path.len() as u32).to_le_bytes()).ok();
@@ -1161,5 +1340,49 @@ mod tests {
     #[test]
     fn unrelated_words_are_left_alone() {
         assert_eq!(lowered(0xaa0c_194a), 0xaa0c_194a);
+    }
+}
+
+#[cfg(test)]
+mod tests_versions {
+    use super::version_dylib;
+
+    fn entete(commandes: &[(u32, &str, u32)]) -> Vec<u8> {
+        let mut corps = vec![];
+        for (cmd, chemin, version) in commandes {
+            let taille = (24 + chemin.len() + 1).next_multiple_of(8);
+            let mut c = vec![0u8; taille];
+            c[0..4].copy_from_slice(&cmd.to_le_bytes());
+            c[4..8].copy_from_slice(&(taille as u32).to_le_bytes());
+            c[8..12].copy_from_slice(&24u32.to_le_bytes());
+            c[16..20].copy_from_slice(&version.to_le_bytes());
+            c[24..24 + chemin.len()].copy_from_slice(chemin.as_bytes());
+            corps.extend_from_slice(&c);
+        }
+        let mut h = vec![0u8; 32];
+        h[16..20].copy_from_slice(&(commandes.len() as u32).to_le_bytes());
+        h.extend_from_slice(&corps);
+        h
+    }
+
+    #[test]
+    fn trouve_la_version_d_une_dependance_par_son_nom_court() {
+        let h = entete(&[(0xc, "/usr/lib/libSystem.B.dylib", 0x4e0100), (0xc, "/System/Library/Frameworks/UIKit.framework/UIKit", 0x1234_5678)]);
+        assert_eq!(version_dylib(&h, "UIKit", false), 0x1234_5678);
+        assert_eq!(version_dylib(&h, "System", false), 0x4e0100);
+    }
+
+    #[test]
+    fn renvoie_moins_un_quand_la_bibliotheque_est_absente() {
+        let h = entete(&[(0xc, "/usr/lib/libSystem.B.dylib", 1)]);
+        assert_eq!(version_dylib(&h, "UIKit", false), u32::MAX);
+    }
+
+    #[test]
+    fn distingue_l_identifiant_des_dependances() {
+        let h = entete(&[(0xd, "/System/Library/Frameworks/UIKit.framework/UIKit", 7), (0xc, "/System/Library/Frameworks/Foundation.framework/Foundation", 9)]);
+        assert_eq!(version_dylib(&h, "UIKit", true), 7);
+        assert_eq!(version_dylib(&h, "UIKit", false), u32::MAX);
+        assert_eq!(version_dylib(&h, "Foundation", false), 9);
     }
 }

@@ -8,18 +8,18 @@ const PORT_TASK: u64 = 0x103;
 const PORT_THREAD: u64 = 0x203;
 const PORT_HOST: u64 = 0x303;
 
-fn arg(uc: &Nu<'_>, i: usize) -> u64 {
+pub fn arg(uc: &Nu<'_>, i: usize) -> u64 {
     let regs = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7];
     uc.reg_read(regs[i]).unwrap_or(0)
 }
 
-fn done(uc: &mut Nu<'_>, v: u64) {
+pub fn done(uc: &mut Nu<'_>, v: u64) {
     uc.reg_write(R::X0, v).ok();
     let nzcv = uc.reg_read(R::NZCV).unwrap_or(0) & !(1 << 29);
     uc.reg_write(R::NZCV, nzcv).ok();
 }
 
-fn fail(uc: &mut Nu<'_>, errno: u64) {
+pub fn fail(uc: &mut Nu<'_>, errno: u64) {
     if uc.get_data().log { eprintln!("[échec] errno={errno} x16={:#x} pc={:#x}", uc.reg_read(R::X16).unwrap_or(0), uc.reg_read(R::PC).unwrap_or(0)); }
     uc.reg_write(R::X0, errno).ok();
     let nzcv = uc.reg_read(R::NZCV).unwrap_or(0) | (1 << 29);
@@ -121,6 +121,17 @@ pub fn svc(uc: &mut Nu<'_>) {
                 done(uc, t)
             }
             -26 => done(uc, 0x1003),
+            -91 => {
+                let n = uc.get_data().next_port;
+                uc.get_data_mut().next_port += 0x100;
+                done(uc, n)
+            }
+            -95..=-92 => done(uc, 0),
+            -76 => {
+                let p = arg(uc, 2);
+                let _ = uc.mem_write(p, &0x30000u32.to_le_bytes());
+                done(uc, 0)
+            }
             -27 => done(uc, PORT_THREAD),
             -28 => done(uc, PORT_TASK),
             -29 => done(uc, PORT_HOST),
@@ -132,10 +143,17 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         return;
     }
+    if crate::vfs::appel(uc, n as u64) {
+        return;
+    }
     match n {
         20 => done(uc, 100),
         24 | 25 | 43 | 47 => done(uc, 501),
         327 => done(uc, 0),
+        366 => done(uc, 0x4000_007f),
+        362 => done(uc, 0x3f0),
+        363 | 369 | 374 | 375 => done(uc, 0),
+        367 | 368 => done(uc, 0),
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }
@@ -236,7 +254,7 @@ pub fn svc(uc: &mut Nu<'_>) {
             }
             uc.emu_stop().ok();
         }
-        5 | 338 | 340 | 190 | 33 | 189 | 220 => fail(uc, 2),
+        190 | 189 | 220 => fail(uc, 2),
         336 if arg(uc, 0) == 2 && matches!((arg(uc, 2), arg(uc, 5)), (13, 64..) | (17, 56..)) => {
             let (buf, flavor) = (arg(uc, 4), arg(uc, 2));
             let size = if flavor == 13 { 64usize } else { 56 };
