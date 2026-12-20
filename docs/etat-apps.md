@@ -87,3 +87,12 @@ Suite du lancement natif de Notes (point du 20 décembre) :
 - Notes passe `NoteContext` et construit son stockage Core Data, puis s'arrête sur « Cannot create an NSPersistentStoreCoordinator with a nil model » : le modèle `.momd` de `NotesShared` est une ressource du volume système.
 - Le workflow `apps-systeme` accepte une entrée `ressources` (frameworks dont on copie les modèles, plists, chaînes, nibs, catalogues, polices) ; le résultat se monte avec `IPART_VFS_ROOT` sur le dossier `os/`.
 - Outils : `IPART_NATIVE_EXC=1` affiche nom, raison et pile de la première exception Objective-C ; `IPART_NATIVE_DUMPCLASS` liste les méthodes d'une classe ; le binaire release est environ trois fois plus rapide que le debug.
+
+
+Complément (suite du démarrage natif de Notes) :
+- Système de fichiers virtuel : les ancêtres des montages existent, les binaires du cache existent comme fichiers vides, `/etc/passwd` et `/etc/group` sont fournis (utilisateur `mobile`, uid 501), `statfs64`, `guarded_open_np`, `guarded_close_np`, `guarded_pwrite_np`, `ftruncate`, `fsync` et `futimes` sont pris en charge, et `O_CREAT` en lecture seule crée le fichier.
+- Fils de travail : les demandes `workq_kernreturn` sont mémorisées. Aux points d'attente (`ulock_wait`, `psynch`), le vrai `_dispatch_worker_thread2` s'exécute sur le même fil, avec sauvegarde et restauration des registres.
+- Images : `_dyld_image_path_containing_address`, `_dyld_image_header_containing_address`, `dladdr` et `_class_getImageName` s'appuient sur les plages de segments de chaque image du cache.
+- Mémoire : `madvise(MADV_ZERO)` remet la plage à zéro (l'allocateur xzone en dépend), et un `vm_allocate` à adresse fixe échoue si la plage est occupée.
+- Ressources : `IPART_VFS_ROOT` pointe vers le volume système extrait, et l'entrée `ressources` du workflow `apps-systeme` choisit les frameworks à extraire. `IPART_NATIVE_DUMP=adresse:mots` affiche de la mémoire à l'arrêt.
+- État : Notes ouvre son magasin Core Data, puis s'arrête sur `NSCache setObject:forKey:cost:` avec une valeur nil pour la clé `folder` (image système introuvable, ressources SFSymbols manquantes).

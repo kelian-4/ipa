@@ -44,6 +44,11 @@ pub struct NativeHost {
     pub mapped_chunks: std::collections::HashSet<u64>,
     pub vfs: crate::vfs::Vfs,
     pub exe_guest: String,
+    pub demandes: Vec<u64>,
+    pub contextes: Vec<ContexteAttente>,
+    pub reprise_stub: u64,
+    pub travailleur: u64,
+    pub plages_images: Vec<(u64, u64, usize)>,
     pub imp_next: u64,
     pub exception_en_attente: u64,
     pub imp_retour: u64,
@@ -180,7 +185,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], contextes: vec![], reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -397,6 +402,8 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     let init = m.segments.iter().flat_map(|g| g.sections.iter()).find(|x| x.sectname == "__init_offsets").map(|x| (x.addr, x.size));
     let mut uc = new(cache)?;
     uc.get_data_mut().vfs = crate::vfs::Vfs::new(app);
+    let chemins: Vec<String> = uc.get_data().cache.images.iter().map(|i| i.path.clone()).collect();
+    uc.get_data_mut().vfs.declarer_virtuels(chemins);
     let Some((ia, isz)) = init else { println!("pas d'__init_offsets"); return Ok(()) };
     let mut offs = Vec::new();
     for i in 0..isz / 4 {
@@ -456,12 +463,21 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     for name in ["_notify_check", "_notify_post", "_notify_set_state", "_notify_get_state", "_notify_register_check", "_notify_register_dispatch", "_notify_register_mach_port", "_notify_monitor_file", "_notify_register_plain", "_notify_register_signal", "_notify_register_file_descriptor", "_notify_peek", "_notify_simple_post"] {
         interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 1_000_000));
     }
+    installer_planificateur(&mut uc);
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_create_or_lookup_app_group_path_by_app_group_identifier", |uc| chemin_conteneur(uc, "/private/var/mobile/Containers/Shared/AppGroup"));
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_system_group_path_for_identifier", |uc| chemin_conteneur(uc, "/private/var/containers/Shared/SystemGroup"));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfLinkTimeLibrary", version_edition_liens);
     interpose(&mut uc, UIKIT_SERVICES, "-[UISApplicationSupportClient applicationInitializationContextWithParameters:]", contexte_initialisation);
+    interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_class_getImageName", dyld_chemin_image);
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSAssertion acquireWithError:]", |uc| {
+        let erreur = uc.reg_read(R::X2).unwrap_or(0);
+        if erreur != 0 {
+            uc.mem_write(erreur, &0u64.to_le_bytes()).ok();
+        }
+        ret_const(uc, 0)
+    });
     interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_imp_implementationWithBlock", imp_depuis_bloc);
     if std::env::var("IPART_NATIVE_EXC").is_ok() {
         interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_objc_exception_throw", |uc| {
@@ -565,12 +581,13 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     }
     uc.mem_write(argv, &ptrs[0].to_le_bytes())?;
     let env_strs = HEAP_BASE + 0x800;
-    let vars: [&[u8]; 5] = [
+    let vars: [&[u8]; 6] = [
         b"OS_ACTIVITY_MODE=disable\0",
         b"HOME=/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001\0",
         b"CFFIXED_USER_HOME=/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001\0",
         b"TMPDIR=/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/tmp/\0",
         b"USER=mobile\0",
+        b"IPHONE_SHARED_RESOURCES_DIRECTORY=/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001\0",
     ];
     let mut at = env_strs;
     for (i, v) in vars.iter().enumerate() {
@@ -616,6 +633,15 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         let r = uc.emu_start(f, ret, 0, budget);
         let ok = uc.reg_read(R::PC)? == ret;
         println!("arrêt : {r:?} pc={:#x} lr={:#x} x0={:#x}", uc.reg_read(R::PC)?, uc.reg_read(R::LR)?, uc.reg_read(R::X0)?);
+        if let Ok(d) = std::env::var("IPART_NATIVE_DUMP") {
+            for t in d.split(',') {
+                let (a, n) = t.split_once(':').unwrap_or((t, "8"));
+                let a = u64::from_str_radix(a.trim_start_matches("0x"), 16).unwrap_or(0);
+                let n: u64 = n.parse().unwrap_or(8);
+                let mots: Vec<String> = (0..n).map(|i| format!("{:#x}", rd64(uc, a + i * 8))).collect();
+                println!("[dump] {a:#x}: {}", mots.join(" "));
+            }
+        }
         if !ok { print_stack(uc); }
         Ok(ok)
     };
@@ -1300,9 +1326,170 @@ pub fn dyld_get_image_name(uc: &mut Nu<'_>) -> Option<u64> {
     ret_const(uc, p)
 }
 
+fn image_contenant(uc: &mut Nu<'_>, adresse: u64) -> Option<(String, u64)> {
+    if let Some(e) = &uc.get_data().exe {
+        if adresse >= e.mh && adresse < e.mh + 0x1000_0000 {
+            let h = uc.get_data();
+            return Some((h.exe_guest.clone(), e.mh));
+        }
+    }
+    if uc.get_data().plages_images.is_empty() {
+        let mut plages = Vec::new();
+        let h = uc.get_data();
+        for (i, img) in h.cache.images.iter().enumerate() {
+            let Ok(tete) = h.cache.read_range(img.addr, 0x2000) else { continue };
+            let Ok(m) = macho::MachO::parse(&tete) else { continue };
+            for seg in m.segments.iter().filter(|g| g.vmsize > 0 && g.name != "__PAGEZERO") {
+                plages.push((seg.vmaddr, seg.vmaddr + seg.vmsize, i));
+            }
+        }
+        plages.sort();
+        uc.get_data_mut().plages_images = plages;
+    }
+    let h = uc.get_data();
+    let k = h.plages_images.partition_point(|p| p.0 <= adresse).checked_sub(1)?;
+    let (_, fin, i) = h.plages_images[k];
+    if adresse >= fin {
+        return None;
+    }
+    let image = &h.cache.images[i];
+    Some((image.path.clone(), image.addr))
+}
+
+pub struct ContexteAttente {
+    regs: [u64; 31],
+    sp: u64,
+    pc: u64,
+    nzcv: u64,
+    tsd: Vec<u8>,
+}
+
+const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
+
+const TSD_DISPATCH_DEBUT: u64 = 20;
+const TSD_DISPATCH_FIN: u64 = 30;
+
+pub fn demander_fil(uc: &mut Nu<'_>, nombre: u64, priorite: u64) {
+    let h = uc.get_data_mut();
+    for _ in 0..nombre.min(64) {
+        h.demandes.push(priorite);
+    }
+}
+
+fn lancer_travailleur(uc: &mut Nu<'_>, priorite: u64, sp: u64) -> Option<u64> {
+    let (stub, travailleur) = (uc.get_data().reprise_stub, uc.get_data().travailleur);
+    uc.reg_write(R::X0, priorite).ok();
+    uc.reg_write(R::LR, stub).ok();
+    uc.reg_write(R::SP, sp).ok();
+    Some(travailleur)
+}
+
+pub fn planifier(uc: &mut Nu<'_>) -> bool {
+    if uc.get_data().demandes.is_empty() || uc.get_data().reprise_stub == 0 {
+        return false;
+    }
+    if uc.get_data().travailleur == 0 {
+        let a = uc.get_data().cache.find_symbol("/usr/lib/system/libdispatch.dylib", "__dispatch_worker_thread2").unwrap_or(0);
+        if a == 0 {
+            return false;
+        }
+        uc.get_data_mut().travailleur = a;
+    }
+    crate::kernel::fail(uc, 4);
+    let mut regs = [0u64; 31];
+    for (v, r) in regs.iter_mut().zip(REGISTRES) {
+        *v = uc.reg_read(r).unwrap_or(0);
+    }
+    let sp = uc.reg_read(R::SP).unwrap_or(0);
+    let pc = uc.reg_read(R::PC).unwrap_or(0);
+    let nzcv = uc.reg_read(R::NZCV).unwrap_or(0);
+    let base = TSD_BASE;
+    let mut tsd = vec![0u8; ((TSD_DISPATCH_FIN - TSD_DISPATCH_DEBUT) * 8) as usize];
+    uc.mem_read(base + TSD_DISPATCH_DEBUT * 8, &mut tsd).ok();
+    uc.mem_write(base + TSD_DISPATCH_DEBUT * 8, &vec![0u8; tsd.len()]).ok();
+    uc.get_data_mut().contextes.push(ContexteAttente { regs, sp, pc, nzcv, tsd });
+    let priorite = uc.get_data_mut().demandes.remove(0);
+    if uc.get_data().log {
+        eprintln!("[fil] travailleur coopératif pp={priorite:#x} depuis pc={pc:#x}");
+    }
+    let nouveau_sp = (sp.wrapping_sub(0x400)) & !0xf;
+    if let Some(a) = lancer_travailleur(uc, priorite, nouveau_sp) {
+        uc.reg_write(R::PC, a).ok();
+    }
+    true
+}
+
+fn reprise_attente(uc: &mut Nu<'_>) -> Option<u64> {
+    if !uc.get_data().demandes.is_empty() {
+        let priorite = uc.get_data_mut().demandes.remove(0);
+        let sp = uc.get_data().contextes.last().map_or(0, |c| (c.sp.wrapping_sub(0x400)) & !0xf);
+        return lancer_travailleur(uc, priorite, sp);
+    }
+    let c = uc.get_data_mut().contextes.pop()?;
+    for (r, v) in REGISTRES.into_iter().zip(c.regs.iter()) {
+        uc.reg_write(r, *v).ok();
+    }
+    uc.reg_write(R::SP, c.sp).ok();
+    uc.reg_write(R::NZCV, c.nzcv).ok();
+    uc.mem_write(TSD_BASE + TSD_DISPATCH_DEBUT * 8, &c.tsd).ok();
+    Some(c.pc)
+}
+
+fn installer_planificateur(uc: &mut Nu<'_>) {
+    let stub = STUB_PAGE + 0x800;
+    if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() {
+        uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok();
+    }
+    let idx = uc.get_data().handlers.len();
+    uc.get_data_mut().handlers.push(("reprise-attente".into(), reprise_attente));
+    uc.mem_write(stub, &(0xd400_0001u32 | ((0x7000 + idx as u32) << 5)).to_le_bytes()).ok();
+    uc.get_data_mut().reprise_stub = stub;
+}
+
+fn chaine_invite(uc: &mut Nu<'_>, texte: &str) -> u64 {
+    let p = heap_alloc(uc, texte.len() as u64 + 1);
+    uc.mem_write(p, texte.as_bytes()).ok();
+    uc.mem_write(p + texte.len() as u64, &[0]).ok();
+    p
+}
+
+pub fn dyld_chemin_image(uc: &mut Nu<'_>) -> Option<u64> {
+    let a = uc.reg_read(R::X0).unwrap_or(0) & 0x0000_007f_ffff_ffff;
+    let r = match image_contenant(uc, a) {
+        Some((chemin, _)) => chaine_invite(uc, &chemin),
+        None => 0,
+    };
+    if uc.get_data().log {
+        eprintln!("[dyld] image_path_containing {a:#x} -> {r:#x} {:?}", image_contenant(uc, a).map(|x| x.0));
+    }
+    ret_const(uc, r)
+}
+
+pub fn dyld_en_tete_image(uc: &mut Nu<'_>) -> Option<u64> {
+    let a = uc.reg_read(R::X0).unwrap_or(0) & 0x0000_007f_ffff_ffff;
+    let r = image_contenant(uc, a).map_or(0, |(_, base)| base);
+    ret_const(uc, r)
+}
+
+pub fn dladdr_nu(uc: &mut Nu<'_>) -> Option<u64> {
+    let (a, info) = (uc.reg_read(R::X0).unwrap_or(0) & 0x0000_007f_ffff_ffff, uc.reg_read(R::X1).unwrap_or(0));
+    let Some((chemin, base)) = image_contenant(uc, a) else { return ret_const(uc, 0) };
+    let nom = uc.get_data().cache.export_near(a);
+    let (fname, sname) = (chaine_invite(uc, &chemin), nom.as_ref().map_or(0, |n| chaine_invite(uc, n.split('+').next().unwrap_or(""))));
+    let mut out = [0u8; 32];
+    out[..8].copy_from_slice(&fname.to_le_bytes());
+    out[8..16].copy_from_slice(&base.to_le_bytes());
+    out[16..24].copy_from_slice(&sname.to_le_bytes());
+    uc.mem_write(info, &out).ok();
+    ret_const(uc, 1)
+}
+
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 16] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 19] = [
+        ("_dyld_image_path_containing_address", dyld_chemin_image),
+        ("_dyld_image_header_containing_address", dyld_en_tete_image),
+        ("_dladdr", dladdr_nu),
         ("__dyld_for_each_objc_class", |uc| for_each_objc(uc, 0)),
         ("__dyld_for_each_objc_protocol", |uc| for_each_objc(uc, 1)),
         ("__dyld_get_objc_selector", objc_selector),

@@ -23,6 +23,9 @@ pub struct Vfs {
     montages: Vec<(String, PathBuf, bool)>,
     ouverts: HashMap<u64, Ouvert>,
     prochain: u64,
+    ancetres: PathBuf,
+    virtuels: std::collections::HashSet<String>,
+    vide: PathBuf,
 }
 
 pub fn normaliser(chemin: &str) -> String {
@@ -78,7 +81,9 @@ impl Vfs {
             ("passwd", "root:*:0:0:System Administrator:/var/root:/bin/sh\nmobile:*:501:501:Mobile User:/var/mobile:/bin/sh\n_mobile:*:501:501:Mobile User:/var/mobile:/bin/sh\n"),
             ("group", "wheel:*:0:root\nmobile:*:501:\nstaff:*:20:root\n"),
         ] {
-            std::fs::write(etc.join(nom), contenu).ok();
+            if std::fs::read_to_string(etc.join(nom)).map_or(true, |c| c != contenu) {
+                std::fs::write(etc.join(nom), contenu).ok();
+            }
         }
         for guest in ["/private/etc", "/etc"] {
             montages.push((guest.to_string(), etc.clone(), false));
@@ -87,7 +92,15 @@ impl Vfs {
         if let Ok(racine) = std::env::var("IPART_VFS_ROOT") {
             montages.push(("/".into(), PathBuf::from(racine), false));
         }
-        Vfs { montages, ouverts: HashMap::new(), prochain: PREMIER_FD }
+        let ancetres = donnees.join(".ancetres");
+        std::fs::create_dir_all(&ancetres).ok();
+        let vide = donnees.join(".vide");
+        std::fs::write(&vide, b"").ok();
+        Vfs { montages, ouverts: HashMap::new(), prochain: PREMIER_FD, ancetres, virtuels: Default::default(), vide }
+    }
+
+    pub fn declarer_virtuels(&mut self, chemins: impl IntoIterator<Item = String>) {
+        self.virtuels.extend(chemins);
     }
 
     pub fn resoudre(&self, guest: &str) -> Option<(PathBuf, bool)> {
@@ -98,6 +111,14 @@ impl Vfs {
             if correspond && meilleur.is_none_or(|b| m.0.len() > b.0.len()) {
                 meilleur = Some(m);
             }
+        }
+        if g != "/" && meilleur.is_none_or(|m| m.0 == "/") && self.montages.iter().any(|m| m.0.starts_with(&format!("{g}/"))) {
+            let dossier = self.ancetres.join(g.trim_start_matches('/'));
+            std::fs::create_dir_all(&dossier).ok();
+            return Some((dossier, false));
+        }
+        if self.virtuels.contains(&g) && !meilleur.is_some_and(|m| m.1.join(g.get(m.0.len()..).unwrap_or("").trim_start_matches('/')).exists()) {
+            return Some((self.vide.clone(), false));
         }
         let m = meilleur?;
         let reste = if m.0 == "/" { &g[1..] } else { g.get(m.0.len()..).unwrap_or("").trim_start_matches('/') };
@@ -137,6 +158,44 @@ fn remplir_stat(m: &Metadata) -> [u8; 144] {
     b
 }
 
+pub fn remplir_statfs(monte_sur: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 2168];
+    b[0..4].copy_from_slice(&4096u32.to_le_bytes());
+    b[4..8].copy_from_slice(&1_048_576i32.to_le_bytes());
+    for (off, v) in [(8usize, 30_000_000u64), (16, 20_000_000), (24, 20_000_000), (32, 10_000_000), (40, 9_000_000)] {
+        b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    b[60..64].copy_from_slice(&24u32.to_le_bytes());
+    b[72..76].copy_from_slice(b"apfs");
+    let n = monte_sur.len().min(1023);
+    b[88..88 + n].copy_from_slice(&monte_sur.as_bytes()[..n]);
+    b[1112..1112 + 13].copy_from_slice(b"/dev/disk1s1\0");
+    b
+}
+
+fn systeme_de_fichiers(uc: &mut Nu<'_>, par_fd: bool) -> bool {
+    let tampon = arg(uc, 1);
+    let guest = if par_fd {
+        let fd = arg(uc, 0);
+        match uc.get_data().vfs.ouverts.get(&fd) {
+            Some(o) => o.guest.clone(),
+            None => return false,
+        }
+    } else {
+        let c = texte(uc, arg(uc, 0));
+        uc.get_data().vfs.absolu(AT_FDCWD, &c)
+    };
+    match uc.get_data().vfs.resoudre(&guest) {
+        Some((hote, _)) if hote.exists() => {
+            let monte = if guest.starts_with("/private/var") || guest.starts_with("/var") { "/private/var" } else { "/" };
+            uc.mem_write(tampon, &remplir_statfs(monte)).ok();
+            done(uc, 0);
+        }
+        _ => fail(uc, 2),
+    }
+    true
+}
+
 fn journal(uc: &Nu<'_>, op: &str, guest: &str, resultat: &str) {
     if uc.get_data().log {
         eprintln!("[vfs] {op} {guest} -> {resultat}");
@@ -144,8 +203,12 @@ fn journal(uc: &Nu<'_>, op: &str, guest: &str, resultat: &str) {
 }
 
 fn ouvrir(uc: &mut Nu<'_>, dirfd: i64, decal: usize) -> bool {
-    let chemin = texte(uc, arg(uc, decal));
-    let flags = arg(uc, decal + 1);
+    let (p, flags) = (arg(uc, decal), arg(uc, decal + 1));
+    ouvrir_chemin(uc, dirfd, p, flags)
+}
+
+fn ouvrir_chemin(uc: &mut Nu<'_>, dirfd: i64, chemin_ptr: u64, flags: u64) -> bool {
+    let chemin = texte(uc, chemin_ptr);
     let guest = uc.get_data().vfs.absolu(dirfd, &chemin);
     let Some((hote, inscriptible)) = uc.get_data().vfs.resoudre(&guest) else {
         journal(uc, "open", &guest, "absent");
@@ -173,6 +236,10 @@ fn ouvrir(uc: &mut Nu<'_>, dirfd: i64, decal: usize) -> bool {
     } else {
         let mut o = OpenOptions::new();
         o.read(acces != 1).write(acces != 0);
+        if acces == 0 && flags & 0x200 != 0 && !hote.exists() {
+            let mut c = OpenOptions::new();
+            c.write(true).create_new(true).open(&hote).ok();
+        }
         if acces != 0 {
             if flags & 0x200 != 0 {
                 if flags & 0x800 != 0 {
@@ -242,9 +309,9 @@ fn lire(uc: &mut Nu<'_>, positionnel: bool) -> bool {
     true
 }
 
-fn ecrire(uc: &mut Nu<'_>, positionnel: bool) -> bool {
-    let (fd, buf, n) = (arg(uc, 0), arg(uc, 1), arg(uc, 2) as usize);
-    let decalage = arg(uc, 3);
+fn ecrire(uc: &mut Nu<'_>, positionnel: bool, garde: usize) -> bool {
+    let (fd, buf, n) = (arg(uc, 0), arg(uc, 1 + garde), arg(uc, 2 + garde) as usize);
+    let decalage = arg(uc, 3 + garde);
     if !uc.get_data().vfs.ouverts.contains_key(&fd) {
         return false;
     }
@@ -271,6 +338,20 @@ fn ecrire(uc: &mut Nu<'_>, positionnel: bool) -> bool {
     };
     match resultat {
         Ok(()) => done(uc, n as u64),
+        Err(e) => fail(uc, errno(&e)),
+    }
+    true
+}
+
+fn tronquer(uc: &mut Nu<'_>) -> bool {
+    let (fd, taille) = (arg(uc, 0), arg(uc, 1));
+    let Some(o) = uc.get_data().vfs.ouverts.get(&fd) else { return false };
+    let r = match &o.fichier {
+        Some(f) => f.set_len(taille),
+        None => Err(io::Error::from_raw_os_error(21)),
+    };
+    match r {
+        Ok(()) => done(uc, 0),
         Err(e) => fail(uc, errno(&e)),
     }
     true
@@ -486,11 +567,26 @@ pub fn appel(uc: &mut Nu<'_>, n: u64) -> bool {
             let d = arg(uc, 0) as i32 as i64;
             ouvrir(uc, d, 1)
         }
-        6 | 399 => fermer(uc),
+        6 | 399 | 442 => fermer(uc),
+        441 => {
+            let (p, f) = (arg(uc, 0), arg(uc, 3));
+            ouvrir_chemin(uc, AT_FDCWD, p, f)
+        }
         3 | 396 => lire(uc, false),
         153 | 414 => lire(uc, true),
-        4 | 397 => ecrire(uc, false),
-        154 | 415 => ecrire(uc, true),
+        4 | 397 => ecrire(uc, false, 0),
+        154 | 415 => ecrire(uc, true, 0),
+        485 => ecrire(uc, false, 1),
+        486 => ecrire(uc, true, 1),
+        139 | 95 | 187 => {
+            let fd = arg(uc, 0);
+            if !uc.get_data().vfs.ouverts.contains_key(&fd) {
+                return false;
+            }
+            done(uc, 0);
+            true
+        }
+        201 => tronquer(uc),
         199 => positionner(uc),
         338 | 340 => {
             let c = texte(uc, arg(uc, 0));
@@ -505,6 +601,8 @@ pub fn appel(uc: &mut Nu<'_>, n: u64) -> bool {
             statistique(uc, g, t, lien)
         }
         339 => statistique_fd(uc),
+        345 => systeme_de_fichiers(uc, false),
+        346 => systeme_de_fichiers(uc, true),
         33 => {
             let c = texte(uc, arg(uc, 0));
             let g = uc.get_data().vfs.absolu(AT_FDCWD, &c);
@@ -544,6 +642,9 @@ mod tests {
             ],
             ouverts: HashMap::new(),
             prochain: PREMIER_FD,
+            ancetres: PathBuf::from("/tmp/ipart-test-ancetres"),
+            virtuels: Default::default(),
+            vide: PathBuf::from("/tmp/ipart-test-vide"),
         }
     }
 
@@ -598,5 +699,32 @@ mod tests {
             let (hote, _) = v.resoudre(guest).unwrap();
             assert!(std::fs::read_to_string(hote).unwrap().contains(attendu));
         }
+    }
+
+    #[test]
+    fn les_ancetres_des_montages_existent() {
+        let v = Vfs::new(None);
+        for guest in ["/private", "/private/var/mobile"] {
+            let (hote, _) = v.resoudre(guest).unwrap();
+            assert!(hote.is_dir(), "{guest}");
+        }
+    }
+
+    #[test]
+    fn statfs_a_la_taille_de_darwin() {
+        let b = remplir_statfs("/private/var");
+        assert_eq!(b.len(), 2168);
+        assert_eq!(&b[72..76], b"apfs");
+        assert_eq!(&b[88..100], b"/private/var");
+    }
+
+    #[test]
+    fn un_binaire_du_cache_existe_sans_fichier() {
+        let mut v = vfs();
+        v.declarer_virtuels(["/System/Library/PrivateFrameworks/Notes.framework/Notes".to_string()]);
+        let (hote, _) = v.resoudre("/System/Library/PrivateFrameworks/Notes.framework/Notes").unwrap();
+        assert_eq!(hote, PathBuf::from("/tmp/ipart-test-vide"));
+        let (autre, _) = v.resoudre("/System/Library/PrivateFrameworks/Autre.framework/Autre").unwrap();
+        assert_eq!(autre, PathBuf::from("/h/racine/System/Library/PrivateFrameworks/Autre.framework/Autre"));
     }
 }

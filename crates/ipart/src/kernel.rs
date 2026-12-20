@@ -27,14 +27,19 @@ pub fn fail(uc: &mut Nu<'_>, errno: u64) {
 }
 
 pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
-    alloc_pages_alignes(uc, size, hint, 0)
+    alloc_pages_alignes(uc, size, hint, 0, true)
 }
 
-pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64) -> Option<u64> {
+fn plage_occupee(uc: &Nu<'_>, debut: u64, taille: u64) -> bool {
+    uc.mem_regions().is_ok_and(|rs| rs.iter().any(|r| r.begin < debut + taille && r.end >= debut))
+}
+
+pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64, ecraser: bool) -> Option<u64> {
     let size = size.next_multiple_of(PAGE);
     let hint = hint & !(PAGE - 1);
     if hint != 0 && uc.get_data().log { eprintln!("[alloc_pages] fixe {hint:#x} taille {size:#x}"); }
     if hint != 0 && uc.get_data().cache.mapping_at(hint).is_some() { return None; }
+    if hint != 0 && !ecraser && plage_occupee(uc, hint, size) { return None; }
     if hint != 0 { uc.mem_unmap(hint, size).ok(); }
     let at = if hint != 0 && crate::native::map_backed(uc, hint, size, Prot::READ | Prot::WRITE).is_ok() {
         hint
@@ -78,7 +83,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 uc.mem_read(addr_p, &mut b).ok();
                 let hint = if flags & 1 == 0 { u64::from_le_bytes(b) } else { 0 };
                 if log { eprintln!("[vm_allocate] addr_in={:#x} size={size:#x} flags={flags:#x}", u64::from_le_bytes(b)); }
-                match alloc_pages(uc, size, hint) {
+                match alloc_pages_alignes(uc, size, hint, 0, flags & 0x4000 != 0) {
                     Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
                     None => done(uc, 3),
                 }
@@ -92,7 +97,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 if log { eprintln!("[vm_map] regs={:x?} lr={:#x}", (0..6).map(|i| arg(uc, i)).collect::<Vec<_>>(), uc.reg_read(R::LR).unwrap_or(0)); }
                 if log { eprintln!("[vm_map] addr_in={:#x} size={size:#x} mask={:#x} flags={flags:#x} prot={:#x}", u64::from_le_bytes(b), arg(uc, 3), arg(uc, 5)); }
                 let masque = arg(uc, 3);
-                match alloc_pages_alignes(uc, size.max(1), hint, masque) {
+                match alloc_pages_alignes(uc, size.max(1), hint, masque, flags & 0x4000 != 0) {
                     Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
                     None => done(uc, 3),
                 }
@@ -154,11 +159,26 @@ pub fn svc(uc: &mut Nu<'_>) {
     match n {
         20 => done(uc, 100),
         24 | 25 | 43 | 47 => done(uc, 501),
+        75 => {
+            let (adresse, longueur, conseil) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
+            if conseil == 11 && longueur <= 1 << 30 {
+                uc.mem_write(adresse, &vec![0u8; longueur as usize]).ok();
+            }
+            done(uc, 0)
+        }
         327 => done(uc, 0),
         366 => done(uc, 0x4000_007f),
         362 => done(uc, 0x3f0),
         363 | 369 | 374 | 375 => done(uc, 0),
-        367 | 368 => done(uc, 0),
+        367 => done(uc, 0),
+        368 => {
+            let (options, nombre, priorite) = (arg(uc, 0), arg(uc, 2), arg(uc, 3));
+            if options & 0x20 != 0 {
+                crate::native::demander_fil(uc, nombre, priorite);
+            }
+            done(uc, 0)
+        }
+        515 | 301 | 305 | 303 | 306 if crate::native::planifier(uc) => {}
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }
