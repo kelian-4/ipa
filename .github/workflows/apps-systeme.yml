@@ -101,6 +101,12 @@ jobs:
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
               done
             done
+            for b in sys/System/Library/CoreServices/CoreGlyphs*.bundle sys/System/Library/PrivateFrameworks/CoreGlyphs*.bundle sys/System/Library/PrivateFrameworks/SFSymbols.framework; do
+              test -d "$b" || continue
+              rel="${b#sys/}"
+              sudo mkdir -p "../apps-systeme/os/$rel"
+              sudo rsync -a --exclude='_CodeSignature' --exclude='*.dylib' "$b/" "../apps-systeme/os/$rel/"
+            done
             sudo mkdir -p ../apps-systeme/os/System/Library/CoreServices ../apps-systeme/os/System/Library/Fonts
             sudo cp sys/System/Library/CoreServices/SystemVersion.plist ../apps-systeme/os/System/Library/CoreServices/ || true
             sudo rsync -a sys/System/Library/Fonts/ ../apps-systeme/os/System/Library/Fonts/ || true
