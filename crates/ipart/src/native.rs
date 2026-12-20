@@ -978,8 +978,9 @@ fn dlsym_nu(uc: &mut Nu<'_>) -> Option<u64> {
     let (poignee, nom) = (uc.reg_read(R::X0).unwrap_or(0), String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X1).unwrap_or(0))).to_string());
     let symbole = format!("_{nom}");
     let cible = uc.get_data().cache.images.iter().find(|i| i.addr == poignee).map(|i| i.path.clone());
+    let mut resolveur = Resolver::default();
     let trouve = match cible {
-        Some(chemin) => uc.get_data().cache.find_export(&chemin, &symbole),
+        Some(chemin) => resolveur.resolve(&uc.get_data().cache, &chemin, &symbole, 0),
         None => {
             let chemins: Vec<String> = uc.get_data().dyld_images.iter().filter_map(|a| uc.get_data().cache.images.iter().find(|i| i.addr == *a).map(|i| i.path.clone())).collect();
             chemins.iter().find_map(|c| uc.get_data().cache.find_export(c, &symbole))
