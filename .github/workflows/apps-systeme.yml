@@ -16,6 +16,9 @@ on:
         description: extraire aussi le cache partagé dyld et le volume os
         type: boolean
         default: false
+      ressources:
+        description: frameworks dont copier les ressources (noms séparés par des espaces, motifs acceptés)
+        default: ""
   push:
     branches: [apps-systeme]
     paths: [.github/workflows/apps-systeme.yml]
@@ -32,6 +35,7 @@ jobs:
       APPS: ${{ inputs.apps || 'MobileNotes.app MobileSafari.app' }}
       VOLUME: ${{ inputs.volume || 'fs' }}
       DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
+      RESSOURCES: ${{ inputs.ressources || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -82,6 +86,26 @@ jobs:
             test -n "$a" || { echo "absente : $nom"; continue; }
             sudo ditto "$a" "../apps-systeme/$nom"
           done
+          if [ -n "$RESSOURCES" ]; then
+            mkdir -p ../apps-systeme/os
+            for motif in $RESSOURCES; do
+              for f in sys/System/Library/Frameworks/$motif.framework sys/System/Library/PrivateFrameworks/$motif.framework; do
+                test -d "$f" || continue
+                rel="${f#sys/}"
+                sudo rsync -a --prune-empty-dirs \
+                  --include='*/' \
+                  --include='*.momd/***' --include='*.mom' --include='*.omo' \
+                  --include='*.plist' --include='*.strings' --include='*.stringsdict' \
+                  --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' \
+                  --include='*.json' --include='*.ttf' --include='*.otf' --include='*.ttc' \
+                  --exclude='*' "$f/" "../apps-systeme/os/$rel/"
+              done
+            done
+            sudo mkdir -p ../apps-systeme/os/System/Library/CoreServices ../apps-systeme/os/System/Library/Fonts
+            sudo cp sys/System/Library/CoreServices/SystemVersion.plist ../apps-systeme/os/System/Library/CoreServices/ || true
+            sudo rsync -a sys/System/Library/Fonts/ ../apps-systeme/os/System/Library/Fonts/ || true
+            sudo du -sh ../apps-systeme/os | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
           hdiutil detach "$PWD/sys"
           cp ../apps-trouvees.txt ../apps-systeme/
