@@ -101,6 +101,18 @@ jobs:
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
               done
             done
+            if echo " $RESSOURCES " | grep -q ' LEGER '; then
+              for f in sys/System/Library/Frameworks/*.framework sys/System/Library/PrivateFrameworks/*.framework; do
+                test -d "$f" || continue
+                rel="${f#sys/}"
+                sudo rsync -a --prune-empty-dirs \
+                  --include='*/' \
+                  --include='*.momd/***' --include='*.mom' \
+                  --include='*.plist' --include='*.strings' --include='*.stringsdict' \
+                  --include='*.nib/***' --include='*.storyboardc/***' --include='*.json' \
+                  --exclude='*' "$f/" "../apps-systeme/os/$rel/"
+              done
+            fi
             for b in sys/System/Library/CoreServices/CoreGlyphs*.bundle sys/System/Library/PrivateFrameworks/CoreGlyphs*.bundle sys/System/Library/PrivateFrameworks/SFSymbols.framework; do
               test -d "$b" || continue
               rel="${b#sys/}"
