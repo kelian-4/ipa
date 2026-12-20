@@ -68,10 +68,21 @@ impl Vfs {
         for (guest, hote) in [("/private/var", "private/var"), ("/var", "private/var"), ("/private/tmp", "private/tmp"), ("/tmp", "private/tmp")] {
             montages.push((guest.to_string(), donnees.join(hote), true));
         }
-        for sous in ["mobile/Library/Preferences", "mobile/Library/Caches", "mobile/Documents", "mobile/tmp", "tmp"] {
+        for sous in ["mobile/Library/Preferences", "mobile/Library/Caches", "mobile/Documents", "mobile/tmp", "tmp", "mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/Library/Preferences", "mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/Library/Caches", "mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/Library/Application Support", "mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/Documents", "mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001/tmp"] {
             std::fs::create_dir_all(donnees.join("private/var").join(sous)).ok();
         }
         std::fs::create_dir_all(donnees.join("private/tmp")).ok();
+        let etc = donnees.join("private/etc");
+        std::fs::create_dir_all(&etc).ok();
+        for (nom, contenu) in [
+            ("passwd", "root:*:0:0:System Administrator:/var/root:/bin/sh\nmobile:*:501:501:Mobile User:/var/mobile:/bin/sh\n_mobile:*:501:501:Mobile User:/var/mobile:/bin/sh\n"),
+            ("group", "wheel:*:0:root\nmobile:*:501:\nstaff:*:20:root\n"),
+        ] {
+            std::fs::write(etc.join(nom), contenu).ok();
+        }
+        for guest in ["/private/etc", "/etc"] {
+            montages.push((guest.to_string(), etc.clone(), false));
+        }
         montages.push(("/dev".into(), PathBuf::from("/dev"), true));
         if let Ok(racine) = std::env::var("IPART_VFS_ROOT") {
             montages.push(("/".into(), PathBuf::from(racine), false));
@@ -578,5 +589,14 @@ mod tests {
         let b = remplir_stat(&m);
         assert_eq!(b.len(), 144);
         assert_eq!(u16::from_le_bytes([b[4], b[5]]) & 0o170000, 0o040000);
+    }
+
+    #[test]
+    fn etc_passwd_et_group_fournis() {
+        let v = Vfs::new(None);
+        for (guest, attendu) in [("/etc/passwd", "mobile:*:501:501"), ("/private/etc/group", "mobile:*:501:")] {
+            let (hote, _) = v.resoudre(guest).unwrap();
+            assert!(std::fs::read_to_string(hote).unwrap().contains(attendu));
+        }
     }
 }

@@ -79,3 +79,11 @@ Lancement natif de MobileNotes, état au 19 décembre 2026 :
 - libobjc : `imp_implementationWithBlock`, `imp_getBlock`, `imp_removeBlock` réécrits, car `libobjc-trampolines.dylib` n'est pas dans le cache. Un stub par bloc, les blocs de pile sont copiés par le vrai `_Block_copy`.
 - Où ça s'arrête : `UIApplicationMain` appelle `-[UISApplicationSupportClient applicationInitializationContextWithParameters:]`, qui attend la réponse de SpringBoard par XPC. Sans réponse, BoardServices réessaie (≈10 000 envois) jusqu'à épuisement du budget d'instructions.
 - Reste pour afficher Notes : répondre côté FrontBoard (contexte d'initialisation, scène, configuration d'écran), appeler des méthodes Objective-C du guest depuis l'hôte (arrêt et reprise de l'émulation), puis recevoir les commits de CoreAnimation (serveur de rendu) ou lire l'arbre de calques pour le dessiner.
+
+
+Suite du lancement natif de Notes (point du 20 décembre) :
+- Le guest reçoit `HOME`, `CFFIXED_USER_HOME` et `TMPDIR` dans un conteneur d'application fixe ; le VFS crée ses sous-dossiers. `/etc/passwd` et `/etc/group` (utilisateur `mobile`, uid 501) sont fournis par le VFS, car `CPSharedResourcesDirectory` les lit et qu'ils appartiennent au volume système, absent ici.
+- `containermanagerd` n'existe pas : `container_create_or_lookup_app_group_path_by_app_group_identifier` et `container_system_group_path_for_identifier` renvoient un chemin stable (identifiant haché) dans le bac à sable, copié par le `strdup` invité pour que l'appelant puisse le libérer.
+- Notes passe `NoteContext` et construit son stockage Core Data, puis s'arrête sur « Cannot create an NSPersistentStoreCoordinator with a nil model » : le modèle `.momd` de `NotesShared` est une ressource du volume système.
+- Le workflow `apps-systeme` accepte une entrée `ressources` (frameworks dont on copie les modèles, plists, chaînes, nibs, catalogues, polices) ; le résultat se monte avec `IPART_VFS_ROOT` sur le dossier `os/`.
+- Outils : `IPART_NATIVE_EXC=1` affiche nom, raison et pile de la première exception Objective-C ; `IPART_NATIVE_DUMPCLASS` liste les méthodes d'une classe ; le binaire release est environ trois fois plus rapide que le debug.

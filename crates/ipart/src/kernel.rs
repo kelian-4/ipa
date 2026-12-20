@@ -27,6 +27,10 @@ pub fn fail(uc: &mut Nu<'_>, errno: u64) {
 }
 
 pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
+    alloc_pages_alignes(uc, size, hint, 0)
+}
+
+pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64) -> Option<u64> {
     let size = size.next_multiple_of(PAGE);
     let hint = hint & !(PAGE - 1);
     if hint != 0 && uc.get_data().log { eprintln!("[alloc_pages] fixe {hint:#x} taille {size:#x}"); }
@@ -36,8 +40,8 @@ pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
         hint
     } else {
         let h = uc.get_data_mut();
-        let a = h.mmap_next;
-        h.mmap_next += size + PAGE;
+        let a = (h.mmap_next + masque) & !masque;
+        h.mmap_next = a + size + PAGE;
         crate::native::map_backed(uc, a, size, Prot::READ | Prot::WRITE).ok()?;
         a
     };
@@ -87,7 +91,8 @@ pub fn svc(uc: &mut Nu<'_>) {
                 if log { crate::native::print_stack(uc); }
                 if log { eprintln!("[vm_map] regs={:x?} lr={:#x}", (0..6).map(|i| arg(uc, i)).collect::<Vec<_>>(), uc.reg_read(R::LR).unwrap_or(0)); }
                 if log { eprintln!("[vm_map] addr_in={:#x} size={size:#x} mask={:#x} flags={flags:#x} prot={:#x}", u64::from_le_bytes(b), arg(uc, 3), arg(uc, 5)); }
-                match alloc_pages(uc, size.max(1), hint) {
+                let masque = arg(uc, 3);
+                match alloc_pages_alignes(uc, size.max(1), hint, masque) {
                     Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
                     None => done(uc, 3),
                 }
