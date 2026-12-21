@@ -14,6 +14,7 @@ pub const COMMPAGE: u64 = 0x0000_000f_ffff_c000;
 pub const STUB_PAGE: u64 = 0x6_8000_0000;
 pub const COMMPAGE_RO: u64 = 0x0000_000f_ffff_4000;
 pub const TSD_BASE: u64 = 0x6_0000_0000;
+const TSD_MACH_THREAD_SELF: u64 = 3;
 pub const PROGVARS: u64 = HEAP_BASE + 0x400;
 
 pub struct NativeHost {
@@ -471,6 +472,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfLinkTimeLibrary", version_edition_liens);
     interpose(&mut uc, UIKIT_SERVICES, "-[UISApplicationSupportClient applicationInitializationContextWithParameters:]", contexte_initialisation);
     interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_class_getImageName", dyld_chemin_image);
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSConnection handle]", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSAssertion acquireWithError:]", |uc| {
         let erreur = uc.reg_read(R::X2).unwrap_or(0);
         if erreur != 0 {
@@ -511,6 +513,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfRunTimeLibrary", version_execution);
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply_sync", xpc_connexion_invalide);
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "__xpc_look_up_endpoint", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "__xpc_uncork_domain", |uc| ret_const(uc, 0));
     for nom in ["_bootstrap_register", "_bootstrap_register2", "_bootstrap_look_up", "_bootstrap_look_up2", "_bootstrap_look_up3", "_bootstrap_look_up_per_user", "_bootstrap_check_in", "_bootstrap_check_in2", "_bootstrap_check_in3", "_bootstrap_create_service", "_bootstrap_subset"] {
         interpose(&mut uc, "/usr/lib/system/libxpc.dylib", nom, |uc| ret_const(uc, 1102));
     }
@@ -600,7 +603,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     if let Ok(w) = std::env::var("IPART_NATIVE_WATCH") {
         let lo = u64::from_str_radix(w.trim_start_matches("0x"), 16).unwrap_or(0);
         let hi = std::env::var("IPART_NATIVE_WATCH_LEN").ok().and_then(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).ok()).unwrap_or(0x40);
-        uc.add_mem_hook(HookType::MEM_WRITE, lo, lo + hi - 1, |uc, _k, a, sz, val| { eprintln!("[watch] écriture {a:#x} taille {sz} valeur {val:#x} pc={:#x} lr={:#x}", uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0)); true })?;
+        uc.add_mem_hook(HookType::MEM_WRITE, lo, lo + hi - 1, |uc, _k, a, sz, val| { { let (pc, lr) = (uc.reg_read(R::PC).unwrap_or(0), uc.reg_read(R::LR).unwrap_or(0)); let sym = |uc: &Nu<'_>, v: u64| uc.get_data().cache.symbolicate(v).unwrap_or_default(); eprintln!("[watch] écriture {a:#x} taille {sz} valeur {val:#x} pc={pc:#x} {} lr={lr:#x} {}", sym(uc, pc), sym(uc, lr)); } true })?;
     }
     let store = PROGVARS + 0x40;
     uc.mem_write(store, &1u64.to_le_bytes())?;
@@ -931,11 +934,7 @@ fn creer_imp(uc: &mut Nu<'_>, bloc: u64) -> u64 {
 fn imp_depuis_bloc(uc: &mut Nu<'_>) -> Option<u64> {
     let bloc = uc.reg_read(R::X0).unwrap_or(0);
     let blocs = "/usr/lib/system/libsystem_blocks.dylib";
-    let pile = uc.get_data().cache.find_export(blocs, "__NSConcreteStackBlock").unwrap_or(1);
-    if rd64(uc, bloc) != pile {
-        let imp = creer_imp(uc, bloc);
-        return ret_const(uc, imp);
-    }
+    let _ = bloc;
     let copie = uc.get_data().cache.find_export(blocs, "__Block_copy")?;
     if uc.get_data().imp_retour == 0 {
         let stub = STUB_PAGE + 0x400;
@@ -1363,6 +1362,7 @@ pub struct ContexteAttente {
     pc: u64,
     nzcv: u64,
     tsd: Vec<u8>,
+    port: u64,
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
@@ -1396,7 +1396,11 @@ pub fn planifier(uc: &mut Nu<'_>) -> bool {
         }
         uc.get_data_mut().travailleur = a;
     }
-    crate::kernel::fail(uc, 4);
+    if matches!(uc.reg_read(R::X16).unwrap_or(0), 515 | 544) {
+        crate::kernel::done(uc, (-4i64) as u64);
+    } else {
+        crate::kernel::fail(uc, 4);
+    }
     let mut regs = [0u64; 31];
     for (v, r) in regs.iter_mut().zip(REGISTRES) {
         *v = uc.reg_read(r).unwrap_or(0);
@@ -1408,7 +1412,12 @@ pub fn planifier(uc: &mut Nu<'_>) -> bool {
     let mut tsd = vec![0u8; ((TSD_DISPATCH_FIN - TSD_DISPATCH_DEBUT) * 8) as usize];
     uc.mem_read(base + TSD_DISPATCH_DEBUT * 8, &mut tsd).ok();
     uc.mem_write(base + TSD_DISPATCH_DEBUT * 8, &vec![0u8; tsd.len()]).ok();
-    uc.get_data_mut().contextes.push(ContexteAttente { regs, sp, pc, nzcv, tsd });
+    let mut port = [0u8; 8];
+    uc.mem_read(base + TSD_MACH_THREAD_SELF * 8, &mut port).ok();
+    let port = u64::from_le_bytes(port);
+    let fictif = port.wrapping_add(0x100 * (uc.get_data().contextes.len() as u64 + 1));
+    uc.mem_write(base + TSD_MACH_THREAD_SELF * 8, &fictif.to_le_bytes()).ok();
+    uc.get_data_mut().contextes.push(ContexteAttente { regs, sp, pc, nzcv, tsd, port });
     let priorite = uc.get_data_mut().demandes.remove(0);
     if uc.get_data().log {
         eprintln!("[fil] travailleur coopératif pp={priorite:#x} depuis pc={pc:#x}");
@@ -1433,6 +1442,7 @@ fn reprise_attente(uc: &mut Nu<'_>) -> Option<u64> {
     uc.reg_write(R::SP, c.sp).ok();
     uc.reg_write(R::NZCV, c.nzcv).ok();
     uc.mem_write(TSD_BASE + TSD_DISPATCH_DEBUT * 8, &c.tsd).ok();
+    uc.mem_write(TSD_BASE + TSD_MACH_THREAD_SELF * 8, &c.port.to_le_bytes()).ok();
     Some(c.pc)
 }
 

@@ -178,7 +178,7 @@ pub fn svc(uc: &mut Nu<'_>) {
             }
             done(uc, 0)
         }
-        515 | 301 | 305 | 303 | 306 if crate::native::planifier(uc) => {}
+        515 | 301 | 305 | 303 | 306 if { if log { eprintln!("[attente] syscall {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4)); } crate::native::planifier(uc) } => {}
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }
@@ -309,6 +309,8 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         73 | 74 | 48 => done(uc, 0),
         339 => fail(uc, 9),
+        516 => done(uc, (-2i64) as u64),
+        381 => done(uc, 0),
         _ => {
             if log { eprintln!("[bsd] syscall {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} pc={pc:#x} {:?}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), uc.get_data().cache.export_near(pc)); }
             uc.get_data_mut().unknown.push((n, pc));
