@@ -207,6 +207,26 @@ fn ouvrir(uc: &mut Nu<'_>, dirfd: i64, decal: usize) -> bool {
     ouvrir_chemin(uc, dirfd, p, flags)
 }
 
+fn creer_dossier(uc: &mut Nu<'_>, dirfd: i64, chemin_ptr: u64) -> bool {
+    let chemin = texte(uc, chemin_ptr);
+    let guest = uc.get_data().vfs.absolu(dirfd, &chemin);
+    let Some((hote, inscriptible)) = uc.get_data().vfs.resoudre(&guest) else {
+        journal(uc, "mkdir", &guest, "absent");
+        fail(uc, 2);
+        return true;
+    };
+    if !inscriptible {
+        journal(uc, "mkdir", &guest, "lecture seule");
+        fail(uc, 30);
+        return true;
+    }
+    match std::fs::create_dir(&hote) {
+        Ok(()) => done(uc, 0),
+        Err(e) => fail(uc, e.raw_os_error().unwrap_or(5) as u64),
+    }
+    true
+}
+
 fn ouvrir_chemin(uc: &mut Nu<'_>, dirfd: i64, chemin_ptr: u64, flags: u64) -> bool {
     let chemin = texte(uc, chemin_ptr);
     let guest = uc.get_data().vfs.absolu(dirfd, &chemin);
@@ -566,6 +586,22 @@ pub fn appel(uc: &mut Nu<'_>, n: u64) -> bool {
         463 | 464 => {
             let d = arg(uc, 0) as i32 as i64;
             ouvrir(uc, d, 1)
+        }
+        475 => {
+            let (d, p) = (arg(uc, 0) as i32 as i64, arg(uc, 1));
+            creer_dossier(uc, d, p)
+        }
+        124 => {
+            let fd = arg(uc, 0);
+            if !uc.get_data().vfs.ouverts.contains_key(&fd) {
+                return false;
+            }
+            done(uc, 0);
+            true
+        }
+        216 => {
+            let (p, f) = (arg(uc, 0), arg(uc, 1));
+            ouvrir_chemin(uc, AT_FDCWD, p, f)
         }
         6 | 399 | 442 => fermer(uc),
         441 => {

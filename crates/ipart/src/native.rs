@@ -46,7 +46,8 @@ pub struct NativeHost {
     pub vfs: crate::vfs::Vfs,
     pub exe_guest: String,
     pub demandes: Vec<u64>,
-    pub contextes: Vec<ContexteAttente>,
+    pub fils: Vec<Fil>,
+    pub courant: usize,
     pub reprise_stub: u64,
     pub travailleur: u64,
     pub plages_images: Vec<(u64, u64, usize)>,
@@ -186,7 +187,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], contextes: vec![], reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -264,6 +265,15 @@ impl Resolver {
     }
 }
 
+fn adresse_ret(uc: &mut Nu<'_>) -> u64 {
+    let a = STUB_PAGE + 0x7f0;
+    if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() {
+        uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok();
+    }
+    uc.mem_write(a, &0xd65f_03c0u32.to_le_bytes()).ok();
+    a
+}
+
 fn load_exe(uc: &mut Nu<'static>, m: &MachO, data: &[u8], path: &str) -> Result<Exe, Box<dyn std::error::Error>> {
     let slice = macho::arm64_slice(data)?;
     let base = m.text_base();
@@ -302,6 +312,7 @@ fn load_exe(uc: &mut Nu<'static>, m: &MachO, data: &[u8], path: &str) -> Result<
                 Some(l) => resolver.resolve(cache, l, &imp.name, 0),
                 None => m.dylibs.iter().find_map(|l| resolver.resolve(cache, l, &imp.name, 0)),
             };
+            let a = if a.is_none() && imp.name == "___chkstk_darwin" { Some(adresse_ret(uc)) } else { a };
             if a.is_none() && !imp.weak { missing.push(format!("{} ({})", imp.name, lib.as_deref().unwrap_or("?"))); }
             addrs.push(a);
         }
@@ -436,12 +447,12 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         for t in r.split(',') {
             let a = u64::from_str_radix(t.trim_start_matches("0x"), 16).unwrap_or(0);
             uc.add_block_hook(a, a + 1, |uc, a, _| {
-                let g: Vec<u64> = [R::X0, R::X1, R::X2, R::LR].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
+                let g: Vec<u64> = [R::X0, R::X1, R::X2, R::LR, R::X8, R::X9, R::X10, R::X11].iter().map(|r| uc.reg_read(*r).unwrap_or(0)).collect();
                 let mut t = [0u8; 40];
                 let txt = if uc.mem_read(g[0], &mut t).is_ok() { let e = t.iter().position(|&c| c == 0).unwrap_or(40); if e > 1 && t[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t[..e]).to_string() } else { String::new() } } else { String::new() };
                 let mut t2 = [0u8; 48];
                 let txt2 = if uc.mem_read(g[2], &mut t2).is_ok() { let e = t2.iter().position(|&c| c == 0).unwrap_or(48); if e > 1 && t2[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t2[..e]).to_string() } else { String::new() } } else { String::new() };
-                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} {:?} {txt:?} sel2={txt2:?}", g[0], g[1], g[2], g[3], sym_of(&uc.get_data().cache, g[3]));
+                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} x8={:#x} x9={:#x} x10={:#x} x11={:#x} {:?} {txt:?} sel2={txt2:?}", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], sym_of(&uc.get_data().cache, g[3]));
             })?;
         }
     }
@@ -636,6 +647,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         let r = uc.emu_start(f, ret, 0, budget);
         let ok = uc.reg_read(R::PC)? == ret;
         println!("arrêt : {r:?} pc={:#x} lr={:#x} x0={:#x}", uc.reg_read(R::PC)?, uc.reg_read(R::LR)?, uc.reg_read(R::X0)?);
+        println!("  registres : x8={:#x} x9={:#x} x10={:#x} x11={:#x} x19={:#x} x25={:#x}", uc.reg_read(R::X8)?, uc.reg_read(R::X9)?, uc.reg_read(R::X10)?, uc.reg_read(R::X11)?, uc.reg_read(R::X19)?, uc.reg_read(R::X25)?);
         if let Ok(d) = std::env::var("IPART_NATIVE_DUMP") {
             for t in d.split(',') {
                 let (a, n) = t.split_once(':').unwrap_or((t, "8"));
@@ -1356,19 +1368,22 @@ fn image_contenant(uc: &mut Nu<'_>, adresse: u64) -> Option<(String, u64)> {
     Some((image.path.clone(), image.addr))
 }
 
-pub struct ContexteAttente {
+pub struct Fil {
     regs: [u64; 31],
     sp: u64,
     pc: u64,
     nzcv: u64,
-    tsd: Vec<u8>,
-    port: u64,
+    tsd: u64,
+    bloque: Option<u64>,
+    fini: bool,
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
 
 const TSD_DISPATCH_DEBUT: u64 = 20;
 const TSD_DISPATCH_FIN: u64 = 30;
+const TSD_A_VIDER: [u64; 4] = [2, 5, 8, 9];
+const PILE_FIL: u64 = 0x20_0000;
 
 pub fn demander_fil(uc: &mut Nu<'_>, nombre: u64, priorite: u64) {
     let h = uc.get_data_mut();
@@ -1377,16 +1392,55 @@ pub fn demander_fil(uc: &mut Nu<'_>, nombre: u64, priorite: u64) {
     }
 }
 
-fn lancer_travailleur(uc: &mut Nu<'_>, priorite: u64, sp: u64) -> Option<u64> {
-    let (stub, travailleur) = (uc.get_data().reprise_stub, uc.get_data().travailleur);
-    uc.reg_write(R::X0, priorite).ok();
-    uc.reg_write(R::LR, stub).ok();
-    uc.reg_write(R::SP, sp).ok();
-    Some(travailleur)
+fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
+    let mut regs = [0u64; 31];
+    for (v, r) in regs.iter_mut().zip(REGISTRES) {
+        *v = uc.reg_read(r).unwrap_or(0);
+    }
+    Fil {
+        regs,
+        sp: uc.reg_read(R::SP).unwrap_or(0),
+        pc: uc.reg_read(R::PC).unwrap_or(0),
+        nzcv: uc.reg_read(R::NZCV).unwrap_or(0),
+        tsd: uc.reg_read(R::TPIDRRO_EL0).unwrap_or(0),
+        bloque: None,
+        fini: false,
+    }
 }
 
-pub fn planifier(uc: &mut Nu<'_>) -> bool {
-    if uc.get_data().demandes.is_empty() || uc.get_data().reprise_stub == 0 {
+fn charger(uc: &mut Nu<'_>, f: &Fil) {
+    for (r, v) in REGISTRES.into_iter().zip(f.regs.iter()) {
+        uc.reg_write(r, *v).ok();
+    }
+    uc.reg_write(R::SP, f.sp).ok();
+    uc.reg_write(R::NZCV, f.nzcv).ok();
+    uc.reg_write(R::TPIDRRO_EL0, f.tsd).ok();
+    uc.reg_write(R::PC, f.pc).ok();
+}
+
+fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
+    let travailleur = uc.get_data().travailleur;
+    let stub = uc.get_data().reprise_stub;
+    let pile = crate::kernel::alloc_pages(uc, PILE_FIL, 0)?;
+    let tsd = crate::kernel::alloc_pages(uc, 4 * PAGE, 0)? + 2 * PAGE;
+    let mut copie = vec![0u8; 0x400];
+    uc.mem_read(TSD_BASE, &mut copie).ok();
+    let zero = |slot: u64, copie: &mut Vec<u8>| copie[(slot * 8) as usize..(slot * 8 + 8) as usize].fill(0);
+    for slot in TSD_A_VIDER.into_iter().chain(TSD_DISPATCH_DEBUT..TSD_DISPATCH_FIN) {
+        zero(slot, &mut copie);
+    }
+    let numero = uc.get_data().fils.len() as u64;
+    let port = u64::from_le_bytes(copie[(TSD_MACH_THREAD_SELF * 8) as usize..(TSD_MACH_THREAD_SELF * 8 + 8) as usize].try_into().ok()?).wrapping_add(0x100 * numero);
+    copie[(TSD_MACH_THREAD_SELF * 8) as usize..(TSD_MACH_THREAD_SELF * 8 + 8) as usize].copy_from_slice(&port.to_le_bytes());
+    uc.mem_write(tsd, &copie).ok();
+    let mut regs = [0u64; 31];
+    regs[0] = priorite;
+    regs[30] = stub;
+    Some(Fil { regs, sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false })
+}
+
+fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
+    if uc.get_data().reprise_stub == 0 {
         return false;
     }
     if uc.get_data().travailleur == 0 {
@@ -1396,54 +1450,105 @@ pub fn planifier(uc: &mut Nu<'_>) -> bool {
         }
         uc.get_data_mut().travailleur = a;
     }
-    if matches!(uc.reg_read(R::X16).unwrap_or(0), 515 | 544) {
-        crate::kernel::done(uc, (-4i64) as u64);
-    } else {
-        crate::kernel::fail(uc, 4);
-    }
-    let mut regs = [0u64; 31];
-    for (v, r) in regs.iter_mut().zip(REGISTRES) {
-        *v = uc.reg_read(r).unwrap_or(0);
-    }
-    let sp = uc.reg_read(R::SP).unwrap_or(0);
-    let pc = uc.reg_read(R::PC).unwrap_or(0);
-    let nzcv = uc.reg_read(R::NZCV).unwrap_or(0);
-    let base = TSD_BASE;
-    let mut tsd = vec![0u8; ((TSD_DISPATCH_FIN - TSD_DISPATCH_DEBUT) * 8) as usize];
-    uc.mem_read(base + TSD_DISPATCH_DEBUT * 8, &mut tsd).ok();
-    uc.mem_write(base + TSD_DISPATCH_DEBUT * 8, &vec![0u8; tsd.len()]).ok();
-    let mut port = [0u8; 8];
-    uc.mem_read(base + TSD_MACH_THREAD_SELF * 8, &mut port).ok();
-    let port = u64::from_le_bytes(port);
-    let fictif = port.wrapping_add(0x100 * (uc.get_data().contextes.len() as u64 + 1));
-    uc.mem_write(base + TSD_MACH_THREAD_SELF * 8, &fictif.to_le_bytes()).ok();
-    uc.get_data_mut().contextes.push(ContexteAttente { regs, sp, pc, nzcv, tsd, port });
-    let priorite = uc.get_data_mut().demandes.remove(0);
-    if uc.get_data().log {
-        eprintln!("[fil] travailleur coopératif pp={priorite:#x} depuis pc={pc:#x}");
-    }
-    let nouveau_sp = (sp.wrapping_sub(0x400)) & !0xf;
-    if let Some(a) = lancer_travailleur(uc, priorite, nouveau_sp) {
-        uc.reg_write(R::PC, a).ok();
-    }
     true
 }
 
-fn reprise_attente(uc: &mut Nu<'_>) -> Option<u64> {
-    if !uc.get_data().demandes.is_empty() {
+fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
+    let h = uc.get_data();
+    let n = h.fils.len();
+    let courant = h.courant;
+    for d in 1..=n {
+        let i = (courant + d) % n;
+        if i != courant && !h.fils[i].fini && h.fils[i].bloque.is_none() {
+            return Some(i);
+        }
+    }
+    if !h.demandes.is_empty() && preparer_travailleur(uc) {
         let priorite = uc.get_data_mut().demandes.remove(0);
-        let sp = uc.get_data().contextes.last().map_or(0, |c| (c.sp.wrapping_sub(0x400)) & !0xf);
-        return lancer_travailleur(uc, priorite, sp);
+        let f = creer_fil(uc, priorite)?;
+        let h = uc.get_data_mut();
+        h.fils.push(f);
+        return Some(h.fils.len() - 1);
     }
-    let c = uc.get_data_mut().contextes.pop()?;
-    for (r, v) in REGISTRES.into_iter().zip(c.regs.iter()) {
-        uc.reg_write(r, *v).ok();
+    None
+}
+
+fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
+    let mut f = sauver_courant(uc);
+    f.bloque = bloque;
+    f.fini = fini;
+    let c = uc.get_data().courant;
+    uc.get_data_mut().fils[c] = f;
+    uc.get_data_mut().courant = vers;
+    let cible = std::mem::replace(&mut uc.get_data_mut().fils[vers], Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: 0, bloque: None, fini: true });
+    if uc.get_data().log {
+        eprintln!("[fil] bascule {c} -> {vers} pc={:#x}", cible.pc);
     }
-    uc.reg_write(R::SP, c.sp).ok();
-    uc.reg_write(R::NZCV, c.nzcv).ok();
-    uc.mem_write(TSD_BASE + TSD_DISPATCH_DEBUT * 8, &c.tsd).ok();
-    uc.mem_write(TSD_BASE + TSD_MACH_THREAD_SELF * 8, &c.port.to_le_bytes()).ok();
-    Some(c.pc)
+    charger(uc, &cible);
+    uc.get_data_mut().fils[vers] = cible;
+}
+
+fn initialiser_fils(uc: &mut Nu<'_>) {
+    if uc.get_data().fils.is_empty() {
+        let f = Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: TSD_BASE, bloque: None, fini: false };
+        uc.get_data_mut().fils.push(f);
+        uc.get_data_mut().courant = 0;
+    }
+}
+
+pub fn ulock_wait(uc: &mut Nu<'_>) -> bool {
+    let (op, adresse, valeur, delai) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0), uc.reg_read(R::X2).unwrap_or(0), uc.reg_read(R::X3).unwrap_or(0));
+    let mut tampon = [0u8; 8];
+    if uc.mem_read(adresse, &mut tampon).is_err() {
+        return false;
+    }
+    let courant = u64::from_le_bytes(tampon);
+    let large = matches!(op & 0xff, 5 | 6);
+    let egal = if large { courant == valeur } else { (courant as u32) == (valeur as u32) };
+    if !egal {
+        crate::kernel::done(uc, 0);
+        return true;
+    }
+    initialiser_fils(uc);
+    crate::kernel::done(uc, 0);
+    let Some(vers) = choisir_suivant(uc) else {
+        if delai != 0 {
+            crate::kernel::done(uc, (-60i64) as u64);
+            return true;
+        }
+        eprintln!("[fil] interblocage : aucun fil exécutable (attente sur {adresse:#x})");
+        return false;
+    };
+    basculer(uc, vers, Some(adresse), false);
+    true
+}
+
+pub fn ulock_wake(uc: &mut Nu<'_>) -> bool {
+    let (op, adresse) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+    let tous = op & 0x100 != 0;
+    let mut reveilles = 0;
+    for f in uc.get_data_mut().fils.iter_mut() {
+        if f.bloque == Some(adresse) && !f.fini {
+            f.bloque = None;
+            reveilles += 1;
+            if !tous {
+                break;
+            }
+        }
+    }
+    crate::kernel::done(uc, if reveilles > 0 { 0 } else { (-2i64) as u64 });
+    true
+}
+
+fn fin_de_fil(uc: &mut Nu<'_>) -> Option<u64> {
+    initialiser_fils(uc);
+    let Some(vers) = choisir_suivant(uc) else {
+        eprintln!("[fil] aucun fil exécutable : fin de la planification");
+        uc.emu_stop().ok();
+        return None;
+    };
+    basculer(uc, vers, None, true);
+    None
 }
 
 fn installer_planificateur(uc: &mut Nu<'_>) {
@@ -1452,7 +1557,7 @@ fn installer_planificateur(uc: &mut Nu<'_>) {
         uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok();
     }
     let idx = uc.get_data().handlers.len();
-    uc.get_data_mut().handlers.push(("reprise-attente".into(), reprise_attente));
+    uc.get_data_mut().handlers.push(("fin-de-fil".into(), fin_de_fil));
     uc.mem_write(stub, &(0xd400_0001u32 | ((0x7000 + idx as u32) << 5)).to_le_bytes()).ok();
     uc.get_data_mut().reprise_stub = stub;
 }
@@ -1495,9 +1600,41 @@ pub fn dladdr_nu(uc: &mut Nu<'_>) -> Option<u64> {
     ret_const(uc, 1)
 }
 
+pub fn sections_unwind(uc: &mut Nu<'_>) -> Option<u64> {
+    let (a, info) = (uc.reg_read(R::X0).unwrap_or(0) & 0x0000_007f_ffff_ffff, uc.reg_read(R::X1).unwrap_or(0));
+    let Some((_, base)) = image_contenant(uc, a) else { return ret_const(uc, 0) };
+    let est_exe = uc.get_data().exe.as_ref().is_some_and(|e| e.mh == base);
+    let tete = if est_exe {
+        let mut b = vec![0u8; 0x4000];
+        if uc.mem_read(base, &mut b).is_err() {
+            return ret_const(uc, 0);
+        }
+        b
+    } else {
+        match uc.get_data().cache.read_range(base, 0x4000) {
+            Ok(b) => b,
+            Err(_) => return ret_const(uc, 0),
+        }
+    };
+    let Ok(m) = macho::MachO::parse(&tete) else { return ret_const(uc, 0) };
+    let texte = m.segments.iter().find(|g| g.name == "__TEXT").map_or(base, |g| g.vmaddr);
+    let glissement = base.wrapping_sub(texte);
+    let section = |nom: &str| {
+        m.segments.iter().flat_map(|g| g.sections.iter()).find(|x| x.segname == "__TEXT" && x.sectname == nom).map(|x| (x.addr.wrapping_add(glissement), x.size))
+    };
+    let (eh, unw) = (section("__eh_frame").unwrap_or((0, 0)), section("__unwind_info").unwrap_or((0, 0)));
+    let mut out = [0u8; 40];
+    for (i, v) in [base, eh.0, eh.1, unw.0, unw.1].iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    uc.mem_write(info, &out).ok();
+    ret_const(uc, 1)
+}
+
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 19] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 20] = [
+        ("__dyld_find_unwind_sections", sections_unwind),
         ("_dyld_image_path_containing_address", dyld_chemin_image),
         ("_dyld_image_header_containing_address", dyld_en_tete_image),
         ("_dladdr", dladdr_nu),

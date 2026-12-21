@@ -178,7 +178,8 @@ pub fn svc(uc: &mut Nu<'_>) {
             }
             done(uc, 0)
         }
-        515 | 301 | 305 | 303 | 306 if { if log { eprintln!("[attente] syscall {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4)); } crate::native::planifier(uc) } => {}
+        515 | 544 if crate::native::ulock_wait(uc) => {}
+        516 if crate::native::ulock_wake(uc) => {}
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }

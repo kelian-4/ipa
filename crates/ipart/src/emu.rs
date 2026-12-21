@@ -159,7 +159,7 @@ pub fn lower_pauth_lr(code: &mut [u8]) -> bool {
     let mut changed = false;
     for w in code.chunks_exact_mut(4) {
         let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-        let repl: u32 = if matches!(v, 0xdac1_a3fe | 0xdac1_a7fe | 0xdac1_a3ff | 0xdac1_a7ff) || v & 0xffc0_001f == 0xf380_001f {
+        let repl: u32 = if matches!(v, 0xdac1_a3fe | 0xdac1_a7fe | 0xdac1_a3ff | 0xdac1_a7ff | 0xdac1_bffe | 0xdac1_bfff) || v & 0xffc0_001f == 0xf380_001f {
             0xd503_201f
         } else if v & 0xffc0_001f == 0x5500_001f {
             0xd65f_03c0
@@ -677,5 +677,17 @@ mod tests {
         assert_eq!(word(&code, 1), 0xd503_201f);
         assert_eq!(word(&code, 2), 0xd65f_03c0);
         assert_eq!(word(&code, 3), 0xa9bb_67fa);
+    }
+
+    #[test]
+    fn pauth_lr_authentication_variants_become_nop() {
+        let mut code = Vec::new();
+        for w in [0xdac1_bffeu32, 0xdac1_bfff, 0xd503_201f] {
+            code.extend_from_slice(&w.to_le_bytes());
+        }
+        assert!(lower_pauth_lr(&mut code));
+        for i in 0..3 {
+            assert_eq!(word(&code, i), 0xd503_201f);
+        }
     }
 }
