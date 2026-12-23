@@ -21,6 +21,7 @@ mod ports;
 mod boucles;
 mod vues;
 mod ecran;
+mod appareil;
 mod vfs;
 mod kernel;
 mod isa;

@@ -30,7 +30,7 @@ impl Pont {
     }
 
     fn appeler(&self, uc: &mut Nu<'static>, fonction: u64, arguments: &[u64]) -> u64 {
-        for (registre, valeur) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5].into_iter().zip(arguments) {
+        for (registre, valeur) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7].into_iter().zip(arguments) {
             uc.reg_write(registre, *valeur).ok();
         }
         uc.reg_write(R::LR, self.retour).ok();
@@ -215,6 +215,63 @@ fn parcourir(pont: &Pont, uc: &mut Nu<'static>, vue: u64, profondeur: usize, res
     }
 }
 
+const CALQUES_MAX: usize = 4000;
+const RVBA_PREMULTIPLIE: u64 = 0x4001;
+
+fn dessiner_calques(pont: &Pont, uc: &mut Nu<'static>, calque: u64, restants: &mut usize) {
+    if calque == 0 || *restants == 0 {
+        return;
+    }
+    *restants -= 1;
+    pont.envoyer(uc, calque, "layoutIfNeeded", &[]);
+    pont.envoyer(uc, calque, "displayIfNeeded", &[]);
+    let enfants = pont.envoyer(uc, calque, "sublayers", &[]);
+    for enfant in pont.elements(uc, enfants) {
+        dessiner_calques(pont, uc, enfant, restants);
+    }
+}
+
+fn capturer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
+    const GRAPHIQUES: &str = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+    let [Some(espace), Some(creer), Some(translater), Some(mettre_a_l_echelle)] = ["_CGColorSpaceCreateDeviceRGB", "_CGBitmapContextCreate", "_CGContextTranslateCTM", "_CGContextScaleCTM"].map(|nom| uc.get_data().cache.find_export(GRAPHIQUES, nom)) else {
+        println!("[vues] CoreGraphics absent, pas de capture");
+        return;
+    };
+    let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS, crate::ecran::HAUTEUR_PIXELS);
+    let taille = largeur * hauteur * 4;
+    let Some(pixels) = crate::kernel::alloc_pages(uc, taille, 0) else {
+        return;
+    };
+    let couleurs = pont.appeler(uc, espace, &[]);
+    let contexte = pont.appeler(uc, creer, &[pixels, largeur, hauteur, 8, largeur * 4, couleurs, RVBA_PREMULTIPLIE]);
+    if contexte == 0 {
+        println!("[vues] contexte graphique refusé, pas de capture");
+        return;
+    }
+    for (fonction, x, y) in [(translater, 0.0, hauteur as f64), (mettre_a_l_echelle, crate::ecran::ECHELLE, -crate::ecran::ECHELLE)] {
+        uc.reg_write(R::D0, x.to_bits()).ok();
+        uc.reg_write(R::D1, f64::to_bits(y)).ok();
+        pont.appeler(uc, fonction, &[contexte]);
+    }
+    for (numero, &fenetre) in fenetres.iter().enumerate() {
+        let calque = pont.envoyer(uc, fenetre, "layer", &[]);
+        let mut restants = CALQUES_MAX;
+        dessiner_calques(pont, uc, calque, &mut restants);
+        uc.mem_write(pixels, &vec![0u8; taille as usize]).ok();
+        pont.envoyer(uc, calque, "renderInContext:", &[contexte]);
+        let mut px = vec![0u8; taille as usize];
+        if uc.mem_read(pixels, &mut px).is_err() {
+            return;
+        }
+        let toile = crate::render::Canvas { w: largeur as usize, h: hauteur as usize, px, scale: crate::ecran::ECHELLE as f32, clip: None };
+        let fichier = format!("{chemin}-{numero}.png");
+        match crate::render::save_png(&toile, &fichier) {
+            Ok(()) => println!("[vues] capture écrite : {fichier}"),
+            Err(erreur) => println!("[vues] capture impossible : {erreur}"),
+        }
+    }
+}
+
 pub fn inspecter(uc: &mut Nu<'static>) {
     crate::native::reprendre_principal(uc);
     let Some(pont) = Pont::ouvrir(uc) else {
@@ -249,11 +306,14 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     let fenetres = pont.elements(uc, fenetres);
     println!("[vues] {} fenêtre(s)", fenetres.len());
     let mut restants = NOEUDS_MAX;
-    for fenetre in fenetres {
+    for &fenetre in &fenetres {
         pont.envoyer(uc, fenetre, "layoutIfNeeded", &[]);
         let racine = pont.envoyer(uc, fenetre, "rootViewController", &[]);
         let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
         println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         parcourir(&pont, uc, fenetre, 0, &mut restants);
+    }
+    if let Ok(chemin) = std::env::var("IPART_NATIVE_CAPTURE") {
+        capturer(&pont, uc, &fenetres, &chemin);
     }
 }

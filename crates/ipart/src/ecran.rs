@@ -7,7 +7,7 @@ const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/Cor
 
 pub const LARGEUR_PIXELS: u64 = 1170;
 pub const HAUTEUR_PIXELS: u64 = 2532;
-const ECHELLE: f64 = 3.0;
+pub const ECHELLE: f64 = 3.0;
 const POINTS_PAR_POUCE: u64 = 460;
 const IMAGES_PAR_SECONDE: f64 = 60.0;
 

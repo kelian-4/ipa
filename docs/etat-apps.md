@@ -96,3 +96,16 @@ Complément (suite du démarrage natif de Notes) :
 - Mémoire : `madvise(MADV_ZERO)` remet la plage à zéro (l'allocateur xzone en dépend), et un `vm_allocate` à adresse fixe échoue si la plage est occupée.
 - Ressources : `IPART_VFS_ROOT` pointe vers le volume système extrait, et l'entrée `ressources` du workflow `apps-systeme` choisit les frameworks à extraire. `IPART_NATIVE_DUMP=adresse:mots` affiche de la mémoire à l'arrêt.
 - État : Notes ouvre son magasin Core Data, puis s'arrête sur `NSCache setObject:forKey:cost:` avec une valeur nil pour la clé `folder` (image système introuvable, ressources SFSymbols manquantes).
+
+
+Lancement natif de Notes, état au 23 décembre 2026 : l'écran principal de Notes est dessiné (`docs/Notes.png`).
+- Commande : `IPART_VFS_ROOT=<os> IPART_NATIVE_CAPTURE=<préfixe> ipart native-app <cache> <MobileNotes>` écrit une image PNG par fenêtre. Le dessin est fait par le `CoreGraphics` et le `renderInContext:` du cache, dans un bitmap de 1170×2532.
+- Exécution : fils coopératifs, déroulement de pile, ports et files Mach, workloops et demandes de fils `libdispatch`, copie complète de `pthread_t`.
+- Scène : l'hôte crée une `FBSScene` factice avec des réglages (cadre, configuration d'écran, orientation) et l'annonce à l'application, à la place de FrontBoard.
+- Écran (`ecran.rs`) : un `CADisplay` et son mode (390×844 points, échelle 3) sont fournis à la place du serveur de rendu. `+[CAContext remoteContextWithOptions:]` renvoie un contexte local. La source de cadence dynamique est neutralisée.
+- Appareil (`appareil.rs`) : `MobileGestalt` répond iPhone19,2, sans bouton principal.
+- RunningBoard : l'identité et la poignée du processus sont construites par l'hôte. L'invalidation des connexions BoardServices est ignorée.
+- Autres : version du SDK lue dans `LC_BUILD_VERSION`, `mach_port_set_attributes`, `bsdthread_ctl` (parallélisme maximal 1), verrous `fcntl`, terminaisons TLV ignorées.
+- Limites de l'image : les effets de flou (`UIVisualEffectView`) et la barre d'état ne sont pas dessinés. Les textes issus des tables `.loctable` absentes s'affichent comme leur clé.
+- Non fait : aucune entrée (toucher, clavier), aucune boucle d'affichage en direct, pas de fenêtre X11 pour ce mode.
+
