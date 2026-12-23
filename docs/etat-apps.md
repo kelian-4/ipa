@@ -106,6 +106,6 @@ Lancement natif de Notes, état au 23 décembre 2026 : l'écran principal de Not
 - Appareil (`appareil.rs`) : `MobileGestalt` répond iPhone19,2, sans bouton principal.
 - RunningBoard : l'identité et la poignée du processus sont construites par l'hôte. L'invalidation des connexions BoardServices est ignorée.
 - Autres : version du SDK lue dans `LC_BUILD_VERSION`, `mach_port_set_attributes`, `bsdthread_ctl` (parallélisme maximal 1), verrous `fcntl`, terminaisons TLV ignorées.
-- Limites de l'image : les effets de flou (`UIVisualEffectView`) et la barre d'état ne sont pas dessinés. Les textes issus des tables `.loctable` absentes s'affichent comme leur clé.
+- Limites de l'image : les effets de flou (`UIVisualEffectView`) et la barre d'état ne sont pas dessinés. Les tables `.loctable` doivent être dans le volume monté (workflow `apps-systeme`, option `LEGER`). Notes garde en base les noms créés au premier lancement : après un changement de ressources, repartir d'un `IPART_VFS_DATA` vide.
 - Non fait : aucune entrée (toucher, clavier), aucune boucle d'affichage en direct, pas de fenêtre X11 pour ce mode.
 
