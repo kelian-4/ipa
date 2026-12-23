@@ -95,7 +95,7 @@ jobs:
                 sudo rsync -a --prune-empty-dirs \
                   --include='*/' \
                   --include='*.momd/***' --include='*.mom' --include='*.omo' \
-                  --include='*.plist' --include='*.strings' --include='*.stringsdict' \
+                  --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
                   --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' \
                   --include='*.json' --include='*.ttf' --include='*.otf' --include='*.ttc' \
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
