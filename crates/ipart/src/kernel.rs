@@ -106,6 +106,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 let name_p = arg(uc, 3);
                 let n = uc.get_data().next_port;
                 uc.get_data_mut().next_port += 0x100;
+                uc.get_data_mut().ports.allouer(n as u32);
                 uc.mem_write(name_p, &(n as u32).to_le_bytes()).ok();
                 done(uc, 0)
             }
@@ -113,15 +114,38 @@ pub fn svc(uc: &mut Nu<'_>) {
                 let name_p = arg(uc, 2);
                 let n = uc.get_data().next_port;
                 uc.get_data_mut().next_port += 0x100;
+                uc.get_data_mut().ports.allouer(n as u32);
                 uc.mem_write(name_p, &(n as u32).to_le_bytes()).ok();
                 done(uc, 0)
             }
             -47 => {
-                let data = arg(uc, 0);
                 if log { eprintln!("[mach_msg2] options={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} x6={:#x} x7={:#x}", arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4), arg(uc, 5), arg(uc, 6), arg(uc, 7)); }
-                let options = arg(uc, 1);
-                let r = if options & 1 == 0 && options & 2 != 0 { 0x1000_4003 } else { crate::mig::msg2(uc, data) };
-                done(uc, r)
+                crate::native::mach_msg2(uc);
+            }
+            -22 => {
+                let (membre, ensemble) = (arg(uc, 1) as u32, arg(uc, 2) as u32);
+                uc.get_data_mut().ports.inserer(membre, ensemble);
+                done(uc, 0)
+            }
+            -23 => {
+                let (membre, ensemble) = (arg(uc, 1) as u32, arg(uc, 2) as u32);
+                uc.get_data_mut().ports.extraire(membre, ensemble);
+                done(uc, 0)
+            }
+            -25 => {
+                let nom = arg(uc, 1) as u32;
+                uc.get_data_mut().ports.detruire(nom);
+                done(uc, 0)
+            }
+            -93 => {
+                let (nom, echeance) = (arg(uc, 0) as u32, arg(uc, 1));
+                uc.get_data_mut().ports.armer(nom, echeance);
+                done(uc, 0)
+            }
+            -92 | -94 => {
+                let nom = arg(uc, 0) as u32;
+                uc.get_data_mut().ports.desarmer(nom);
+                done(uc, 0)
             }
             -18 | -19 | -21 | -17 => done(uc, 0),
             -12 | -14 => done(uc, 0),
@@ -134,9 +158,10 @@ pub fn svc(uc: &mut Nu<'_>) {
             -91 => {
                 let n = uc.get_data().next_port;
                 uc.get_data_mut().next_port += 0x100;
+                uc.get_data_mut().ports.allouer(n as u32);
                 done(uc, n)
             }
-            -95..=-92 => done(uc, 0),
+            -95 => done(uc, 0),
             -76 => {
                 let p = arg(uc, 2);
                 let _ = uc.mem_write(p, &0x30000u32.to_le_bytes());
@@ -169,7 +194,12 @@ pub fn svc(uc: &mut Nu<'_>) {
         327 => done(uc, 0),
         366 => done(uc, 0x4000_007f),
         362 => done(uc, 0x3f0),
-        363 | 369 | 374 | 375 => done(uc, 0),
+        363 | 369 | 374 => done(uc, 0),
+        375 => {
+            let (boucle, changements, nombre) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
+            done(uc, 0);
+            crate::native::kevent_boucle(uc, boucle, changements, nombre);
+        }
         367 => done(uc, 0),
         368 => {
             let (options, nombre, priorite) = (arg(uc, 0), arg(uc, 2), arg(uc, 3));

@@ -25,6 +25,12 @@ pub struct NativeHost {
     pub ring: std::collections::VecDeque<u64>,
     pub mmap_next: u64,
     pub next_port: u64,
+    pub ports: crate::ports::Ports,
+    pub au_repos: bool,
+    pub zones_libres: Vec<(u64, u64)>,
+    pub boucles: crate::boucles::Boucles,
+    pub poignee_processus: u64,
+    pub identite_processus: u64,
     pub ticks: u64,
     pub mig_unknown: Vec<u32>,
     pub unknown: Vec<(i64, u64)>,
@@ -187,7 +193,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -265,7 +271,7 @@ impl Resolver {
     }
 }
 
-fn adresse_ret(uc: &mut Nu<'_>) -> u64 {
+pub fn adresse_ret(uc: &mut Nu<'_>) -> u64 {
     let a = STUB_PAGE + 0x7f0;
     if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() {
         uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok();
@@ -484,6 +490,14 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     interpose(&mut uc, UIKIT_SERVICES, "-[UISApplicationSupportClient applicationInitializationContextWithParameters:]", contexte_initialisation);
     interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_class_getImageName", dyld_chemin_image);
     interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSConnection handle]", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "+[RBSProcessHandle currentProcess]", |uc| {
+        let v = uc.get_data().poignee_processus;
+        ret_const(uc, v)
+    });
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSProcessHandle identity]", |uc| {
+        let v = uc.get_data().identite_processus;
+        ret_const(uc, v)
+    });
     interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSAssertion acquireWithError:]", |uc| {
         let erreur = uc.reg_read(R::X2).unwrap_or(0);
         if erreur != 0 {
@@ -519,7 +533,12 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         ret_const(uc, present as u64)
     });
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlsym", dlsym_nu);
+    interpose(&mut uc, "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", "-[BSXPCServiceConnectionEventHandler _connectionInvalidated:]", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libsystem_c.dylib", "_exit", sortie);
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlclose", |uc| ret_const(uc, 0));
+    for nom in ["__ZN4dyld20ThreadLocalVariables11addTermFuncEPFvPvES1_", "__ZN4dyld20ThreadLocalVariables12finalizeListEPv", "__ZN4dyld20ThreadLocalVariables4exitEv"] {
+        interpose(&mut uc, "/usr/lib/system/libdyld.dylib", nom, |uc| ret_const(uc, 0));
+    }
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlerror", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfRunTimeLibrary", version_execution);
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply_sync", xpc_connexion_invalide);
@@ -635,7 +654,8 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         }
     }
     uc.get_data_mut().heap_next = HEAP_BASE + 0x10000;
-    let budget = if app.is_some() { 400_000_000 } else { 2_000_000 };
+    let budget = if app.is_some() { 0 } else { 2_000_000 };
+    let duree = std::env::var("IPART_NATIVE_SECONDES").ok().and_then(|v| v.parse().ok()).unwrap_or(1500u64) * 1_000_000;
     let call = |uc: &mut Nu<'static>, f: u64, label: &str| -> Result<bool, Box<dyn std::error::Error>> {
         println!("initialiseur {f:#x} {label}");
         uc.reg_write(R::X0, 1)?;
@@ -644,7 +664,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         uc.reg_write(R::X3, apple)?;
         uc.reg_write(R::X4, PROGVARS)?;
         uc.reg_write(R::LR, ret)?;
-        let r = uc.emu_start(f, ret, 0, budget);
+        let r = uc.emu_start(f, ret, duree, budget);
         let ok = uc.reg_read(R::PC)? == ret;
         println!("arrêt : {r:?} pc={:#x} lr={:#x} x0={:#x}", uc.reg_read(R::PC)?, uc.reg_read(R::LR)?, uc.reg_read(R::X0)?);
         println!("  registres : x8={:#x} x9={:#x} x10={:#x} x11={:#x} x19={:#x} x25={:#x}", uc.reg_read(R::X8)?, uc.reg_read(R::X9)?, uc.reg_read(R::X10)?, uc.reg_read(R::X11)?, uc.reg_read(R::X19)?, uc.reg_read(R::X25)?);
@@ -729,6 +749,9 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     if exception != 0 {
         decrire_exception(&mut uc, exception, ret, budget);
     }
+    if uc.get_data().au_repos {
+        crate::vues::inspecter(&mut uc);
+    }
     Ok(())
 }
 
@@ -742,7 +765,7 @@ fn appel_avant_main(uc: &mut Nu<'static>, f: u64, args: &[u64], ret: u64, budget
     uc.reg_read(R::X0).unwrap_or(0)
 }
 
-fn decrire_exception(uc: &mut Nu<'static>, exception: u64, ret: u64, budget: usize) {
+pub fn decrire_exception(uc: &mut Nu<'static>, exception: u64, ret: u64, budget: usize) {
     let objc = |uc: &Nu<'static>, n: &str| uc.get_data().cache.find_export("/usr/lib/libobjc.A.dylib", n).unwrap_or(0);
     let msg = uc.get_data().cache.find_export("/usr/lib/objc/libobjcMsgSend.dylib", "_objc_msgSend").unwrap_or(0);
     let reg = objc(uc, "_sel_registerName");
@@ -764,7 +787,20 @@ fn decrire_exception(uc: &mut Nu<'static>, exception: u64, ret: u64, budget: usi
     }
 }
 
-fn lire_texte(uc: &mut Nu<'static>, p: u64) -> Vec<u8> {
+pub fn lire_octets(uc: &mut Nu<'static>, p: u64, prevu: u64) -> Vec<u8> {
+    let taille = prevu.saturating_mul(3).clamp(1, 60_000);
+    for page in (p..p + taille).step_by(PAGE as usize) {
+        page_in(uc, page);
+    }
+    page_in(uc, p + taille);
+    let mut tampon = vec![0u8; taille as usize];
+    uc.mem_read(p, &mut tampon).ok();
+    let fin = tampon.iter().position(|&c| c == 0).unwrap_or(tampon.len());
+    tampon.truncate(fin);
+    tampon
+}
+
+pub fn lire_texte(uc: &mut Nu<'static>, p: u64) -> Vec<u8> {
     page_in(uc, p);
     page_in(uc, p + PAGE);
     read_cstr(uc, p)
@@ -971,6 +1007,13 @@ fn imp_apres_copie(uc: &mut Nu<'_>) -> Option<u64> {
     uc.get_data_mut().imp_pile.pop()
 }
 
+fn sortie(uc: &mut Nu<'_>) -> Option<u64> {
+    println!("[sortie] exit({}) demandé par le fil {}", uc.reg_read(R::X0).unwrap_or(0) as i32, uc.get_data().courant);
+    decrire_pile(uc, &[uc.reg_read(R::LR).unwrap_or(0)], uc.reg_read(R::X29).unwrap_or(0));
+    uc.emu_stop().ok();
+    Some(0)
+}
+
 fn dlopen_nu(uc: &mut Nu<'_>) -> Option<u64> {
     let p = uc.reg_read(R::X0).unwrap_or(0);
     if p == 0 {
@@ -1036,6 +1079,47 @@ fn version_edition_liens(uc: &mut Nu<'_>) -> Option<u64> {
     }
     let v = if mh == 0 { u32::MAX } else { version_dylib(&entete, &nom, false) };
     ret_const(uc, v as u64)
+}
+
+const LC_BUILD_VERSION: u32 = 0x32;
+const ENSEMBLE_DE_VERSIONS: u32 = 0xffff_ffff;
+
+fn version_de_construction(entete: &[u8]) -> Option<(u32, u32)> {
+    let mot = |o: usize| entete.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
+    let mut o = 32;
+    for _ in 0..mot(16)? {
+        let (commande, taille) = (mot(o)?, mot(o + 4)? as usize);
+        if commande == LC_BUILD_VERSION {
+            return Some((mot(o + 8)?, mot(o + 16)?));
+        }
+        o += taille.max(8);
+    }
+    None
+}
+
+fn annee_du_sdk(sdk: u32) -> u32 {
+    let majeure = sdk >> 16;
+    majeure + if majeure >= 26 { 1999 } else { 2006 }
+}
+
+fn sdk_atteint((plateforme, sdk): (u32, u32), demande: u64) -> bool {
+    let (voulue, version) = (demande as u32, (demande >> 32) as u32);
+    if voulue == ENSEMBLE_DE_VERSIONS {
+        return version >> 16 <= annee_du_sdk(sdk);
+    }
+    voulue == plateforme && sdk >= version
+}
+
+fn construction_programme(uc: &mut Nu<'_>) -> (u32, u32) {
+    let mh = uc.get_data().exe.as_ref().map(|e| e.mh).unwrap_or(0);
+    let mut entete = vec![0u8; 0x4000];
+    uc.mem_read(mh, &mut entete).ok();
+    version_de_construction(&entete).unwrap_or((0, 0))
+}
+
+fn jeton_programme(uc: &mut Nu<'_>) -> u64 {
+    let (plateforme, sdk) = construction_programme(uc);
+    u64::from(plateforme) | u64::from(sdk) << 32
 }
 
 fn version_execution(uc: &mut Nu<'_>) -> Option<u64> {
@@ -1349,7 +1433,9 @@ fn image_contenant(uc: &mut Nu<'_>, adresse: u64) -> Option<(String, u64)> {
         let mut plages = Vec::new();
         let h = uc.get_data();
         for (i, img) in h.cache.images.iter().enumerate() {
-            let Ok(tete) = h.cache.read_range(img.addr, 0x2000) else { continue };
+            let Ok(debut) = h.cache.read_range(img.addr, 32) else { continue };
+            let commandes = u32::from_le_bytes(debut[20..24].try_into().unwrap_or_default()) as usize;
+            let Ok(tete) = h.cache.read_range(img.addr, 32 + commandes) else { continue };
             let Ok(m) = macho::MachO::parse(&tete) else { continue };
             for seg in m.segments.iter().filter(|g| g.vmsize > 0 && g.name != "__PAGEZERO") {
                 plages.push((seg.vmaddr, seg.vmaddr + seg.vmsize, i));
@@ -1368,6 +1454,8 @@ fn image_contenant(uc: &mut Nu<'_>, adresse: u64) -> Option<(String, u64)> {
     Some((image.path.clone(), image.addr))
 }
 
+use crate::boucles::{Effet, TAILLE_EVENEMENT};
+
 pub struct Fil {
     regs: [u64; 31],
     sp: u64,
@@ -1376,14 +1464,24 @@ pub struct Fil {
     tsd: u64,
     bloque: Option<u64>,
     fini: bool,
+    boucle: Option<u64>,
+    zone: Option<(u64, u64)>,
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
 
-const TSD_DISPATCH_DEBUT: u64 = 20;
-const TSD_DISPATCH_FIN: u64 = 30;
-const TSD_A_VIDER: [u64; 4] = [2, 5, 8, 9];
+const MACH_ENVOI: u64 = 1;
+const MACH_RECEPTION: u64 = 2;
+const MACH_DELAI: u64 = 0x100;
+const MACH_VECTEUR: u64 = 1 << 32;
+const MACH_RCV_DELAI: u64 = 0x1000_4003;
+const MACH_RCV_TROP_GRAND: u64 = 0x1000_4004;
+
+const PTHREAD_TSD: u64 = 224;
+const PTHREAD_TAILLE: usize = 0x2000;
+const TSD_A_GARDER: [u64; 5] = [0, 1, 3, 4, 7];
 const PILE_FIL: u64 = 0x20_0000;
+const FILS_MAX: u64 = 400;
 
 pub fn demander_fil(uc: &mut Nu<'_>, nombre: u64, priorite: u64) {
     let h = uc.get_data_mut();
@@ -1405,6 +1503,8 @@ fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
         tsd: uc.reg_read(R::TPIDRRO_EL0).unwrap_or(0),
         bloque: None,
         fini: false,
+        boucle: None,
+        zone: None,
     }
 }
 
@@ -1418,25 +1518,48 @@ fn charger(uc: &mut Nu<'_>, f: &Fil) {
     uc.reg_write(R::PC, f.pc).ok();
 }
 
+fn structure_de_fil(copie: &mut [u8], ancien_tsd: u64, tsd: u64, decalage_port: u64) {
+    let (ancien, nouveau) = (ancien_tsd - PTHREAD_TSD, tsd - PTHREAD_TSD);
+    let lire = |c: &[u8], o: usize| u64::from_le_bytes(c[o..o + 8].try_into().unwrap_or_default());
+    let signature = lire(copie, 0) ^ ancien ^ nouveau;
+    for o in (8..copie.len()).step_by(8) {
+        let v = lire(copie, o);
+        if (ancien..ancien + PTHREAD_TAILLE as u64).contains(&v) {
+            copie[o..o + 8].copy_from_slice(&(v - ancien + nouveau).to_le_bytes());
+        }
+    }
+    copie[..8].copy_from_slice(&signature.to_le_bytes());
+    let emplacement = |slot: u64| (PTHREAD_TSD + slot * 8) as usize;
+    for slot in 0..(PTHREAD_TAILLE as u64 - PTHREAD_TSD) / 8 {
+        if !TSD_A_GARDER.contains(&slot) {
+            copie[emplacement(slot)..emplacement(slot) + 8].fill(0);
+        }
+    }
+    let port = lire(copie, emplacement(TSD_MACH_THREAD_SELF)).wrapping_add(decalage_port);
+    copie[emplacement(TSD_MACH_THREAD_SELF)..emplacement(TSD_MACH_THREAD_SELF) + 8].copy_from_slice(&port.to_le_bytes());
+}
+
 fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
     let travailleur = uc.get_data().travailleur;
     let stub = uc.get_data().reprise_stub;
-    let pile = crate::kernel::alloc_pages(uc, PILE_FIL, 0)?;
-    let tsd = crate::kernel::alloc_pages(uc, 4 * PAGE, 0)? + 2 * PAGE;
-    let mut copie = vec![0u8; 0x400];
-    uc.mem_read(TSD_BASE, &mut copie).ok();
-    let zero = |slot: u64, copie: &mut Vec<u8>| copie[(slot * 8) as usize..(slot * 8 + 8) as usize].fill(0);
-    for slot in TSD_A_VIDER.into_iter().chain(TSD_DISPATCH_DEBUT..TSD_DISPATCH_FIN) {
-        zero(slot, &mut copie);
-    }
+    let (pile, tsd) = match uc.get_data_mut().zones_libres.pop() {
+        Some(zone) => zone,
+        None => (crate::kernel::alloc_pages(uc, PILE_FIL, 0)?, crate::kernel::alloc_pages(uc, 4 * PAGE, 0)? + 2 * PAGE),
+    };
+    let mut copie = vec![0u8; PTHREAD_TAILLE];
+    uc.mem_read(TSD_BASE - PTHREAD_TSD, &mut copie).ok();
     let numero = uc.get_data().fils.len() as u64;
-    let port = u64::from_le_bytes(copie[(TSD_MACH_THREAD_SELF * 8) as usize..(TSD_MACH_THREAD_SELF * 8 + 8) as usize].try_into().ok()?).wrapping_add(0x100 * numero);
-    copie[(TSD_MACH_THREAD_SELF * 8) as usize..(TSD_MACH_THREAD_SELF * 8 + 8) as usize].copy_from_slice(&port.to_le_bytes());
-    uc.mem_write(tsd, &copie).ok();
+    if numero >= FILS_MAX {
+        println!("[fil] plafond de {FILS_MAX} fils atteint");
+        uc.emu_stop().ok();
+        return None;
+    }
+    structure_de_fil(&mut copie, TSD_BASE, tsd, 0x100 * numero);
+    uc.mem_write(tsd - PTHREAD_TSD, &copie).ok();
     let mut regs = [0u64; 31];
     regs[0] = priorite;
     regs[30] = stub;
-    Some(Fil { regs, sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false })
+    Some(Fil { regs, sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)) })
 }
 
 fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
@@ -1470,7 +1593,76 @@ fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
         h.fils.push(f);
         return Some(h.fils.len() - 1);
     }
-    None
+    let travailleur = uc.get_data().cache.find_symbol("/usr/lib/system/libdispatch.dylib", "__dispatch_workloop_worker_thread")?;
+    if uc.get_data().reprise_stub == 0 {
+        return None;
+    }
+    let (boucle, mut evenement) = uc.get_data_mut().boucles.prochaine()?;
+    let adresse = u64::from_le_bytes(evenement[48..56].try_into().unwrap_or_default());
+    if adresse != 0 {
+        let actuelle = mot(uc, adresse, 8);
+        evenement[64..72].copy_from_slice(&actuelle.to_le_bytes());
+    }
+    if uc.get_data().log {
+        eprintln!("[boucle] livraison {boucle:#x} : {evenement:02x?}");
+    }
+    let tampon = heap_alloc(uc, 24 + 16 * TAILLE_EVENEMENT as u64);
+    let liste = tampon + 24;
+    for (decalage, valeur) in [(0, boucle), (8, liste), (16, 1)] {
+        uc.mem_write(tampon + decalage, &valeur.to_le_bytes()).ok();
+    }
+    uc.mem_write(liste, &evenement).ok();
+    let mut f = creer_fil(uc, 0)?;
+    f.pc = travailleur;
+    f.regs[..3].copy_from_slice(&[tampon, tampon + 8, tampon + 16]);
+    f.boucle = Some(tampon);
+    let h = uc.get_data_mut();
+    h.fils.push(f);
+    Some(h.fils.len() - 1)
+}
+
+fn lire_evenement(uc: &Nu<'_>, adresse: u64) -> [u8; TAILLE_EVENEMENT] {
+    let mut e = [0u8; TAILLE_EVENEMENT];
+    uc.mem_read(adresse, &mut e).ok();
+    e
+}
+
+pub fn kevent_boucle(uc: &mut Nu<'_>, boucle: u64, changements: u64, nombre: u64) {
+    for i in 0..nombre.min(16) {
+        let e = lire_evenement(uc, changements + i * TAILLE_EVENEMENT as u64);
+        if uc.get_data().log {
+            let q = |o: usize| u64::from_le_bytes(e[o..o + 8].try_into().unwrap_or_default());
+            eprintln!("[kevent] fil {} boucle {boucle:#x} ident {:#x} filtre {} drapeaux {:#x} notes {:#x} état {:#x}", uc.get_data().courant, q(0), i16::from_le_bytes([e[8], e[9]]), u16::from_le_bytes([e[10], e[11]]), q(24) as u32, mot(uc, boucle.wrapping_add(0x38), 8));
+        }
+        match uc.get_data_mut().boucles.appliquer(boucle, &e) {
+            Effet::Aucun => {}
+            Effet::Reveiller(ident) => {
+                let h = uc.get_data_mut();
+                for f in h.fils.iter_mut().filter(|f| f.bloque == Some(ATTENTE_SYNC | ident)) {
+                    f.bloque = None;
+                    h.boucles.consommer_reveil(ident);
+                }
+            }
+            Effet::Attendre(ident) => {
+                initialiser_fils(uc);
+                if let Some(vers) = choisir_suivant(uc) {
+                    basculer(uc, vers, Some(ATTENTE_SYNC | ident), false);
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn reprendre_boucle(uc: &mut Nu<'_>) {
+    let courant = uc.get_data().courant;
+    let Some(tampon) = uc.get_data().fils.get(courant).and_then(|f| f.boucle) else { return };
+    let (liste, nombre) = (mot(uc, tampon + 8, 8), mot(uc, tampon + 16, 4));
+    if uc.get_data().log {
+        let e = lire_evenement(uc, liste);
+        eprintln!("[boucle] retour de {:#x} : {nombre} évènement(s), premier {:02x?}", mot(uc, tampon, 8), &e[..28]);
+    }
+    kevent_boucle(uc, mot(uc, tampon, 8), liste, nombre);
 }
 
 fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
@@ -1478,9 +1670,16 @@ fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
     f.bloque = bloque;
     f.fini = fini;
     let c = uc.get_data().courant;
+    f.boucle = uc.get_data().fils[c].boucle;
+    f.zone = uc.get_data().fils[c].zone;
+    if fini {
+        if let Some(zone) = f.zone.take() {
+            uc.get_data_mut().zones_libres.push(zone);
+        }
+    }
     uc.get_data_mut().fils[c] = f;
     uc.get_data_mut().courant = vers;
-    let cible = std::mem::replace(&mut uc.get_data_mut().fils[vers], Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: 0, bloque: None, fini: true });
+    let cible = std::mem::replace(&mut uc.get_data_mut().fils[vers], Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: 0, bloque: None, fini: true, boucle: None, zone: None });
     if uc.get_data().log {
         eprintln!("[fil] bascule {c} -> {vers} pc={:#x}", cible.pc);
     }
@@ -1490,7 +1689,7 @@ fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
 
 fn initialiser_fils(uc: &mut Nu<'_>) {
     if uc.get_data().fils.is_empty() {
-        let f = Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: TSD_BASE, bloque: None, fini: false };
+        let f = Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: TSD_BASE, bloque: None, fini: false, boucle: None, zone: None };
         uc.get_data_mut().fils.push(f);
         uc.get_data_mut().courant = 0;
     }
@@ -1519,8 +1718,106 @@ pub fn ulock_wait(uc: &mut Nu<'_>) -> bool {
         eprintln!("[fil] interblocage : aucun fil exécutable (attente sur {adresse:#x})");
         return false;
     };
+    if uc.get_data().log {
+        eprintln!("[ulock] fil {} attend {adresse:#x} valeur {valeur:#x}", uc.get_data().courant);
+        let pile = uc.reg_read(R::SP).unwrap_or(0);
+        eprintln!("[ulock] pile {pile:#x}");
+    }
     basculer(uc, vers, Some(adresse), false);
     true
+}
+
+const ATTENTE_MACH: u64 = 1 << 63;
+const ATTENTE_SYNC: u64 = 1 << 62;
+
+fn mot(uc: &Nu<'_>, adresse: u64, taille: usize) -> u64 {
+    let mut b = [0u8; 8];
+    uc.mem_read(adresse, &mut b[..taille]).ok();
+    u64::from_le_bytes(b)
+}
+
+fn poster_mach(uc: &mut Nu<'_>, arguments: &[u64; 8]) -> bool {
+    let [donnees, options, bits_taille, ports, bon_id, ..] = *arguments;
+    let destination = ports as u32;
+    if !uc.get_data().ports.est_local(destination) {
+        return false;
+    }
+    let source = if options & MACH_VECTEUR != 0 { mot(uc, donnees, 8) } else { donnees };
+    let taille = ((bits_taille >> 32) as usize).clamp(24, 4096);
+    let mut message = vec![0u8; taille];
+    uc.mem_read(source, &mut message).ok();
+    let entete = crate::ports::entete_recu(bits_taille as u32, taille as u32, (ports >> 32) as u32, destination, bon_id as u32, (bon_id >> 32) as u32);
+    message[..24].copy_from_slice(&entete);
+    uc.get_data_mut().ports.poster(destination, message);
+    for f in uc.get_data_mut().fils.iter_mut() {
+        if f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0) {
+            f.bloque = None;
+        }
+    }
+    true
+}
+
+fn livrer_mach(uc: &mut Nu<'_>, arguments: &[u64; 8], message: &[u8]) -> u64 {
+    let [donnees, options, _, _, _, _, taille_reception, _] = *arguments;
+    let (tampon, capacite) = if options & MACH_VECTEUR != 0 {
+        let reception = mot(uc, donnees + 8, 8);
+        (if reception != 0 { reception } else { mot(uc, donnees, 8) }, mot(uc, donnees + 20, 4) as usize)
+    } else {
+        (donnees, taille_reception as u32 as usize)
+    };
+    if capacite < message.len() + 8 {
+        return MACH_RCV_TROP_GRAND;
+    }
+    let remorque = (capacite - message.len()).min(68);
+    let mut fin = vec![0u8; remorque];
+    fin[4..8].copy_from_slice(&(remorque as u32).to_le_bytes());
+    uc.mem_write(tampon, message).ok();
+    uc.mem_write(tampon + message.len() as u64, &fin).ok();
+    0
+}
+
+pub fn mach_msg2(uc: &mut Nu<'_>) {
+    let mut arguments = [0u64; 8];
+    for (v, r) in arguments.iter_mut().zip(REGISTRES) {
+        *v = uc.reg_read(r).unwrap_or(0);
+    }
+    let options = arguments[1];
+    if options & MACH_ENVOI != 0 {
+        if !poster_mach(uc, &arguments) {
+            let r = crate::mig::msg2(uc, arguments[0]);
+            crate::kernel::done(uc, r);
+            return;
+        }
+        if options & MACH_RECEPTION == 0 {
+            crate::kernel::done(uc, 0);
+            return;
+        }
+    }
+    if options & MACH_RECEPTION == 0 {
+        crate::kernel::done(uc, 0);
+        return;
+    }
+    let nom = (arguments[5] >> 32) as u32;
+    if let Some((_, message)) = uc.get_data_mut().ports.prendre(nom) {
+        let r = livrer_mach(uc, &arguments, &message);
+        crate::kernel::done(uc, r);
+        return;
+    }
+    if options & MACH_DELAI != 0 {
+        crate::kernel::done(uc, MACH_RCV_DELAI);
+        return;
+    }
+    initialiser_fils(uc);
+    let pc = uc.reg_read(R::PC).unwrap_or(0);
+    uc.reg_write(R::PC, pc - 4).ok();
+    let Some(vers) = choisir_suivant(uc) else {
+        let minuteries = uc.get_data().ports.minuteries_armees();
+        println!("[repos] tous les fils attendent (port {nom:#x}, {minuteries} minuterie(s) armée(s))");
+        uc.get_data_mut().au_repos = true;
+        uc.emu_stop().ok();
+        return;
+    };
+    basculer(uc, vers, Some(ATTENTE_MACH | u64::from(nom)), false);
 }
 
 pub fn ulock_wake(uc: &mut Nu<'_>) -> bool {
@@ -1536,19 +1833,63 @@ pub fn ulock_wake(uc: &mut Nu<'_>) -> bool {
             }
         }
     }
+    if uc.get_data().log {
+        eprintln!("[ulock] fil {} réveille {adresse:#x} : {reveilles}", uc.get_data().courant);
+    }
     crate::kernel::done(uc, if reveilles > 0 { 0 } else { (-2i64) as u64 });
     true
 }
 
+fn decrire_attente(uc: &mut Nu<'_>, fil: usize) {
+    let Some(f) = uc.get_data().fils.get(fil) else { return };
+    let (cadre, adresses) = (f.regs[29], [f.pc, f.regs[30]]);
+    decrire_pile(uc, &adresses, cadre);
+}
+
+fn decrire_pile(uc: &mut Nu<'_>, debut: &[u64], mut cadre: u64) {
+    let mut adresses = debut.to_vec();
+    for _ in 0..24 {
+        let mut paire = [0u8; 16];
+        if cadre == 0 || uc.mem_read(cadre, &mut paire).is_err() {
+            break;
+        }
+        cadre = u64::from_le_bytes(paire[..8].try_into().unwrap_or_default());
+        adresses.push(u64::from_le_bytes(paire[8..].try_into().unwrap_or_default()) & 0x7f_ffff_ffff);
+    }
+    for a in adresses {
+        println!("  [pile-appel] {a:#x} {}", uc.get_data().cache.symbolicate(a).unwrap_or_default());
+    }
+}
+
 fn fin_de_fil(uc: &mut Nu<'_>) -> Option<u64> {
     initialiser_fils(uc);
+    reprendre_boucle(uc);
     let Some(vers) = choisir_suivant(uc) else {
-        eprintln!("[fil] aucun fil exécutable : fin de la planification");
+        let attentes: Vec<String> = uc.get_data().fils.iter().enumerate().filter(|(_, f)| !f.fini).map(|(i, f)| format!("{i}:{:#x}@{:#x}", f.bloque.unwrap_or(0), f.pc)).collect();
+        println!("[repos] plus aucun fil exécutable ({})", attentes.join(" "));
+        let bloque_mach = uc.get_data().fils.first().is_some_and(|f| f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0));
+        uc.get_data_mut().au_repos = bloque_mach;
+        if !bloque_mach {
+            decrire_attente(uc, 0);
+        }
         uc.emu_stop().ok();
         return None;
     };
     basculer(uc, vers, None, true);
-    None
+    uc.reg_read(R::PC).ok()
+}
+
+pub fn reprendre_principal(uc: &mut Nu<'_>) {
+    if uc.get_data().fils.is_empty() {
+        return;
+    }
+    let courant = uc.get_data().courant;
+    if courant != 0 {
+        basculer(uc, 0, None, false);
+    }
+    uc.get_data_mut().fils[0].bloque = None;
+    let sp = uc.reg_read(R::SP).unwrap_or(0);
+    uc.reg_write(R::SP, (sp - 0x4000) & !0xf).ok();
 }
 
 fn installer_planificateur(uc: &mut Nu<'_>) {
@@ -1633,7 +1974,7 @@ pub fn sections_unwind(uc: &mut Nu<'_>) -> Option<u64> {
 
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 20] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 24] = [
         ("__dyld_find_unwind_sections", sections_unwind),
         ("_dyld_image_path_containing_address", dyld_chemin_image),
         ("_dyld_image_header_containing_address", dyld_en_tete_image),
@@ -1658,6 +1999,24 @@ pub fn install_dyld(uc: &mut Nu<'_>) {
             ret_const(uc, 0)
         }),
         ("_dyld_get_active_platform", |uc| ret_const(uc, 2)),
+        ("_dyld_program_sdk_at_least", |uc| {
+            let demande = uc.reg_read(R::X0).unwrap_or(0);
+            let v = sdk_atteint(construction_programme(uc), demande);
+            ret_const(uc, v.into())
+        }),
+        ("_dyld_get_program_sdk_version", |uc| {
+            let v = construction_programme(uc).1;
+            ret_const(uc, v.into())
+        }),
+        ("_dyld_get_program_sdk_version_token", |uc| {
+            let v = jeton_programme(uc);
+            ret_const(uc, v)
+        }),
+        ("_dyld_version_token_at_least", |uc| {
+            let (jeton, demande) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+            let v = sdk_atteint((jeton as u32, (jeton >> 32) as u32), demande);
+            ret_const(uc, v.into())
+        }),
         ("_dyld_get_base_platform", |uc| ret_const(uc, 2)),
         ("__dyld_lookup_section_info", lookup_section_info),
         ("__dyld_get_shared_cache_range", |uc| {
@@ -1897,5 +2256,49 @@ mod tests_conteneurs {
         assert_eq!(a, chemin_groupe("/r", "group.com.apple.notes"));
         assert_ne!(a, chemin_groupe("/r", "group.com.apple.autre"));
         assert!(a.starts_with("/r/") && a.len() == 3 + 36);
+    }
+}
+
+#[cfg(test)]
+mod tests_fils {
+    use super::*;
+
+    #[test]
+    fn la_structure_copiee_garde_une_signature_valide() {
+        let (ancien_tsd, tsd, cle) = (0x1_0000u64, 0x9_0000u64, 0x5a5a_1234u64);
+        let mut c = vec![0u8; PTHREAD_TAILLE];
+        c[..8].copy_from_slice(&(cle ^ (ancien_tsd - PTHREAD_TSD)).to_le_bytes());
+        let soi = PTHREAD_TSD as usize;
+        c[soi..soi + 8].copy_from_slice(&(ancien_tsd - PTHREAD_TSD).to_le_bytes());
+        let case = |slot: usize| soi + slot * 8;
+        c[case(43)..case(43) + 8].copy_from_slice(&7u64.to_le_bytes());
+        structure_de_fil(&mut c, ancien_tsd, tsd, 0x100);
+        assert_eq!(c[case(43)..case(43) + 8], [0; 8]);
+        assert_eq!(u64::from_le_bytes(c[..8].try_into().unwrap()) ^ cle, tsd - PTHREAD_TSD);
+        assert_eq!(u64::from_le_bytes(c[soi..soi + 8].try_into().unwrap()), tsd - PTHREAD_TSD);
+    }
+}
+
+#[cfg(test)]
+mod tests_sdk {
+    use super::*;
+
+    #[test]
+    fn le_sdk_est_compare_par_plateforme_et_par_annee() {
+        let programme = (2u32, 0x001b_0000u32);
+        assert!(sdk_atteint(programme, 2 | 0x0008_0000u64 << 32));
+        assert!(!sdk_atteint(programme, 2 | 0x001c_0000u64 << 32));
+        assert!(!sdk_atteint(programme, 1 | 0x0008_0000u64 << 32));
+        assert!(sdk_atteint(programme, u64::from(ENSEMBLE_DE_VERSIONS) | 0x07ea_0901u64 << 32));
+        assert!(!sdk_atteint(programme, u64::from(ENSEMBLE_DE_VERSIONS) | 0x07eb_0901u64 << 32));
+    }
+
+    #[test]
+    fn la_commande_de_construction_est_lue_dans_l_entete() {
+        let mut e = vec![0u8; 64];
+        for (o, v) in [(16, 1u32), (32, LC_BUILD_VERSION), (36, 24), (40, 2), (44, 0x000f_0000), (48, 0x001b_0000)] {
+            e[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(version_de_construction(&e), Some((2, 0x001b_0000)));
     }
 }

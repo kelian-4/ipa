@@ -494,13 +494,23 @@ fn entrees_dossier(uc: &mut Nu<'_>) -> bool {
     true
 }
 
+const F_GETLK: u64 = 7;
+const F_GETPATH: u64 = 50;
+const F_GETLKPID: u64 = 66;
+const F_OFD_GETLK: u64 = 92;
+const FLOCK_TYPE: u64 = 20;
+const F_UNLCK: u16 = 2;
+
 fn controle(uc: &mut Nu<'_>) -> bool {
     let (fd, cmd, a) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
     let Some(guest) = uc.get_data().vfs.ouverts.get(&fd).map(|o| o.guest.clone()) else { return false };
-    if cmd == 50 {
+    if cmd == F_GETPATH {
         let mut b = guest.into_bytes();
         b.push(0);
         uc.mem_write(a, &b).ok();
+    }
+    if matches!(cmd, F_GETLK | F_OFD_GETLK | F_GETLKPID) {
+        uc.mem_write(a + FLOCK_TYPE, &F_UNLCK.to_le_bytes()).ok();
     }
     done(uc, 0);
     true

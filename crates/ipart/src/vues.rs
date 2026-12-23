@@ -1,0 +1,219 @@
+use crate::native::Nu;
+use unicorn_engine::RegisterARM64 as R;
+
+const NOEUDS_MAX: usize = 600;
+const PROFONDEUR_MAX: usize = 24;
+
+struct Pont {
+    message: u64,
+    selecteur: u64,
+    classe: u64,
+    nom_classe: u64,
+    classe_de: u64,
+    tampon: u64,
+    retour: u64,
+}
+
+impl Pont {
+    fn ouvrir(uc: &mut Nu<'static>) -> Option<Pont> {
+        const OBJC: &str = "/usr/lib/libobjc.A.dylib";
+        let symbole = |uc: &Nu<'static>, image: &str, nom: &str| uc.get_data().cache.find_export(image, nom);
+        Some(Pont {
+            message: symbole(uc, "/usr/lib/objc/libobjcMsgSend.dylib", "_objc_msgSend")?,
+            selecteur: symbole(uc, OBJC, "_sel_registerName")?,
+            classe: symbole(uc, OBJC, "_objc_getClass")?,
+            nom_classe: symbole(uc, OBJC, "_class_getName")?,
+            classe_de: symbole(uc, OBJC, "_object_getClass")?,
+            tampon: crate::native::heap_alloc(uc, 256),
+            retour: crate::native::adresse_ret(uc),
+        })
+    }
+
+    fn appeler(&self, uc: &mut Nu<'static>, fonction: u64, arguments: &[u64]) -> u64 {
+        for (registre, valeur) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5].into_iter().zip(arguments) {
+            uc.reg_write(registre, *valeur).ok();
+        }
+        uc.reg_write(R::LR, self.retour).ok();
+        let secondes = std::env::var("IPART_NATIVE_SECONDES").ok().and_then(|v| v.parse().ok()).unwrap_or(600u64);
+        uc.emu_start(fonction, self.retour, secondes * 1_000_000, 0).ok();
+        let arret = uc.reg_read(R::PC).unwrap_or(0);
+        if arret != self.retour {
+            println!("[vues] appel interrompu en {arret:#x}");
+            let exception = std::mem::take(&mut uc.get_data_mut().exception_en_attente);
+            if exception != 0 {
+                crate::native::decrire_exception(uc, exception, self.retour, 0);
+            } else {
+                crate::native::print_stack(uc);
+            }
+            return 0;
+        }
+        uc.reg_read(R::X0).unwrap_or(0)
+    }
+
+    fn texte(&self, uc: &mut Nu<'static>, texte: &str) -> u64 {
+        uc.mem_write(self.tampon, format!("{texte}\0").as_bytes()).ok();
+        self.tampon
+    }
+
+    fn envoyer(&self, uc: &mut Nu<'static>, cible: u64, nom: &str, arguments: &[u64]) -> u64 {
+        if cible == 0 {
+            return 0;
+        }
+        let pointeur = self.texte(uc, nom);
+        let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
+        let mut tous = vec![cible, selecteur];
+        tous.extend_from_slice(arguments);
+        self.appeler(uc, self.message, &tous)
+    }
+
+    fn repond(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> bool {
+        let pointeur = self.texte(uc, nom);
+        let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
+        self.envoyer(uc, cible, "respondsToSelector:", &[selecteur]) & 1 != 0
+    }
+
+    fn classe(&self, uc: &mut Nu<'static>, nom: &str) -> u64 {
+        let pointeur = self.texte(uc, nom);
+        self.appeler(uc, self.classe, &[pointeur])
+    }
+
+    fn nom_de(&self, uc: &mut Nu<'static>, objet: u64) -> String {
+        if objet == 0 {
+            return "nil".into();
+        }
+        let classe = self.appeler(uc, self.classe_de, &[objet]);
+        let nom = self.appeler(uc, self.nom_classe, &[classe]);
+        crate::native::lire_texte(uc, nom).iter().map(|&c| c as char).collect()
+    }
+
+    fn rectangle(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> [f64; 4] {
+        self.envoyer(uc, cible, nom, &[]);
+        [R::D0, R::D1, R::D2, R::D3].map(|r| f64::from_bits(uc.reg_read(r).unwrap_or(0)))
+    }
+
+    fn chaine(&self, uc: &mut Nu<'static>, objet: u64) -> Option<String> {
+        let longueur = self.envoyer(uc, objet, "length", &[]);
+        let brut = self.envoyer(uc, objet, "UTF8String", &[]);
+        (brut != 0).then(|| String::from_utf8_lossy(&crate::native::lire_octets(uc, brut, longueur.min(20_000))).into_owned())
+    }
+
+    fn elements(&self, uc: &mut Nu<'static>, liste: u64) -> Vec<u64> {
+        let nombre = self.envoyer(uc, liste, "count", &[]).min(256);
+        (0..nombre).map(|i| self.envoyer(uc, liste, "objectAtIndex:", &[i])).collect()
+    }
+}
+
+fn bloc_vide(pont: &Pont, uc: &mut Nu<'static>) -> Option<u64> {
+    let isa = uc.get_data().cache.find_export("/usr/lib/system/libsystem_blocks.dylib", "__NSConcreteGlobalBlock")?;
+    let bloc = crate::native::heap_alloc(uc, 64);
+    let descripteur = bloc + 32;
+    for (decalage, valeur) in [(0, isa), (8, 0x5000_0000), (16, pont.retour), (24, descripteur), (32, 0), (40, 32)] {
+        uc.mem_write(bloc + decalage, &u64::to_le_bytes(valeur)).ok();
+    }
+    Some(bloc)
+}
+
+fn declarer_processus(pont: &Pont, uc: &mut Nu<'static>) {
+    let classe = pont.classe(uc, "NSBundle");
+    let paquet = pont.envoyer(uc, classe, "mainBundle", &[]);
+    let identifiant = pont.envoyer(uc, paquet, "bundleIdentifier", &[]);
+    let classe = pont.classe(uc, "RBSProcessIdentity");
+    let identite = pont.envoyer(uc, classe, "identityForEmbeddedApplicationIdentifier:", &[identifiant]);
+    let classe = pont.classe(uc, "RBSProcessHandle");
+    let poignee = pont.envoyer(uc, classe, "alloc", &[]);
+    let hote = uc.get_data_mut();
+    hote.identite_processus = identite;
+    hote.poignee_processus = poignee;
+}
+
+fn decrire_appareil(pont: &Pont, uc: &mut Nu<'static>) {
+    let classe = pont.classe(uc, "UIDevice");
+    let appareil = pont.envoyer(uc, classe, "currentDevice", &[]);
+    let idiome = pont.envoyer(uc, appareil, "userInterfaceIdiom", &[]) as i64;
+    let modele = pont.envoyer(uc, appareil, "model", &[]);
+    let modele = pont.chaine(uc, modele).unwrap_or_default();
+    let classe = pont.classe(uc, "UIScreen");
+    let ecran = pont.envoyer(uc, classe, "mainScreen", &[]);
+    let cadre = pont.rectangle(uc, ecran, "bounds");
+    println!("[vues] appareil « {modele} », idiome {idiome}, écran {ecran:#x} {cadre:?}");
+}
+
+fn connecter_scene(pont: &Pont, uc: &mut Nu<'static>, application: u64) {
+    let classe_texte = pont.classe(uc, "NSString");
+    let pointeur = pont.texte(uc, "scene-principale");
+    let identifiant = pont.envoyer(uc, classe_texte, "stringWithUTF8String:", &[pointeur]);
+    let classe = pont.classe(uc, "UIApplicationSceneSpecification");
+    let specification = pont.envoyer(uc, classe, "specification", &[]);
+    let classe = pont.classe(uc, "FBSScene");
+    let scene = pont.envoyer(uc, classe, "pseudoSceneWithIdentifier:specification:", &[identifiant, specification]);
+    let classe = pont.classe(uc, "UIApplicationSceneTransitionContext");
+    let contexte = pont.envoyer(uc, classe, "new", &[]);
+    let espace = pont.envoyer(uc, application, "_workspace", &[]);
+    println!("[vues] scène FrontBoard {scene:#x}, contexte {contexte:#x}");
+    let Some(bloc) = bloc_vide(pont, uc) else {
+        return;
+    };
+    if scene != 0 {
+        pont.envoyer(uc, application, "workspace:didCreateScene:withTransitionContext:completion:", &[espace, scene, contexte, bloc]);
+    }
+}
+
+fn parcourir(pont: &Pont, uc: &mut Nu<'static>, vue: u64, profondeur: usize, restants: &mut usize) {
+    if vue == 0 || profondeur > PROFONDEUR_MAX || *restants == 0 {
+        return;
+    }
+    *restants -= 1;
+    let nom = pont.nom_de(uc, vue);
+    let cadre = pont.rectangle(uc, vue, "frame");
+    let cachee = pont.envoyer(uc, vue, "isHidden", &[]) & 1 != 0;
+    let texte = if pont.repond(uc, vue, "text") {
+        let t = pont.envoyer(uc, vue, "text", &[]);
+        pont.chaine(uc, t)
+    } else {
+        None
+    };
+    println!("[vue] {}{nom} {cadre:?}{}{}", "  ".repeat(profondeur), if cachee { " cachée" } else { "" }, texte.map(|t| format!(" « {t} »")).unwrap_or_default());
+    let enfants = pont.envoyer(uc, vue, "subviews", &[]);
+    for enfant in pont.elements(uc, enfants) {
+        parcourir(pont, uc, enfant, profondeur + 1, restants);
+    }
+}
+
+pub fn inspecter(uc: &mut Nu<'static>) {
+    crate::native::reprendre_principal(uc);
+    let Some(pont) = Pont::ouvrir(uc) else {
+        return;
+    };
+    let classe = pont.classe(uc, "UIApplication");
+    let application = pont.envoyer(uc, classe, "sharedApplication", &[]);
+    let delegue = pont.envoyer(uc, application, "delegate", &[]);
+    let nom = pont.nom_de(uc, delegue);
+    println!("[vues] application {application:#x}, délégué {nom}");
+    if let Ok(chemins) = std::env::var("IPART_NATIVE_IVARS") {
+        for chemin in chemins.split(',') {
+            let mut objet = application;
+            for message in chemin.split('.').filter(|m| !m.is_empty()) {
+                objet = pont.envoyer(uc, objet, message, &[]);
+            }
+            let texte = pont.envoyer(uc, objet, "_ivarDescription", &[]);
+            let texte = pont.chaine(uc, texte).unwrap_or_default();
+            println!("[ivars] {chemin} = {objet:#x}\n{texte}");
+        }
+    }
+    declarer_processus(&pont, uc);
+    decrire_appareil(&pont, uc);
+    connecter_scene(&pont, uc, application);
+    let ensemble = pont.envoyer(uc, application, "connectedScenes", &[]);
+    let scenes = pont.envoyer(uc, ensemble, "allObjects", &[]);
+    for scene in pont.elements(uc, scenes) {
+        let nom = pont.nom_de(uc, scene);
+        println!("[vues] scène {nom}");
+    }
+    let fenetres = pont.envoyer(uc, application, "windows", &[]);
+    let fenetres = pont.elements(uc, fenetres);
+    println!("[vues] {} fenêtre(s)", fenetres.len());
+    let mut restants = NOEUDS_MAX;
+    for fenetre in fenetres {
+        parcourir(&pont, uc, fenetre, 0, &mut restants);
+    }
+}
