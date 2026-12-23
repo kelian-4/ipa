@@ -31,6 +31,7 @@ pub struct NativeHost {
     pub boucles: crate::boucles::Boucles,
     pub poignee_processus: u64,
     pub identite_processus: u64,
+    pub ecran: crate::ecran::Ecran,
     pub ticks: u64,
     pub mig_unknown: Vec<u32>,
     pub unknown: Vec<(i64, u64)>,
@@ -193,7 +194,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -458,7 +459,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
                 let txt = if uc.mem_read(g[0], &mut t).is_ok() { let e = t.iter().position(|&c| c == 0).unwrap_or(40); if e > 1 && t[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t[..e]).to_string() } else { String::new() } } else { String::new() };
                 let mut t2 = [0u8; 48];
                 let txt2 = if uc.mem_read(g[2], &mut t2).is_ok() { let e = t2.iter().position(|&c| c == 0).unwrap_or(48); if e > 1 && t2[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t2[..e]).to_string() } else { String::new() } } else { String::new() };
-                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} x8={:#x} x9={:#x} x10={:#x} x11={:#x} {:?} {txt:?} sel2={txt2:?}", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], sym_of(&uc.get_data().cache, g[3]));
+                eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} x8={:#x} x9={:#x} x10={:#x} x11={:#x} {:?} {txt:?} sel2={txt2:?} d0={} d8={}", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], sym_of(&uc.get_data().cache, g[3]), f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)), f64::from_bits(uc.reg_read(R::D8).unwrap_or(0)));
             })?;
         }
     }
@@ -490,6 +491,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     interpose(&mut uc, UIKIT_SERVICES, "-[UISApplicationSupportClient applicationInitializationContextWithParameters:]", contexte_initialisation);
     interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_class_getImageName", dyld_chemin_image);
     interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "-[RBSConnection handle]", |uc| ret_const(uc, 0));
+    crate::ecran::installer(&mut uc);
     interpose(&mut uc, "/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", "+[RBSProcessHandle currentProcess]", |uc| {
         let v = uc.get_data().poignee_processus;
         ret_const(uc, v)

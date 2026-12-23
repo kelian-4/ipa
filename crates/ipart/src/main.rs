@@ -20,6 +20,7 @@ mod native;
 mod ports;
 mod boucles;
 mod vues;
+mod ecran;
 mod vfs;
 mod kernel;
 mod isa;

@@ -26,6 +26,8 @@ pub fn fail(uc: &mut Nu<'_>, errno: u64) {
     uc.reg_write(R::NZCV, nzcv).ok();
 }
 
+const PARALLELISME_MAXIMAL: u64 = 0x800;
+
 pub fn alloc_pages(uc: &mut Nu<'_>, size: u64, hint: u64) -> Option<u64> {
     alloc_pages_alignes(uc, size, hint, 0, true)
 }
@@ -201,6 +203,7 @@ pub fn svc(uc: &mut Nu<'_>) {
             crate::native::kevent_boucle(uc, boucle, changements, nombre);
         }
         367 => done(uc, 0),
+        478 if arg(uc, 0) == PARALLELISME_MAXIMAL => done(uc, 1),
         368 => {
             let (options, nombre, priorite) = (arg(uc, 0), arg(uc, 2), arg(uc, 3));
             if options & 0x20 != 0 {

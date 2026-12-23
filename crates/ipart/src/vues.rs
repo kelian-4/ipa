@@ -55,6 +55,13 @@ impl Pont {
         self.tampon
     }
 
+    fn chaine_ns(&self, uc: &mut Nu<'static>, texte: &str) -> u64 {
+        let octets = crate::native::heap_alloc(uc, texte.len() as u64 + 1);
+        uc.mem_write(octets, format!("{texte}\0").as_bytes()).ok();
+        let classe = self.classe(uc, "NSString");
+        self.envoyer(uc, classe, "stringWithUTF8String:", &[octets])
+    }
+
     fn envoyer(&self, uc: &mut Nu<'static>, cible: u64, nom: &str, arguments: &[u64]) -> u64 {
         if cible == 0 {
             return 0;
@@ -64,6 +71,15 @@ impl Pont {
         let mut tous = vec![cible, selecteur];
         tous.extend_from_slice(arguments);
         self.appeler(uc, self.message, &tous)
+    }
+
+    fn poser_cadre(&self, uc: &mut Nu<'static>, cible: u64, cadre: [f64; 4]) {
+        let pointeur = self.texte(uc, "setFrame:");
+        let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
+        for (registre, valeur) in [R::D0, R::D1, R::D2, R::D3].into_iter().zip(cadre) {
+            uc.reg_write(registre, valeur.to_bits()).ok();
+        }
+        self.appeler(uc, self.message, &[cible, selecteur]);
     }
 
     fn repond(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> bool {
@@ -138,10 +154,29 @@ fn decrire_appareil(pont: &Pont, uc: &mut Nu<'static>) {
     println!("[vues] appareil « {modele} », idiome {idiome}, écran {ecran:#x} {cadre:?}");
 }
 
+fn regler_scene(pont: &Pont, uc: &mut Nu<'static>, scene: u64) {
+    let classe = pont.classe(uc, "UIScreen");
+    let ecran = pont.envoyer(uc, classe, "mainScreen", &[]);
+    let configuration = pont.envoyer(uc, ecran, "displayConfiguration", &[]);
+    let cadre = pont.rectangle(uc, ecran, "bounds");
+    let actuels = pont.envoyer(uc, scene, "settings", &[]);
+    let reglages = pont.envoyer(uc, actuels, "mutableCopy", &[]);
+    let nom = pont.nom_de(uc, reglages);
+    println!("[vues] réglages de scène {nom}, configuration {configuration:#x}");
+    pont.envoyer(uc, reglages, "setDisplayConfiguration:", &[configuration]);
+    pont.poser_cadre(uc, reglages, cadre);
+    for (message, valeur) in [("setForeground:", 1), ("setInterfaceOrientation:", 1), ("setDeviceOrientation:", 1), ("setUserInterfaceStyle:", 1)] {
+        if pont.repond(uc, reglages, message) {
+            pont.envoyer(uc, reglages, message, &[valeur]);
+        }
+    }
+    let cle = pont.chaine_ns(uc, "lock_settings");
+    let figes = pont.envoyer(uc, reglages, "copy", &[]);
+    pont.envoyer(uc, scene, "setValue:forKey:", &[figes, cle]);
+}
+
 fn connecter_scene(pont: &Pont, uc: &mut Nu<'static>, application: u64) {
-    let classe_texte = pont.classe(uc, "NSString");
-    let pointeur = pont.texte(uc, "scene-principale");
-    let identifiant = pont.envoyer(uc, classe_texte, "stringWithUTF8String:", &[pointeur]);
+    let identifiant = pont.chaine_ns(uc, "scene-principale");
     let classe = pont.classe(uc, "UIApplicationSceneSpecification");
     let specification = pont.envoyer(uc, classe, "specification", &[]);
     let classe = pont.classe(uc, "FBSScene");
@@ -154,6 +189,7 @@ fn connecter_scene(pont: &Pont, uc: &mut Nu<'static>, application: u64) {
         return;
     };
     if scene != 0 {
+        regler_scene(pont, uc, scene);
         pont.envoyer(uc, application, "workspace:didCreateScene:withTransitionContext:completion:", &[espace, scene, contexte, bloc]);
     }
 }
@@ -214,6 +250,10 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     println!("[vues] {} fenêtre(s)", fenetres.len());
     let mut restants = NOEUDS_MAX;
     for fenetre in fenetres {
+        pont.envoyer(uc, fenetre, "layoutIfNeeded", &[]);
+        let racine = pont.envoyer(uc, fenetre, "rootViewController", &[]);
+        let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
+        println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         parcourir(&pont, uc, fenetre, 0, &mut restants);
     }
 }

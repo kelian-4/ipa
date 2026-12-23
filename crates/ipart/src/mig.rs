@@ -42,6 +42,9 @@ pub fn reply_port(req: &[u8], port: u32) -> Vec<u8> {
     r
 }
 
+const LIMITES_DE_PORT: u32 = 1;
+const ARGUMENT_INVALIDE: i32 = 4;
+
 pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
     let id = rd32(req, 20);
     if id != 4800 && id != 4811 { return pure(req); }
@@ -68,6 +71,7 @@ pub fn pure(req: &[u8]) -> Vec<u8> {
             }
         }
         8000 | 8001 | 3410 => reply(req, 0, &[]),
+        3218 => reply(req, if rd32(req, 36) == LIMITES_DE_PORT { 0 } else { ARGUMENT_INVALIDE }, &[]),
         3405 => match rd32(req, 32) {
             15 => {
                 let mut o = 8u32.to_le_bytes().to_vec();
@@ -90,7 +94,7 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
     let mut req = vec![0u8; size.clamp(24, 4096)];
     uc.mem_read(data, &mut req).ok();
     let id = rd32(&req, 20);
-    if !matches!(id, 200 | 206 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 8000 | 8001) {
+    if !matches!(id, 200 | 206 | 3218 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 8000 | 8001) {
         if uc.get_data().log { eprintln!("[mig] id {id} taille={size} : service absent, destination invalide"); }
         uc.get_data_mut().mig_unknown.push(id);
         return 0x1000_0003;
@@ -105,6 +109,18 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_limite_de_file_d_un_port_est_acceptee_et_les_autres_attributs_refuses() {
+        let demande = |saveur: u32| {
+            let mut r = vec![0u8; 48];
+            r[20..24].copy_from_slice(&3218u32.to_le_bytes());
+            r[36..40].copy_from_slice(&saveur.to_le_bytes());
+            pure(&r)
+        };
+        assert_eq!(rd32(&demande(LIMITES_DE_PORT), 32), 0);
+        assert_eq!(rd32(&demande(7), 32), ARGUMENT_INVALIDE as u32);
+    }
 
     fn task_info_request(flavor: u32) -> Vec<u8> {
         let mut r = vec![0u8; 40];
