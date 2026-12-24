@@ -140,8 +140,14 @@ fn contexte_local(uc: &mut Nu<'_>) -> Option<u64> {
     cache.find_symbol(QUARTZ, "+[CAContext localContextWithOptions:]")
 }
 
+fn aucune_horloge(uc: &mut Nu<'_>) -> Option<u64> {
+    uc.reg_write(R::X0, 0).ok();
+    None
+}
+
 pub fn installer(uc: &mut Nu<'_>) {
     interpose(uc, QUARTZ, "+[CAContext remoteContextWithOptions:]", contexte_local);
+    interpose(uc, QUARTZ, "+[CADisplayLink(CAOverrideCreation) _displayLinkWithDisplay:target:selector:skipsOverrides:]", aucune_horloge);
     let classes = [
         (QUARTZ, "_OBJC_CLASS_$_CADisplay"),
         (QUARTZ, "_OBJC_CLASS_$_CADisplayMode"),

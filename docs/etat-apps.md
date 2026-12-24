@@ -32,7 +32,7 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 
 - `MTLCreateSystemDefaultDevice` renvoie nil (pas de GPU).
 - `+[AVAudioSession sharedInstance]` et `+[MPRemoteCommandCenter sharedCommandCenter]` : messages non gérés, l'app reçoit nil.
-- `pthread_create` ne lance pas le thread (renvoie 0) : les threads du runtime Kotlin/Native ne s'exécutent pas, l'émulation reste mono-thread.
+- En mode `run`, `pthread_create` ne lance pas le thread (renvoie 0) : les threads du runtime Kotlin/Native ne s'exécutent pas, l'émulation reste mono-thread.
 - `class_getInstanceMethod` sur les classes hôtes ne connaît que quelques encodages de types (NSObject et `alloc`) ; les autres méthodes hôtes renvoient nil.
 
 ## Limites du harnais
@@ -109,3 +109,11 @@ Lancement natif de Notes, état au 23 décembre 2026 : l'écran principal de Not
 - Limites de l'image : les effets de flou (`UIVisualEffectView`) et la barre d'état ne sont pas dessinés. Les tables `.loctable` doivent être dans le volume monté (workflow `apps-systeme`, option `LEGER`). Notes garde en base les noms créés au premier lancement : après un changement de ressources, repartir d'un `IPART_VFS_DATA` vide.
 - Non fait : aucune entrée (toucher, clavier), aucune boucle d'affichage en direct, pas de fenêtre X11 pour ce mode.
 
+Lancement natif de MobileNotes, état au 24 décembre 2026 :
+- L'écran de liste s'affiche (dossier « All On My iPhone », recherche, « Edit », nouvelle note). Un appui sur le bouton de nouvelle note ouvre l'écran de la note (retour, corbeille, partage). La zone de texte reste vide : la note créée utilise l'éditeur HTML à base de `WKWebView`, qui attend un processus WebContent non fourni (non vérifié).
+- Appui : `IPART_NATIVE_TOUCHE="x,y;x,y"` (en points) cherche la vue par `hitTest:withEvent:`, remonte jusqu'au premier `UIControl` et lui envoie `sendActionsForControlEvents:`. Aucun `UITouch` n'est synthétisé, les gestes ne sont donc pas déclenchés. Les animations sont désactivées avant l'appui.
+- Réseau absent : `SCNetworkReachabilityGetFlags` renvoie faux.
+- Aucune synchronisation d'écran : `+[CADisplayLink _displayLinkWithDisplay:target:selector:skipsOverrides:]` renvoie nil.
+- `__psynch_cvwait` rend un réveil intempestif (EINTR) après avoir cédé la main, ou ETIMEDOUT si l'attente est bornée et qu'aucun autre fil ne peut avancer.
+- Matériel annoncé : iPhone19,2, 8 cœurs, 8 Gio, pages de 16 Ko.
+- Les entrées mémoire Mach (`mach_make_memory_entry` puis `mach_vm_map`) partagent les pages de la source.

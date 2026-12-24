@@ -27,6 +27,7 @@ pub struct NativeHost {
     pub next_port: u64,
     pub ports: crate::ports::Ports,
     pub au_repos: bool,
+    pub entrees_memoire: HashMap<u32, (u64, u64)>,
     pub zones_libres: Vec<(u64, u64)>,
     pub boucles: crate::boucles::Boucles,
     pub poignee_processus: u64,
@@ -107,6 +108,13 @@ pub fn map_backed(uc: &mut Nu<'_>, addr: u64, size: u64, prot: Prot) -> Result<(
     uc.get_data_mut().backing.push((addr, size, buf));
     if uc.get_data().log { let n = uc.mem_regions().map(|r| r.len()).unwrap_or(0); if n % 250 == 0 { eprintln!("[mem] map_backed zones={n} taille={size:#x} à {addr:#x}"); } }
     Ok(())
+}
+
+pub fn partager_les_pages(uc: &mut Nu<'_>, source: u64, cible: u64, taille: u64) -> bool {
+    let taille = taille.next_multiple_of(PAGE);
+    let hote = uc.get_data().backing.iter().rev().find(|(debut, longueur, _)| source >= *debut && source + taille <= debut + longueur).map(|(debut, _, bloc)| unsafe { (bloc.as_ptr() as *mut u8).add((source - debut) as usize) });
+    let Some(hote) = hote else { return false };
+    uc.mem_unmap(cible, taille).is_ok() && unsafe { uc.mem_map_ptr(cible, taille, Prot::ALL, hote.cast()).is_ok() }
 }
 
 fn alias_tagged(uc: &mut Nu<'_>, addr: u64) -> bool {
@@ -195,14 +203,14 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
     map_backed(&mut uc, HEAP_BASE, HEAP_SIZE, Prot::READ | Prot::WRITE)?;
     map_backed(&mut uc, TSD_BASE - 4 * PAGE, PAGE * 8, Prot::READ | Prot::WRITE)?;
     map_backed(&mut uc, COMMPAGE - 2 * PAGE, 3 * PAGE, Prot::READ | Prot::WRITE)?;
-    for off in [0x22u64, 0x2f, 0x35, 0x36] { uc.mem_write(COMMPAGE + off, &[2])?; }
+    for off in [0x22u64, 0x2f, 0x34, 0x35, 0x36] { uc.mem_write(COMMPAGE + off, &[2])?; }
     for off in [0x25u64, 0x37] { uc.mem_write(COMMPAGE_RO + off, &[14])?; }
     uc.reg_write(R::TPIDRRO_EL0, TSD_BASE)?;
     uc.reg_write(R::SP, STACK_TOP - 0x1000)?;
@@ -488,6 +496,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_create_or_lookup_app_group_path_by_app_group_identifier", |uc| chemin_conteneur(uc, "/private/var/mobile/Containers/Shared/AppGroup"));
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_system_group_path_for_identifier", |uc| chemin_conteneur(uc, "/private/var/containers/Shared/SystemGroup"));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", "_SCNetworkReachabilityGetFlags", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_NSVersionOfLinkTimeLibrary", version_edition_liens);
     interpose(&mut uc, UIKIT_SERVICES, "-[UISApplicationSupportClient applicationInitializationContextWithParameters:]", contexte_initialisation);
     interpose(&mut uc, "/usr/lib/libobjc.A.dylib", "_class_getImageName", dyld_chemin_image);
@@ -532,7 +541,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         interpose(&mut uc, "/usr/lib/system/libdyld.dylib", nom, dlopen_nu);
     }
     interpose(&mut uc, "/usr/lib/system/libdyld.dylib", "_dlopen_preflight", |uc| {
-        let p = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+        let p = texte_du_registre(uc, R::X0);
         let present = uc.get_data().cache.image(&p).is_some();
         ret_const(uc, present as u64)
     });
@@ -791,6 +800,16 @@ pub fn decrire_exception(uc: &mut Nu<'static>, exception: u64, ret: u64, budget:
     }
 }
 
+pub fn lire_mot(uc: &mut Nu<'static>, p: u64) -> u64 {
+    let mut mot = [0u8; 8];
+    if uc.mem_read(p, &mut mot).is_err() {
+        page_in(uc, p);
+        page_in(uc, p + 7);
+        uc.mem_read(p, &mut mot).ok();
+    }
+    u64::from_le_bytes(mot)
+}
+
 pub fn lire_octets(uc: &mut Nu<'static>, p: u64, prevu: u64) -> Vec<u8> {
     let taille = prevu.saturating_mul(3).clamp(1, 60_000);
     for page in (p..p + taille).step_by(PAGE as usize) {
@@ -917,27 +936,85 @@ pub fn heap_alloc(uc: &mut Nu<'_>, size: u64) -> u64 {
     p
 }
 
+const CLE_DU_CACHE: usize = 1 << 63;
+
+#[derive(Debug, PartialEq)]
+struct DescripteurDeFil {
+    cle: usize,
+    decalage: u64,
+    contenu: u64,
+    taille: u64,
+}
+
+fn descripteur_du_cache(desc: u64, octets: &[u8; 24]) -> DescripteurDeFil {
+    let mot = |debut: usize| u32::from_le_bytes(octets[debut..debut + 4].try_into().unwrap_or_default());
+    let delta = mot(16) as i32;
+    let contenu = if delta == 0 { 0 } else { (desc + 16).wrapping_add_signed(delta as i64) };
+    DescripteurDeFil { cle: CLE_DU_CACHE | mot(8) as usize, decalage: mot(12) as u64, contenu, taille: mot(20) as u64 }
+}
+
+fn descripteur_de_l_image(uc: &mut Nu<'_>, desc: u64, octets: &[u8; 24]) -> Option<DescripteurDeFil> {
+    if desc >= uc.get_data().cache.base() {
+        return Some(descripteur_du_cache(desc, octets));
+    }
+    let image = image_of(uc, desc)?;
+    let (contenu, initialise, nul) = uc.get_data().tls.get(&image).copied().unwrap_or((0, 0, 0));
+    let decalage = u64::from_le_bytes(octets[16..24].try_into().unwrap_or_default());
+    Some(DescripteurDeFil { cle: image, decalage, contenu: if initialise == 0 { 0 } else { contenu }, taille: initialise + nul })
+}
+
+fn bloc_de_fil(uc: &mut Nu<'_>, descripteur: &DescripteurDeFil) -> u64 {
+    if let Some(&bloc) = uc.get_data().tls_blocks.get(&descripteur.cle) {
+        return bloc;
+    }
+    let bloc = heap_alloc(uc, descripteur.taille.max(16) + 64);
+    let a_copier = uc.get_data().tls.get(&descripteur.cle).map_or(descripteur.taille, |t| t.1);
+    if descripteur.contenu != 0 && a_copier != 0 {
+        let mut initial = vec![0u8; a_copier as usize];
+        let mut lu = uc.mem_read(descripteur.contenu, &mut initial).is_ok();
+        if !lu {
+            page_in(uc, descripteur.contenu);
+            lu = uc.mem_read(descripteur.contenu, &mut initial).is_ok();
+        }
+        if lu {
+            uc.mem_write(bloc, &initial).ok();
+        }
+    }
+    uc.get_data_mut().tls_blocks.insert(descripteur.cle, bloc);
+    bloc
+}
+
 pub fn tlv_get_addr(uc: &mut Nu<'_>) -> Option<u64> {
     let desc = uc.reg_read(R::X0).unwrap_or(0);
-    let mut d = [0u8; 24];
-    if uc.mem_read(desc, &mut d).is_err() { page_in(uc, desc); uc.mem_read(desc, &mut d).ok(); }
-    let offset = u64::from_le_bytes(d[16..24].try_into().unwrap());
-    let Some(img) = image_of(uc, desc) else { eprintln!("[tlv] descripteur hors image {desc:#x}"); uc.reg_write(R::X0, 0).ok(); return None };
-    let block = if let Some(b) = uc.get_data().tls_blocks.get(&img) { *b } else {
-        let (da, dsz, bss) = uc.get_data().tls.get(&img).copied().unwrap_or((0, 0, 0));
-        let total = (dsz + bss).max(16) + 64;
-        let b = heap_alloc(uc, total);
-        if dsz > 0 {
-            let mut init = vec![0u8; dsz as usize];
-            let mut ok = uc.mem_read(da, &mut init).is_ok();
-            if !ok { page_in(uc, da); ok = uc.mem_read(da, &mut init).is_ok(); }
-            if ok { uc.mem_write(b, &init).ok(); }
-        }
-        uc.get_data_mut().tls_blocks.insert(img, b);
-        b
+    let mut octets = [0u8; 24];
+    if uc.mem_read(desc, &mut octets).is_err() {
+        page_in(uc, desc);
+        uc.mem_read(desc, &mut octets).ok();
+    }
+    let Some(descripteur) = descripteur_de_l_image(uc, desc, &octets) else {
+        eprintln!("[tlv] descripteur hors image {desc:#x}");
+        uc.reg_write(R::X0, 0).ok();
+        return None;
     };
-    uc.reg_write(R::X0, block + offset).ok();
+    let bloc = bloc_de_fil(uc, &descripteur);
+    uc.reg_write(R::X0, bloc + descripteur.decalage).ok();
     None
+}
+
+#[cfg(test)]
+mod tests_descripteur_de_fil {
+    use super::{descripteur_du_cache, DescripteurDeFil, CLE_DU_CACHE};
+
+    #[test]
+    fn le_descripteur_du_cache_porte_la_cle_et_le_decalage_sur_32_bits() {
+        let mut octets = [0u8; 24];
+        for (debut, valeur) in [(8, 0x81u32), (12, 8), (16, 0), (20, 0x28)] {
+            octets[debut..debut + 4].copy_from_slice(&valeur.to_le_bytes());
+        }
+        assert_eq!(descripteur_du_cache(0x1000, &octets), DescripteurDeFil { cle: CLE_DU_CACHE | 0x81, decalage: 8, contenu: 0, taille: 0x28 });
+        octets[16..20].copy_from_slice(&(-16i32).to_le_bytes());
+        assert_eq!(descripteur_du_cache(0x1000, &octets).contenu, 0x1000);
+    }
 }
 
 pub fn call_with_writable_tpro_memory(uc: &mut Nu<'_>) -> Option<u64> {
@@ -1033,7 +1110,7 @@ fn dlopen_nu(uc: &mut Nu<'_>) -> Option<u64> {
 }
 
 fn dlsym_nu(uc: &mut Nu<'_>) -> Option<u64> {
-    let (poignee, nom) = (uc.reg_read(R::X0).unwrap_or(0), String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X1).unwrap_or(0))).to_string());
+    let (poignee, nom) = (uc.reg_read(R::X0).unwrap_or(0), texte_du_registre(uc, R::X1));
     let symbole = format!("_{nom}");
     let cible = uc.get_data().cache.images.iter().find(|i| i.addr == poignee).map(|i| i.path.clone());
     let mut resolveur = Resolver::default();
@@ -1075,7 +1152,7 @@ fn version_dylib(donnees: &[u8], nom: &str, identifiant: bool) -> u32 {
 }
 
 fn version_edition_liens(uc: &mut Nu<'_>) -> Option<u64> {
-    let nom = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+    let nom = texte_du_registre(uc, R::X0);
     let mh = uc.get_data().exe.as_ref().map(|e| e.mh).unwrap_or(0);
     let mut entete = vec![0u8; 0x4000];
     if mh != 0 {
@@ -1127,7 +1204,7 @@ fn jeton_programme(uc: &mut Nu<'_>) -> u64 {
 }
 
 fn version_execution(uc: &mut Nu<'_>) -> Option<u64> {
-    let nom = String::from_utf8_lossy(&read_cstr(uc, uc.reg_read(R::X0).unwrap_or(0))).to_string();
+    let nom = texte_du_registre(uc, R::X0);
     let adresses: Vec<u64> = uc.get_data().cache.images.iter().filter(|i| i.path.rsplit('/').next() == Some(nom.as_str())).map(|i| i.addr).collect();
     let mut v = u32::MAX;
     for a in adresses {
@@ -1201,13 +1278,25 @@ fn objc_opt_field(uc: &Nu<'_>, off: u64) -> u64 {
     c.base() + u64::from_le_bytes(b[..8].try_into().unwrap())
 }
 
-pub fn read_cstr(uc: &Nu<'_>, p: u64) -> Vec<u8> {
-    let mut name = Vec::new();
-    let mut b = [0u8; 1];
-    while name.len() < 4096 && uc.mem_read(p + name.len() as u64, &mut b).is_ok() && b[0] != 0 {
-        name.push(b[0]);
+fn texte_du_registre(uc: &mut Nu<'_>, registre: R) -> String {
+    let adresse = uc.reg_read(registre).unwrap_or(0);
+    String::from_utf8_lossy(&read_cstr(uc, adresse)).into_owned()
+}
+
+pub fn read_cstr(uc: &mut Nu<'_>, p: u64) -> Vec<u8> {
+    let mut texte = Vec::new();
+    let mut octet = [0u8; 1];
+    while p != 0 && texte.len() < 4096 {
+        let adresse = p + texte.len() as u64;
+        if uc.mem_read(adresse, &mut octet).is_err() && !(page_in(uc, adresse) && uc.mem_read(adresse, &mut octet).is_ok()) {
+            break;
+        }
+        if octet[0] == 0 {
+            break;
+        }
+        texte.push(octet[0]);
     }
-    name
+    texte
 }
 
 fn objc_image_header(uc: &Nu<'_>, idx: u64) -> Option<u64> {
@@ -1257,12 +1346,8 @@ fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
 }
 
 fn objc_selector(uc: &mut Nu<'_>) -> Option<u64> {
-    let name_ptr = uc.reg_read(R::X0).unwrap_or(0);
-    let mut name = Vec::new();
-    let mut b = [0u8; 1];
-    while name.len() < 4096 && uc.mem_read(name_ptr + name.len() as u64, &mut b).is_ok() && b[0] != 0 {
-        name.push(b[0]);
-    }
+    let adresse = uc.reg_read(R::X0).unwrap_or(0);
+    let name = read_cstr(uc, adresse);
     if uc.get_data().selectors.is_none() {
         let h = objc_opt_header(uc);
         let c = &uc.get_data().cache;
@@ -1729,6 +1814,43 @@ pub fn ulock_wait(uc: &mut Nu<'_>) -> bool {
     }
     basculer(uc, vers, Some(adresse), false);
     true
+}
+
+const EINTR: u64 = 4;
+const DELAI_DEPASSE: u64 = 60;
+
+fn issue_d_une_attente_de_condition(un_autre_fil: bool, a_un_delai: bool) -> u64 {
+    if un_autre_fil || !a_un_delai {
+        EINTR
+    } else {
+        DELAI_DEPASSE
+    }
+}
+
+pub fn psynch_cvwait(uc: &mut Nu<'_>) {
+    let a_un_delai = uc.reg_read(R::X6).unwrap_or(0) != 0 || uc.reg_read(R::X7).unwrap_or(0) != 0;
+    initialiser_fils(uc);
+    let suivant = choisir_suivant(uc);
+    let issue = issue_d_une_attente_de_condition(suivant.is_some(), a_un_delai);
+    crate::kernel::fail(uc, issue);
+    if let Some(vers) = suivant {
+        basculer(uc, vers, None, false);
+    } else if !a_un_delai {
+        eprintln!("[fil] interblocage : attente de condition sans autre fil exécutable");
+        uc.emu_stop().ok();
+    }
+}
+
+#[cfg(test)]
+mod tests_condition {
+    use super::{issue_d_une_attente_de_condition, DELAI_DEPASSE, EINTR};
+
+    #[test]
+    fn une_attente_de_condition_se_reveille_ou_expire() {
+        assert_eq!(issue_d_une_attente_de_condition(true, true), EINTR);
+        assert_eq!(issue_d_une_attente_de_condition(true, false), EINTR);
+        assert_eq!(issue_d_une_attente_de_condition(false, true), DELAI_DEPASSE);
+    }
 }
 
 const ATTENTE_MACH: u64 = 1 << 63;

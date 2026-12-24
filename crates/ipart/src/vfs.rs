@@ -136,7 +136,7 @@ impl Vfs {
     }
 }
 
-fn texte(uc: &Nu<'_>, p: u64) -> String {
+fn texte(uc: &mut Nu<'_>, p: u64) -> String {
     String::from_utf8_lossy(&read_cstr(uc, p)).to_string()
 }
 

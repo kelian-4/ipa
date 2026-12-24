@@ -36,6 +36,30 @@ fn plage_occupee(uc: &Nu<'_>, debut: u64, taille: u64) -> bool {
     uc.mem_regions().is_ok_and(|rs| rs.iter().any(|r| r.begin < debut + taille && r.end >= debut))
 }
 
+const ECRASEMENT: u64 = 0x4000;
+
+fn remplacer_dans_le_cache(uc: &mut Nu<'_>, debut: u64, taille: u64) -> Option<u64> {
+    let taille = taille.next_multiple_of(PAGE);
+    for page in (debut..debut + taille).step_by(PAGE as usize) {
+        uc.get_data().cache.mapping_at(page)?;
+        if uc.mem_read(page, &mut [0u8]).is_err() && !crate::native::page_in(uc, page) {
+            return None;
+        }
+    }
+    uc.mem_protect(debut, taille, Prot::READ | Prot::WRITE).ok()?;
+    uc.mem_write(debut, &vec![0u8; taille as usize]).ok()?;
+    Some(debut)
+}
+
+pub fn placer_pages(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64, drapeaux: u64) -> Option<u64> {
+    let ecraser = drapeaux & ECRASEMENT != 0;
+    let debut = hint & !(PAGE - 1);
+    if ecraser && debut != 0 && uc.get_data().cache.mapping_at(debut).is_some() {
+        return remplacer_dans_le_cache(uc, debut, size);
+    }
+    alloc_pages_alignes(uc, size, hint, masque, ecraser)
+}
+
 pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64, ecraser: bool) -> Option<u64> {
     let size = size.next_multiple_of(PAGE);
     let hint = hint & !(PAGE - 1);
@@ -52,8 +76,33 @@ pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64, e
         crate::native::map_backed(uc, a, size, Prot::READ | Prot::WRITE).ok()?;
         a
     };
-    uc.mem_write(at, &vec![0u8; size as usize]).ok();
     Some(at)
+}
+
+const PROCESSEURS: u32 = 8;
+const TAILLE_DE_PAGE: u32 = 0x4000;
+pub const MEMOIRE_PHYSIQUE: u64 = 8 << 30;
+
+fn valeur_materielle(choix: i32) -> Option<Vec<u8>> {
+    match choix {
+        1 => Some(b"iPhone19,2\0".to_vec()),
+        3 | 25 => Some(PROCESSEURS.to_le_bytes().to_vec()),
+        6 | 7 | 29 => Some(TAILLE_DE_PAGE.to_le_bytes().to_vec()),
+        24 => Some(MEMOIRE_PHYSIQUE.to_le_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests_materiel {
+    use super::valeur_materielle;
+
+    #[test]
+    fn sysctl_donne_la_taille_de_page_et_la_memoire_en_octets() {
+        assert_eq!(valeur_materielle(7), Some(0x4000u32.to_le_bytes().to_vec()));
+        assert_eq!(valeur_materielle(24), Some((8u64 << 30).to_le_bytes().to_vec()));
+        assert_eq!(valeur_materielle(99), None);
+    }
 }
 
 pub fn svc(uc: &mut Nu<'_>) {
@@ -85,7 +134,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 uc.mem_read(addr_p, &mut b).ok();
                 let hint = if flags & 1 == 0 { u64::from_le_bytes(b) } else { 0 };
                 if log { eprintln!("[vm_allocate] addr_in={:#x} size={size:#x} flags={flags:#x}", u64::from_le_bytes(b)); }
-                match alloc_pages_alignes(uc, size, hint, 0, flags & 0x4000 != 0) {
+                match placer_pages(uc, size, hint, 0, flags) {
                     Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
                     None => done(uc, 3),
                 }
@@ -99,7 +148,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 if log { eprintln!("[vm_map] regs={:x?} lr={:#x}", (0..6).map(|i| arg(uc, i)).collect::<Vec<_>>(), uc.reg_read(R::LR).unwrap_or(0)); }
                 if log { eprintln!("[vm_map] addr_in={:#x} size={size:#x} mask={:#x} flags={flags:#x} prot={:#x}", u64::from_le_bytes(b), arg(uc, 3), arg(uc, 5)); }
                 let masque = arg(uc, 3);
-                match alloc_pages_alignes(uc, size.max(1), hint, masque, flags & 0x4000 != 0) {
+                match placer_pages(uc, size.max(1), hint, masque, flags) {
                     Some(a) => { uc.mem_write(addr_p, &a.to_le_bytes()).ok(); done(uc, 0) }
                     None => done(uc, 3),
                 }
@@ -203,7 +252,7 @@ pub fn svc(uc: &mut Nu<'_>) {
             crate::native::kevent_boucle(uc, boucle, changements, nombre);
         }
         367 => done(uc, 0),
-        478 if arg(uc, 0) == PARALLELISME_MAXIMAL => done(uc, 1),
+        478 if arg(uc, 0) == PARALLELISME_MAXIMAL => done(uc, u64::from(PROCESSEURS)),
         368 => {
             let (options, nombre, priorite) = (arg(uc, 0), arg(uc, 2), arg(uc, 3));
             if options & 0x20 != 0 {
@@ -213,6 +262,8 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         515 | 544 if crate::native::ulock_wait(uc) => {}
         516 if crate::native::ulock_wake(uc) => {}
+        303 | 304 => done(uc, 0),
+        305 => crate::native::psynch_cvwait(uc),
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));
             if len > 256 { return fail(uc, 22); }
@@ -237,19 +288,13 @@ pub fn svc(uc: &mut Nu<'_>) {
             uc.mem_read(name_p, &mut mib).ok();
             let ids: Vec<i32> = mib.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
             let value: Option<Vec<u8>> = match ids.as_slice() {
-                [6, 3] => Some(8u32.to_le_bytes().to_vec()),
-                [6, 7] => Some(8u32.to_le_bytes().to_vec()),
-                [6, 24] => Some(8u32.to_le_bytes().to_vec()),
-                [6, 25] => Some(8u32.to_le_bytes().to_vec()),
-                [6, 6] => Some(0x4000u32.to_le_bytes().to_vec()),
-                [6, 29] => Some(0x4000u32.to_le_bytes().to_vec()),
+                [6, choix] => valeur_materielle(*choix),
                 [1, 59] => Some(crate::native::STACK_TOP.to_le_bytes().to_vec()),
                 [1, 24] => Some(1u32.to_le_bytes().to_vec()),
                 [1, 14, 1, pid] => { let mut b = vec![0u8; 648]; b[40..44].copy_from_slice(&pid.to_le_bytes()); Some(b) }
                 [1, 21] => { let mut b = vec![0u8; 16]; b[..8].copy_from_slice(&1_765_000_000u64.to_le_bytes()); Some(b) }
                 [1, 2] => Some(b"27.2.1\0".to_vec()),
                 [1, 65] => Some(b"24B156\0".to_vec()),
-                [6, 1] => Some(b"iPhone19,2\0".to_vec()),
                 _ => None,
             };
             if ids == [0, 3] {

@@ -272,6 +272,61 @@ fn capturer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
     }
 }
 
+const APPUI_TERMINE: u64 = 1 << 6;
+const ACTION_PRINCIPALE: u64 = 1 << 13;
+const TOURS_APRES_APPUI: usize = 8;
+
+fn lire_points(texte: &str) -> Vec<(f64, f64)> {
+    texte.split(';').filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))).collect()
+}
+
+fn viser(pont: &Pont, uc: &mut Nu<'static>, fenetre: u64, x: f64, y: f64) -> u64 {
+    uc.reg_write(R::D0, x.to_bits()).ok();
+    uc.reg_write(R::D1, y.to_bits()).ok();
+    pont.envoyer(uc, fenetre, "hitTest:withEvent:", &[0])
+}
+
+fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
+    const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+    let lancer = uc.get_data().cache.find_export(FONDATION, "_CFRunLoopRunInMode");
+    let mode = uc.get_data().cache.find_export(FONDATION, "_kCFRunLoopDefaultMode");
+    let (Some(lancer), Some(mode)) = (lancer, mode) else {
+        return;
+    };
+    let mode = crate::native::lire_mot(uc, mode);
+    let transaction = pont.classe(uc, "CATransaction");
+    for _ in 0..TOURS_APRES_APPUI {
+        pont.envoyer(uc, transaction, "flush", &[]);
+        uc.reg_write(R::D0, 0f64.to_bits()).ok();
+        pont.appeler(uc, lancer, &[mode, 0]);
+        for &fenetre in fenetres {
+            pont.envoyer(uc, fenetre, "layoutIfNeeded", &[]);
+        }
+    }
+}
+
+fn appuyer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], x: f64, y: f64) -> bool {
+    let classe_controle = pont.classe(uc, "UIControl");
+    for &fenetre in fenetres.iter().rev() {
+        let mut vue = viser(pont, uc, fenetre, x, y);
+        while vue != 0 {
+            let nom = pont.nom_de(uc, vue);
+            println!("[appui] ({x}, {y}) vue {nom}");
+            if pont.envoyer(uc, vue, "isKindOfClass:", &[classe_controle]) & 1 != 0 {
+                pont.envoyer(uc, vue, "sendActionsForControlEvents:", &[APPUI_TERMINE | ACTION_PRINCIPALE]);
+                return true;
+            }
+            vue = pont.envoyer(uc, vue, "superview", &[]);
+        }
+    }
+    false
+}
+
+fn toutes_les_fenetres(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> Vec<u64> {
+    let fenetres = pont.envoyer(uc, application, "windows", &[]);
+    pont.elements(uc, fenetres)
+}
+
 pub fn inspecter(uc: &mut Nu<'static>) {
     crate::native::reprendre_principal(uc);
     let Some(pont) = Pont::ouvrir(uc) else {
@@ -302,8 +357,7 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         let nom = pont.nom_de(uc, scene);
         println!("[vues] scène {nom}");
     }
-    let fenetres = pont.envoyer(uc, application, "windows", &[]);
-    let fenetres = pont.elements(uc, fenetres);
+    let fenetres = toutes_les_fenetres(&pont, uc, application);
     println!("[vues] {} fenêtre(s)", fenetres.len());
     let mut restants = NOEUDS_MAX;
     for &fenetre in &fenetres {
@@ -315,5 +369,39 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     }
     if let Ok(chemin) = std::env::var("IPART_NATIVE_CAPTURE") {
         capturer(&pont, uc, &fenetres, &chemin);
+    }
+    let points = std::env::var("IPART_NATIVE_TOUCHE").map(|t| lire_points(&t)).unwrap_or_default();
+    if points.is_empty() {
+        return;
+    }
+    let classe = pont.classe(uc, "UIView");
+    pont.envoyer(uc, classe, "setAnimationsEnabled:", &[0]);
+    let fenetres = toutes_les_fenetres(&pont, uc, application);
+    laisser_tourner(&pont, uc, &fenetres);
+    for (rang, (x, y)) in points.into_iter().enumerate() {
+        let fenetres = toutes_les_fenetres(&pont, uc, application);
+        if !appuyer(&pont, uc, &fenetres, x, y) {
+            println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
+        }
+        laisser_tourner(&pont, uc, &fenetres);
+        let fenetres = toutes_les_fenetres(&pont, uc, application);
+        for &fenetre in &fenetres {
+            let racine = pont.envoyer(uc, fenetre, "rootViewController", &[]);
+            let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
+            println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
+        }
+        if let Ok(chemin) = std::env::var("IPART_NATIVE_CAPTURE") {
+            capturer(&pont, uc, &fenetres, &format!("{chemin}-appui{rang}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lire_points;
+
+    #[test]
+    fn les_points_d_appui_sont_lus_en_ignorant_les_entrees_invalides() {
+        assert_eq!(lire_points("362,820; 10.5 , 20;x,1;7"), vec![(362.0, 820.0), (10.5, 20.0)]);
     }
 }

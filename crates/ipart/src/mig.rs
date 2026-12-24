@@ -45,18 +45,55 @@ pub fn reply_port(req: &[u8], port: u32) -> Vec<u8> {
 const LIMITES_DE_PORT: u32 = 1;
 const ARGUMENT_INVALIDE: i32 = 4;
 
+const CREER_UNE_ENTREE_MEMOIRE: u32 = 4817;
+
+pub fn reponse_entree_memoire(req: &[u8], port: u32, taille: u64) -> Vec<u8> {
+    let mut r = reply_port(req, port);
+    r.truncate(40);
+    r.extend_from_slice(req.get(40..48).unwrap_or(&[0, 0, 0, 0, 1, 0, 0, 0]));
+    r.extend_from_slice(&taille.to_le_bytes());
+    let longueur = r.len() as u32;
+    r[4..8].copy_from_slice(&longueur.to_le_bytes());
+    r
+}
+
+fn creer_une_entree(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
+    let rd64 = |o: usize| req.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default())).unwrap_or(0);
+    let (taille, adresse) = (rd64(48).next_multiple_of(crate::native::PAGE), rd64(56));
+    let hote = uc.get_data_mut();
+    let port = hote.next_port as u32;
+    hote.next_port += 0x100;
+    hote.entrees_memoire.insert(port, (adresse, taille));
+    reponse_entree_memoire(req, port, taille)
+}
+
 pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
     let id = rd32(req, 20);
+    if id == CREER_UNE_ENTREE_MEMOIRE {
+        return creer_une_entree(uc, req);
+    }
     if id != 4800 && id != 4811 { return pure(req); }
     let (off, size_off, flags_off) = if id == 4811 { (48usize, 56usize, 72usize) } else { (32, 40, 48) };
     let rd64 = |o: usize| req.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
     let (addr, size, flags) = (rd64(off), rd64(size_off), rd32(req, flags_off));
     if uc.get_data().log { eprintln!("[mig] vm id={id} addr={addr:#x} size={size:#x} flags={flags:#x} mask={:#x}", rd64(off + 16)); }
     let hint = if flags & 1 != 0 { 0 } else { addr };
-    match crate::kernel::alloc_pages(uc, size, hint) {
+    let partage = if id == 4811 { uc.get_data().entrees_memoire.get(&rd32(req, 28)).map(|&(adresse, _)| adresse + rd64(76)) } else { None };
+    let place = crate::kernel::placer_pages(uc, size, hint, rd64(off + 16), u64::from(flags));
+    if let (Some(a), Some(source)) = (place, partage) {
+        if !crate::native::partager_les_pages(uc, source, a, size) {
+            return reply(req, 3, &[]);
+        }
+    }
+    match place {
         Some(a) => reply(req, 0, &a.to_le_bytes()),
         None => reply(req, 3, &[]),
     }
+}
+
+fn informations_de_base() -> [u32; 12] {
+    let memoire = crate::kernel::MEMOIRE_PHYSIQUE;
+    [8, 8, 0x8000_0000, 0x0100_000c, 2, 0, 8, 8, 8, 8, memoire as u32, (memoire >> 32) as u32]
 }
 
 pub fn pure(req: &[u8]) -> Vec<u8> {
@@ -65,12 +102,13 @@ pub fn pure(req: &[u8]) -> Vec<u8> {
         200 => {
             let flavor = rd32(req, 32);
             match flavor {
-                1 => reply(req, 0, &ints(&[8, 8, 0xc000_0000, 0x0100_000c, 2, 0, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0])),
+                1 => reply(req, 0, &ints(&informations_de_base())),
                 5 => reply(req, 0, &ints(&[80, 80, 80, 31, 0, 0, 0, 127])),
                 _ => reply(req, 4, &[]),
             }
         }
         8000 | 8001 | 3410 => reply(req, 0, &[]),
+        3207 => reply(req, 0, &1u32.to_le_bytes()),
         3218 => reply(req, if rd32(req, 36) == LIMITES_DE_PORT { 0 } else { ARGUMENT_INVALIDE }, &[]),
         3405 => match rd32(req, 32) {
             15 => {
@@ -94,7 +132,7 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
     let mut req = vec![0u8; size.clamp(24, 4096)];
     uc.mem_read(data, &mut req).ok();
     let id = rd32(&req, 20);
-    if !matches!(id, 200 | 206 | 3218 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 8000 | 8001) {
+    if !matches!(id, 200 | 206 | 3207 | 3218 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 4817 | 8000 | 8001) {
         if uc.get_data().log { eprintln!("[mig] id {id} taille={size} : service absent, destination invalide"); }
         uc.get_data_mut().mig_unknown.push(id);
         return 0x1000_0003;
@@ -154,6 +192,22 @@ mod tests {
         r[32..36].copy_from_slice(&flavor.to_le_bytes());
         r[36..40].copy_from_slice(&8u32.to_le_bytes());
         r
+    }
+
+    #[test]
+    fn a_memory_entry_reply_carries_the_port_then_the_size() {
+        let mut req = vec![0u8; 68];
+        req[20..24].copy_from_slice(&4817u32.to_le_bytes());
+        let rep = super::reponse_entree_memoire(&req, 0x5103, 0x4000);
+        assert_eq!((rd32(&rep, 4), rd32(&rep, 20), rd32(&rep, 28)), (56, 4917, 0x5103));
+        assert_eq!(rd32(&rep, 48), 0x4000);
+    }
+
+    #[test]
+    fn host_basic_info_announces_the_physical_memory_in_its_last_two_words() {
+        let rep = pure(&host_info_request(1));
+        assert_eq!(rd32(&rep, 36), 12);
+        assert_eq!((rd32(&rep, 80), rd32(&rep, 84)), (0, 2));
     }
 
     #[test]
