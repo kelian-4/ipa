@@ -469,6 +469,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
                 let mut t2 = [0u8; 48];
                 let txt2 = if uc.mem_read(g[2], &mut t2).is_ok() { let e = t2.iter().position(|&c| c == 0).unwrap_or(48); if e > 1 && t2[..e].iter().all(|c| (32..127).contains(c)) { String::from_utf8_lossy(&t2[..e]).to_string() } else { String::new() } } else { String::new() };
                 eprintln!("[bp] {a:#x} x0={:#x} x1={:#x} x2={:#x} lr={:#x} x8={:#x} x9={:#x} x10={:#x} x11={:#x} {:?} {txt:?} sel2={txt2:?} d0={} d8={}", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], sym_of(&uc.get_data().cache, g[3]), f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)), f64::from_bits(uc.reg_read(R::D8).unwrap_or(0)));
+                if std::env::var_os("IPART_NATIVE_BP_PILE").is_some() { print_stack(uc); }
             })?;
         }
     }
@@ -2003,6 +2004,12 @@ fn fin_de_fil(uc: &mut Nu<'_>) -> Option<u64> {
     };
     basculer(uc, vers, None, true);
     uc.reg_read(R::PC).ok()
+}
+
+pub fn revenir_au_principal(uc: &mut Nu<'_>) {
+    if uc.get_data().courant != 0 {
+        reprendre_principal(uc);
+    }
 }
 
 pub fn reprendre_principal(uc: &mut Nu<'_>) {

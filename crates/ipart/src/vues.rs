@@ -30,6 +30,7 @@ impl Pont {
     }
 
     fn appeler(&self, uc: &mut Nu<'static>, fonction: u64, arguments: &[u64]) -> u64 {
+        crate::native::revenir_au_principal(uc);
         for (registre, valeur) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7].into_iter().zip(arguments) {
             uc.reg_write(registre, *valeur).ok();
         }
@@ -105,6 +106,15 @@ impl Pont {
     fn rectangle(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> [f64; 4] {
         self.envoyer(uc, cible, nom, &[]);
         [R::D0, R::D1, R::D2, R::D3].map(|r| f64::from_bits(uc.reg_read(r).unwrap_or(0)))
+    }
+
+    fn reel(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> f64 {
+        self.envoyer(uc, cible, nom, &[]);
+        f64::from_bits(uc.reg_read(R::D0).unwrap_or(0))
+    }
+
+    fn visible(&self, uc: &mut Nu<'static>, fenetre: u64) -> bool {
+        self.envoyer(uc, fenetre, "isHidden", &[]) & 1 == 0 && self.reel(uc, fenetre, "alpha") > 0.0
     }
 
     fn chaine(&self, uc: &mut Nu<'static>, objet: u64) -> Option<String> {
@@ -208,7 +218,15 @@ fn parcourir(pont: &Pont, uc: &mut Nu<'static>, vue: u64, profondeur: usize, res
     } else {
         None
     };
-    println!("[vue] {}{nom} {cadre:?}{}{}", "  ".repeat(profondeur), if cachee { " cachée" } else { "" }, texte.map(|t| format!(" « {t} »")).unwrap_or_default());
+    let opacite = pont.reel(uc, vue, "alpha");
+    let fond = pont.envoyer(uc, vue, "backgroundColor", &[]);
+    let fond = if fond == 0 {
+        String::new()
+    } else {
+        let texte = pont.envoyer(uc, fond, "description", &[]);
+        format!(" fond {}", pont.chaine(uc, texte).unwrap_or_default())
+    };
+    println!("[vue] {}{nom} {cadre:?} alpha={opacite}{fond}{}{}", "  ".repeat(profondeur), if cachee { " cachée" } else { "" }, texte.map(|t| format!(" « {t} »")).unwrap_or_default());
     let enfants = pont.envoyer(uc, vue, "subviews", &[]);
     for enfant in pont.elements(uc, enfants) {
         parcourir(pont, uc, enfant, profondeur + 1, restants);
@@ -231,43 +249,118 @@ fn dessiner_calques(pont: &Pont, uc: &mut Nu<'static>, calque: u64, restants: &m
     }
 }
 
-fn capturer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
-    const GRAPHIQUES: &str = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
-    let [Some(espace), Some(creer), Some(translater), Some(mettre_a_l_echelle)] = ["_CGColorSpaceCreateDeviceRGB", "_CGBitmapContextCreate", "_CGContextTranslateCTM", "_CGContextScaleCTM"].map(|nom| uc.get_data().cache.find_export(GRAPHIQUES, nom)) else {
-        println!("[vues] CoreGraphics absent, pas de capture");
-        return;
-    };
-    let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS, crate::ecran::HAUTEUR_PIXELS);
-    let taille = largeur * hauteur * 4;
-    let Some(pixels) = crate::kernel::alloc_pages(uc, taille, 0) else {
-        return;
-    };
-    let couleurs = pont.appeler(uc, espace, &[]);
-    let contexte = pont.appeler(uc, creer, &[pixels, largeur, hauteur, 8, largeur * 4, couleurs, RVBA_PREMULTIPLIE]);
-    if contexte == 0 {
-        println!("[vues] contexte graphique refusé, pas de capture");
-        return;
-    }
-    for (fonction, x, y) in [(translater, 0.0, hauteur as f64), (mettre_a_l_echelle, crate::ecran::ECHELLE, -crate::ecran::ECHELLE)] {
-        uc.reg_write(R::D0, x.to_bits()).ok();
-        uc.reg_write(R::D1, f64::to_bits(y)).ok();
-        pont.appeler(uc, fonction, &[contexte]);
-    }
-    for (numero, &fenetre) in fenetres.iter().enumerate() {
-        let calque = pont.envoyer(uc, fenetre, "layer", &[]);
-        let mut restants = CALQUES_MAX;
-        dessiner_calques(pont, uc, calque, &mut restants);
-        uc.mem_write(pixels, &vec![0u8; taille as usize]).ok();
-        pont.envoyer(uc, calque, "renderInContext:", &[contexte]);
-        let mut px = vec![0u8; taille as usize];
-        if uc.mem_read(pixels, &mut px).is_err() {
-            return;
+struct Graphiques {
+    contexte: u64,
+    pixels: u64,
+    taille: u64,
+}
+
+impl Graphiques {
+    fn ouvrir(pont: &Pont, uc: &mut Nu<'static>) -> Option<Graphiques> {
+        const COREGRAPHICS: &str = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+        let [Some(espace), Some(creer), Some(translater), Some(mettre_a_l_echelle)] = ["_CGColorSpaceCreateDeviceRGB", "_CGBitmapContextCreate", "_CGContextTranslateCTM", "_CGContextScaleCTM"].map(|nom| uc.get_data().cache.find_export(COREGRAPHICS, nom)) else {
+            println!("[vues] CoreGraphics absent, pas de rendu");
+            return None;
+        };
+        let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS, crate::ecran::HAUTEUR_PIXELS);
+        let taille = largeur * hauteur * 4;
+        let pixels = crate::kernel::alloc_pages(uc, taille, 0)?;
+        let couleurs = pont.appeler(uc, espace, &[]);
+        let contexte = pont.appeler(uc, creer, &[pixels, largeur, hauteur, 8, largeur * 4, couleurs, RVBA_PREMULTIPLIE]);
+        if contexte == 0 {
+            println!("[vues] contexte graphique refusé, pas de rendu");
+            return None;
         }
-        let toile = crate::render::Canvas { w: largeur as usize, h: hauteur as usize, px, scale: crate::ecran::ECHELLE as f32, clip: None };
-        let fichier = format!("{chemin}-{numero}.png");
-        match crate::render::save_png(&toile, &fichier) {
-            Ok(()) => println!("[vues] capture écrite : {fichier}"),
-            Err(erreur) => println!("[vues] capture impossible : {erreur}"),
+        for (fonction, x, y) in [(translater, 0.0, hauteur as f64), (mettre_a_l_echelle, crate::ecran::ECHELLE, -crate::ecran::ECHELLE)] {
+            uc.reg_write(R::D0, x.to_bits()).ok();
+            uc.reg_write(R::D1, f64::to_bits(y)).ok();
+            pont.appeler(uc, fonction, &[contexte]);
+        }
+        Some(Graphiques { contexte, pixels, taille })
+    }
+
+    fn rendre(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) -> Option<crate::render::Canvas> {
+        uc.mem_write(self.pixels, &vec![0u8; self.taille as usize]).ok();
+        for &fenetre in fenetres {
+            if !pont.visible(uc, fenetre) {
+                continue;
+            }
+            let calque = pont.envoyer(uc, fenetre, "layer", &[]);
+            let mut restants = CALQUES_MAX;
+            dessiner_calques(pont, uc, calque, &mut restants);
+            pont.envoyer(uc, calque, "renderInContext:", &[self.contexte]);
+        }
+        let mut px = vec![0u8; self.taille as usize];
+        uc.mem_read(self.pixels, &mut px).ok()?;
+        let (w, h) = (crate::ecran::LARGEUR_PIXELS as usize, crate::ecran::HAUTEUR_PIXELS as usize);
+        Some(crate::render::Canvas { w, h, px, scale: crate::ecran::ECHELLE as f32, clip: None })
+    }
+
+    fn capturer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
+        for (numero, &fenetre) in fenetres.iter().enumerate() {
+            let Some(toile) = self.rendre(pont, uc, &[fenetre]) else {
+                return;
+            };
+            let fichier = format!("{chemin}-{numero}.png");
+            match crate::render::save_png(&toile, &fichier) {
+                Ok(()) => println!("[vues] capture écrite : {fichier}"),
+                Err(erreur) => println!("[vues] capture impossible : {erreur}"),
+            }
+        }
+    }
+}
+
+fn reduire(rvba: &[u8], largeur: usize, hauteur: usize, facteur: usize) -> Vec<u32> {
+    let mut sortie = Vec::with_capacity((largeur / facteur) * (hauteur / facteur));
+    for y in 0..hauteur / facteur {
+        for x in 0..largeur / facteur {
+            let mut sommes = [0u32; 3];
+            for dy in 0..facteur {
+                for dx in 0..facteur {
+                    let i = ((y * facteur + dy) * largeur + x * facteur + dx) * 4;
+                    for (somme, &octet) in sommes.iter_mut().zip(&rvba[i..i + 3]) {
+                        *somme += u32::from(octet);
+                    }
+                }
+            }
+            let n = (facteur * facteur) as u32;
+            sortie.push((sommes[0] / n) << 16 | (sommes[1] / n) << 8 | (sommes[2] / n));
+        }
+    }
+    sortie
+}
+
+fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques) {
+    use crate::host::{Driver, Input};
+    let facteur = crate::ecran::ECHELLE as usize;
+    let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS as usize, crate::ecran::HAUTEUR_PIXELS as usize);
+    let mut ecran = crate::host::X11Driver::new("ipart");
+    if let Err(erreur) = ecran.resize(largeur / facteur, hauteur / facteur) {
+        println!("[vues] fenêtre impossible : {erreur}");
+        return;
+    }
+    let mut image = None;
+    loop {
+        if image.is_none() {
+            let fenetres = toutes_les_fenetres(pont, uc, application);
+            image = graphiques.rendre(pont, uc, &fenetres).map(|t| reduire(&t.px, t.w, t.h, facteur));
+        }
+        let Some(tampon) = image.as_deref() else {
+            return;
+        };
+        ecran.present(tampon);
+        let Some(entrees) = ecran.poll() else {
+            return;
+        };
+        for entree in entrees {
+            if let Input::Up(x, y) = entree {
+                let fenetres = toutes_les_fenetres(pont, uc, application);
+                if !appuyer(pont, uc, &fenetres, x, y) {
+                    println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
+                }
+                laisser_tourner(pont, uc, &fenetres);
+                image = None;
+            }
         }
     }
 }
@@ -307,6 +400,7 @@ fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
 
 fn appuyer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], x: f64, y: f64) -> bool {
     let classe_controle = pont.classe(uc, "UIControl");
+    let classe_action = pont.classe(uc, "_UIAlertControllerActionView");
     for &fenetre in fenetres.iter().rev() {
         let mut vue = viser(pont, uc, fenetre, x, y);
         while vue != 0 {
@@ -314,6 +408,12 @@ fn appuyer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], x: f64, y: f64) 
             println!("[appui] ({x}, {y}) vue {nom}");
             if pont.envoyer(uc, vue, "isKindOfClass:", &[classe_controle]) & 1 != 0 {
                 pont.envoyer(uc, vue, "sendActionsForControlEvents:", &[APPUI_TERMINE | ACTION_PRINCIPALE]);
+                return true;
+            }
+            if pont.envoyer(uc, vue, "isKindOfClass:", &[classe_action]) & 1 != 0 {
+                let alerte = pont.envoyer(uc, vue, "alertController", &[]);
+                let action = pont.envoyer(uc, vue, "action", &[]);
+                pont.envoyer(uc, alerte, "_dismissWithAction:", &[action]);
                 return true;
             }
             vue = pont.envoyer(uc, vue, "superview", &[]);
@@ -350,7 +450,11 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     }
     declarer_processus(&pont, uc);
     decrire_appareil(&pont, uc);
+    let classe = pont.classe(uc, "UIView");
+    pont.envoyer(uc, classe, "setAnimationsEnabled:", &[0]);
     connecter_scene(&pont, uc, application);
+    let ouvertes = toutes_les_fenetres(&pont, uc, application);
+    laisser_tourner(&pont, uc, &ouvertes);
     let ensemble = pont.envoyer(uc, application, "connectedScenes", &[]);
     let scenes = pont.envoyer(uc, ensemble, "allObjects", &[]);
     for scene in pont.elements(uc, scenes) {
@@ -367,17 +471,28 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         parcourir(&pont, uc, fenetre, 0, &mut restants);
     }
-    if let Ok(chemin) = std::env::var("IPART_NATIVE_CAPTURE") {
-        capturer(&pont, uc, &fenetres, &chemin);
+    for &fenetre in &fenetres {
+        let cachee = pont.envoyer(uc, fenetre, "isHidden", &[]) & 1;
+        let cle = pont.envoyer(uc, fenetre, "isKeyWindow", &[]) & 1;
+        let scene = pont.envoyer(uc, fenetre, "windowScene", &[]);
+        let niveau = pont.reel(uc, fenetre, "windowLevel");
+        println!("[vues] fenêtre {fenetre:#x} cachée={cachee} clé={cle} niveau={niveau} scène={scene:#x}");
     }
+    let capture = std::env::var("IPART_NATIVE_CAPTURE").ok();
     let points = std::env::var("IPART_NATIVE_TOUCHE").map(|t| lire_points(&t)).unwrap_or_default();
-    if points.is_empty() {
+    let en_direct = std::env::var_os("IPART_NATIVE_FENETRE").is_some();
+    if capture.is_none() && points.is_empty() && !en_direct {
         return;
     }
-    let classe = pont.classe(uc, "UIView");
-    pont.envoyer(uc, classe, "setAnimationsEnabled:", &[0]);
-    let fenetres = toutes_les_fenetres(&pont, uc, application);
-    laisser_tourner(&pont, uc, &fenetres);
+    let Some(graphiques) = Graphiques::ouvrir(&pont, uc) else {
+        return;
+    };
+    if let Some(chemin) = &capture {
+        graphiques.capturer(&pont, uc, &fenetres, chemin);
+    }
+    if points.is_empty() && !en_direct {
+        return;
+    }
     for (rang, (x, y)) in points.into_iter().enumerate() {
         let fenetres = toutes_les_fenetres(&pont, uc, application);
         if !appuyer(&pont, uc, &fenetres, x, y) {
@@ -390,15 +505,24 @@ pub fn inspecter(uc: &mut Nu<'static>) {
             let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
             println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         }
-        if let Ok(chemin) = std::env::var("IPART_NATIVE_CAPTURE") {
-            capturer(&pont, uc, &fenetres, &format!("{chemin}-appui{rang}"));
+        if let Some(chemin) = &capture {
+            graphiques.capturer(&pont, uc, &fenetres, &format!("{chemin}-appui{rang}"));
         }
+    }
+    if en_direct {
+        fenetre_en_direct(&pont, uc, application, &graphiques);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lire_points;
+    use super::{lire_points, reduire};
+
+    #[test]
+    fn la_reduction_moyenne_chaque_carre_de_pixels() {
+        let rvba = [10, 0, 0, 255, 30, 0, 0, 255, 10, 8, 0, 255, 30, 8, 4, 255];
+        assert_eq!(reduire(&rvba, 2, 2, 2), vec![20 << 16 | 4 << 8 | 1]);
+    }
 
     #[test]
     fn les_points_d_appui_sont_lus_en_ignorant_les_entrees_invalides() {

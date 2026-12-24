@@ -117,3 +117,11 @@ Lancement natif de MobileNotes, état au 24 décembre 2026 :
 - `__psynch_cvwait` rend un réveil intempestif (EINTR) après avoir cédé la main, ou ETIMEDOUT si l'attente est bornée et qu'aucun autre fil ne peut avancer.
 - Matériel annoncé : iPhone19,2, 8 cœurs, 8 Gio, pages de 16 Ko.
 - Les entrées mémoire Mach (`mach_make_memory_entry` puis `mach_vm_map`) partagent les pages de la source.
+
+Premier lancement de MobileNotes, parcours vérifié le 24 décembre 2026 (`IPART_NATIVE_TOUCHE="195,780;127,470;362,820"`) : « Welcome to Notes » puis « Continue », alerte « Turn On iCloud » puis « Not Now », liste vide, nouvelle note en mode édition (bouton « Done »).
+- Les animations sont désactivées avant la connexion de la scène : sans serveur de rendu elles ne se terminent pas, et l'écran de bienvenue n'était jamais présenté.
+- Un bouton d'alerte n'est pas un `UIControl` : l'appui appelle `-[UIAlertController _dismissWithAction:]`.
+- Les appels de l'hôte vers l'app s'exécutent sur le fil principal.
+- `IPART_NATIVE_FENETRE=1` ouvre une fenêtre X11 cliquable après le lancement (pas encore essayée jusqu'à un clic).
+- Limites : pas de flou (la carte de l'alerte n'a pas de fond), zone de texte vide, pas de clavier.
+
