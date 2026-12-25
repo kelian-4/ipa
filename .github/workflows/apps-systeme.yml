@@ -122,6 +122,8 @@ jobs:
             sudo mkdir -p ../apps-systeme/os/System/Library/CoreServices ../apps-systeme/os/System/Library/Fonts
             sudo cp sys/System/Library/CoreServices/SystemVersion.plist ../apps-systeme/os/System/Library/CoreServices/ || true
             sudo rsync -a sys/System/Library/Fonts/ ../apps-systeme/os/System/Library/Fonts/ || true
+            sudo mkdir -p ../apps-systeme/os/usr/share/icu
+            sudo rsync -a sys/usr/share/icu/ ../apps-systeme/os/usr/share/icu/ || true
             if [ -d sys/System/Library/FeatureFlags ]; then
               sudo mkdir -p ../apps-systeme/os/System/Library/FeatureFlags
               sudo rsync -a sys/System/Library/FeatureFlags/ ../apps-systeme/os/System/Library/FeatureFlags/
