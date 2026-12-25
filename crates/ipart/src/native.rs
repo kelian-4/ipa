@@ -173,7 +173,12 @@ pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
         if let Ok(p) = uc.get_data().cache.read_page(page, PAGE) { buf[i * PAGE as usize..(i + 1) * PAGE as usize].copy_from_slice(&p); }
     }
     let exec = m.init_prot & 4 != 0;
-    if exec { crate::emu::lower_pauth_lr(&mut buf); lower_cpa(&mut buf); }
+    if exec {
+        let donnees: Vec<(usize, Vec<u8>)> = uc.get_data().cache.donnees_executables(lo, hi).into_iter().map(|(a, b)| ((a - lo) as usize, buf[(a - lo) as usize..(b - lo) as usize].to_vec())).collect();
+        crate::emu::lower_pauth_lr(&mut buf);
+        lower_cpa(&mut buf);
+        for (o, octets) in donnees { buf[o..o + octets.len()].copy_from_slice(&octets); }
+    }
     let prot = prot_of(m.init_prot) | Prot::READ | Prot::WRITE;
     let prot = if exec { prot | Prot::EXEC } else { prot };
     let slots: Vec<(u64, u64)> = uc.get_data().variant_slots.iter().filter(|(a, _)| **a >= lo && **a < hi).map(|(a, v)| (*a, *v)).collect();
@@ -225,6 +230,15 @@ pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
             let lr = uc.reg_read(R::LR).unwrap_or(0);
             let (a, b) = (uc.get_data().cache.export_near(pc), uc.get_data().cache.export_near(lr));
             print_stack(uc);
+            if std::env::var_os("IPART_NATIVE_REGS").is_some() {
+                let base = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X19, R::X20, R::X21, R::X22, R::SP];
+                for (i, r) in base.iter().enumerate() {
+                    let v = uc.reg_read(*r).unwrap_or(0);
+                    let mut o = [0u8; 48];
+                    let dump = if uc.mem_read(v, &mut o).is_ok() { o.iter().map(|b| if (32..127).contains(b) { (*b as char).to_string() } else { format!("\\{b:02x}") }).collect::<String>() } else { String::new() };
+                    eprintln!("[reg {i}] {v:#x} {:?} {dump}", uc.get_data().cache.symbolicate(v));
+                }
+            }
             eprintln!("[faute] {kind:?} {addr:#x} taille={size} pc={pc:#x} {a:?} lr={lr:#x} {b:?} x0={:#x} x8={:#x}", uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X8).unwrap_or(0));
         }
         ok
@@ -563,9 +577,6 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     }
     interpose(&mut uc, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", "_BKSDisplayServicesStart", |uc| ret_const(uc, 0));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply", |uc| ret_const(uc, 0));
-    for name in ["__os_feature_enabled_simple_impl", "__os_feature_enabled_impl"] {
-        interpose(&mut uc, "/usr/lib/system/libsystem_featureflags.dylib", name, |uc| ret_const(uc, 0));
-    }
     for name in ["_notify_cancel", "_notify_suspend", "_notify_resume", "_notify_set_options"] {
         interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 0));
     }

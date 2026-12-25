@@ -127,6 +127,27 @@ pub struct Cache {
 
 pub fn pac_strip(raw: u64) -> u64 { raw & 0x0000_007f_ffff_ffff }
 
+pub fn plages_sans_instructions(adresse: u64, entete: &[u8]) -> Result<Vec<(u64, u64)>, CacheError> {
+    let (ncmds, sizeofcmds) = (u32at(entete, 16)?, u32at(entete, 20)? as u64);
+    let mut plages = vec![(adresse, adresse + 32 + sizeofcmds)];
+    let mut o = 32usize;
+    for _ in 0..ncmds {
+        let (cmd, taille) = (u32at(entete, o)?, u32at(entete, o + 4)? as usize);
+        if cmd == 0x19 && u32at(entete, o + 60)? & 4 != 0 {
+            for i in 0..u32at(entete, o + 64)? as usize {
+                let s = o + 72 + i * 80;
+                if u32at(entete, s + 64)? & 0x8000_0400 == 0 {
+                    let debut = u64at(entete, s + 32)?;
+                    plages.push((debut, debut + u64at(entete, s + 40)?));
+                }
+            }
+        }
+        if taille == 0 { break; }
+        o += taille;
+    }
+    Ok(plages)
+}
+
 pub struct SlideV5 {
     pub page_size: u64,
     pub auth_value_add: u64,
@@ -338,6 +359,19 @@ impl Cache {
         Some(format!("{}`{n}+{:#x}", img.path.rsplit('/').next().unwrap_or(&img.path), addr - a))
     }
 
+    pub fn donnees_executables(&self, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+        let avant = self.images.iter().map(|i| i.addr).filter(|a| *a <= lo).max().unwrap_or(lo);
+        let mut plages = Vec::new();
+        for image in self.images.iter().filter(|i| i.addr >= avant && i.addr < hi) {
+            let Ok(debut) = self.read_range(image.addr, 32) else { continue };
+            let Ok(taille) = u32at(&debut, 20) else { continue };
+            let Ok(entete) = self.read_range(image.addr, 32 + taille as usize) else { continue };
+            let Ok(toutes) = plages_sans_instructions(image.addr, &entete) else { continue };
+            plages.extend(toutes.into_iter().filter(|(a, b)| *a < hi && *b > lo).map(|(a, b)| (a.max(lo), b.min(hi))));
+        }
+        plages
+    }
+
     pub fn base(&self) -> u64 { self.mappings.iter().map(|m| m.addr).min().unwrap_or(0) }
 
     pub fn image(&self, path: &str) -> Option<&Image> { self.images.iter().find(|i| i.path == path) }
@@ -366,6 +400,27 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn les_sections_sans_instructions_des_segments_executables_sont_listees() {
+        let section = |adresse: u64, taille: u64, drapeaux: u32| {
+            let mut s = [0u8; 80];
+            s[32..40].copy_from_slice(&adresse.to_le_bytes());
+            s[40..48].copy_from_slice(&taille.to_le_bytes());
+            s[64..68].copy_from_slice(&drapeaux.to_le_bytes());
+            s
+        };
+        let mut b = vec![0u8; 32 + 72];
+        b[16..20].copy_from_slice(&1u32.to_le_bytes());
+        b[20..24].copy_from_slice(&232u32.to_le_bytes());
+        b[32..36].copy_from_slice(&0x19u32.to_le_bytes());
+        b[36..40].copy_from_slice(&232u32.to_le_bytes());
+        b[92..96].copy_from_slice(&5u32.to_le_bytes());
+        b[96..100].copy_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&section(0x1000, 0x100, 0x8000_0400));
+        b.extend_from_slice(&section(0x1100, 0x40, 0));
+        assert_eq!(super::plages_sans_instructions(0x800, &b).unwrap(), vec![(0x800, 0x800 + 264), (0x1100, 0x1140)]);
+    }
 
     fn slide(starts: &[u16], add: u64) -> SlideV5 {
         SlideV5 { page_size: 16384, auth_value_add: add, page_starts: starts.to_vec() }
