@@ -1735,13 +1735,17 @@ pub fn kevent_boucle(uc: &mut Nu<'_>, boucle: u64, changements: u64, nombre: u64
             let q = |o: usize| u64::from_le_bytes(e[o..o + 8].try_into().unwrap_or_default());
             eprintln!("[kevent] fil {} boucle {boucle:#x} ident {:#x} filtre {} drapeaux {:#x} notes {:#x} état {:#x}", uc.get_data().courant, q(0), i16::from_le_bytes([e[8], e[9]]), u16::from_le_bytes([e[10], e[11]]), q(24) as u32, mot(uc, boucle.wrapping_add(0x38), 8));
         }
-        match uc.get_data_mut().boucles.appliquer(boucle, &e) {
+        let effet = uc.get_data_mut().boucles.appliquer(boucle, &e);
+        if std::env::var_os("IPART_NATIVE_ATTENTES").is_some() {
+            println!("[synchro] fil {} boucle {boucle:#x} état {:#x} évènement {:02x?} : {effet:?}", uc.get_data().courant, mot(uc, boucle.wrapping_add(0x38), 8), &e[..32]);
+        }
+        match effet {
             Effet::Aucun => {}
             Effet::Reveiller(ident) => {
                 let h = uc.get_data_mut();
                 for f in h.fils.iter_mut().filter(|f| f.bloque == Some(ATTENTE_SYNC | ident)) {
                     f.bloque = None;
-                    h.boucles.consommer_reveil(ident);
+                    h.boucles.consommer_reveil(boucle, ident);
                 }
             }
             Effet::Attendre(ident) => {
@@ -2009,6 +2013,13 @@ fn fin_de_fil(uc: &mut Nu<'_>) -> Option<u64> {
         uc.get_data_mut().au_repos = bloque_mach;
         if !bloque_mach {
             decrire_attente(uc, 0);
+        }
+        if std::env::var_os("IPART_NATIVE_ATTENTES").is_some() {
+            let bloques: Vec<(usize, u64)> = uc.get_data().fils.iter().enumerate().filter_map(|(i, f)| f.bloque.filter(|_| !f.fini && i != 0).map(|b| (i, b))).collect();
+            for (i, attente) in bloques {
+                println!("[attente] fil {i} sur {attente:#x}");
+                decrire_attente(uc, i);
+            }
         }
         uc.emu_stop().ok();
         return None;

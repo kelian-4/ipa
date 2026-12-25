@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const TAILLE_EVENEMENT: usize = 72;
 
@@ -18,7 +18,8 @@ pub enum Effet {
 #[derive(Default)]
 pub struct Boucles {
     demandes: VecDeque<(u64, [u8; TAILLE_EVENEMENT])>,
-    reveils: HashSet<u64>,
+    reveils: HashSet<(u64, u64)>,
+    attentes: HashMap<u64, u64>,
 }
 
 impl Boucles {
@@ -31,16 +32,19 @@ impl Boucles {
             return Effet::Aucun;
         }
         if drapeaux & EV_DELETE != 0 && notes & (NOTE_ATTENTE | NOTE_REVEIL) != 0 {
-            self.reveils.remove(&ident);
-            return Effet::Reveiller(ident);
+            self.reveils.remove(&(boucle, ident));
+            return self.reveiller(boucle, ident);
         }
         if notes & NOTE_REVEIL != 0 {
-            self.reveils.insert(ident);
-            return Effet::Reveiller(ident);
+            self.reveils.insert((boucle, ident));
+            return self.reveiller(boucle, ident);
         }
         if notes & NOTE_ATTENTE != 0 {
-            let attendre = !self.reveils.remove(&ident);
-            return if attendre { Effet::Attendre(ident) } else { Effet::Aucun };
+            if self.reveils.remove(&(boucle, ident)) {
+                return Effet::Aucun;
+            }
+            self.attentes.insert(ident, boucle);
+            return Effet::Attendre(ident);
         }
         if notes & NOTE_DEMANDE_FIL != 0 {
             self.demandes.retain(|(b, _)| *b != boucle);
@@ -51,8 +55,16 @@ impl Boucles {
         Effet::Aucun
     }
 
-    pub fn consommer_reveil(&mut self, ident: u64) {
-        self.reveils.remove(&ident);
+    fn reveiller(&mut self, boucle: u64, ident: u64) -> Effet {
+        if self.attentes.get(&ident).is_some_and(|&b| b != boucle) {
+            return Effet::Aucun;
+        }
+        self.attentes.remove(&ident);
+        Effet::Reveiller(ident)
+    }
+
+    pub fn consommer_reveil(&mut self, boucle: u64, ident: u64) {
+        self.reveils.remove(&(boucle, ident));
     }
 
     pub fn prochaine(&mut self) -> Option<(u64, [u8; TAILLE_EVENEMENT])> {
@@ -100,5 +112,14 @@ mod tests {
         assert_eq!(b.appliquer(1, &evenement(0x303, 9, 0x88)), Effet::Reveiller(0x303));
         assert_eq!(b.appliquer(1, &evenement(0x303, 9, 4)), Effet::Aucun);
         assert_eq!(b.appliquer(1, &evenement(0x303, 9, 4)), Effet::Attendre(0x303));
+    }
+
+    #[test]
+    fn un_reveil_ne_vaut_que_pour_sa_boucle() {
+        let mut b = Boucles::default();
+        assert_eq!(b.appliquer(1, &evenement(0x403, 9, 4)), Effet::Attendre(0x403));
+        assert_eq!(b.appliquer(2, &evenement(0x403, 9, 0x88)), Effet::Aucun);
+        assert_eq!(b.appliquer(1, &evenement(0x403, 9, 0x88)), Effet::Reveiller(0x403));
+        assert_eq!(b.appliquer(2, &evenement(0x403, 9, 4)), Effet::Aucun);
     }
 }

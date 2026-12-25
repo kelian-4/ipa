@@ -374,15 +374,13 @@ impl Graphiques {
     }
 
     fn capturer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
-        for (numero, &fenetre) in fenetres.iter().enumerate() {
-            let Some(toile) = self.rendre(pont, uc, &[fenetre]) else {
-                return;
-            };
-            let fichier = format!("{chemin}-{numero}.png");
-            match crate::render::save_png(&toile, &fichier) {
-                Ok(()) => println!("[vues] capture écrite : {fichier}"),
-                Err(erreur) => println!("[vues] capture impossible : {erreur}"),
-            }
+        let Some(toile) = self.rendre(pont, uc, fenetres) else {
+            return;
+        };
+        let fichier = format!("{chemin}.png");
+        match crate::render::save_png(&toile, &fichier) {
+            Ok(()) => println!("[vues] capture écrite : {fichier}"),
+            Err(erreur) => println!("[vues] capture impossible : {erreur}"),
         }
     }
 }
@@ -419,7 +417,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
     let mut image = None;
     loop {
         if image.is_none() {
-            let fenetres = toutes_les_fenetres(pont, uc, application);
+            let fenetres = fenetres_affichees(pont, uc, application);
             image = graphiques.rendre(pont, uc, &fenetres).map(|t| reduire(&t.px, t.w, t.h, facteur));
         }
         let Some(tampon) = image.as_deref() else {
@@ -431,7 +429,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
         };
         for entree in entrees {
             if let Input::Up(x, y) = entree {
-                let fenetres = toutes_les_fenetres(pont, uc, application);
+                let fenetres = fenetres_affichees(pont, uc, application);
                 if !appuyer(pont, uc, &fenetres, x, y) {
                     println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
                 }
@@ -504,6 +502,55 @@ fn toutes_les_fenetres(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> V
     pont.elements(uc, fenetres)
 }
 
+fn ordre_d_affichage(mut fenetres: Vec<(u64, f64)>) -> Vec<u64> {
+    fenetres.sort_by(|a, b| a.1.total_cmp(&b.1));
+    fenetres.into_iter().map(|(fenetre, _)| fenetre).collect()
+}
+
+fn fenetres_affichees(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> Vec<u64> {
+    let mut affichees = Vec::new();
+    for fenetre in toutes_les_fenetres(pont, uc, application) {
+        if pont.visible(uc, fenetre) {
+            affichees.push((fenetre, pont.reel(uc, fenetre, "windowLevel")));
+        }
+    }
+    ordre_d_affichage(affichees)
+}
+
+fn decrire_barres(pont: &Pont, uc: &mut Nu<'static>, controleur: u64, profondeur: usize) {
+    if controleur == 0 || profondeur > PROFONDEUR_MAX {
+        return;
+    }
+    let nom = pont.nom_de(uc, controleur);
+    let element = pont.envoyer(uc, controleur, "navigationItem", &[]);
+    for propriete in ["leadingItemGroups", "trailingItemGroups", "leftBarButtonItems", "rightBarButtonItems", "additionalOverflowItems", "pinnedTrailingGroup", "overflowPresentationSource"] {
+        let valeur = pont.envoyer(uc, element, propriete, &[]);
+        let texte = pont.envoyer(uc, valeur, "description", &[]);
+        if let Some(texte) = pont.chaine(uc, texte) {
+            println!("[barres] {nom} {propriete} {texte}");
+        }
+    }
+    let valeur = pont.envoyer(uc, controleur, "toolbarItems", &[]);
+    let texte = pont.envoyer(uc, valeur, "description", &[]);
+    if let Some(texte) = pont.chaine(uc, texte) {
+        println!("[barres] {nom} toolbarItems {texte}");
+    }
+    for message in std::env::var("IPART_NATIVE_VALEURS").unwrap_or_default().split(',').filter(|m| !m.is_empty()) {
+        if pont.repond(uc, controleur, message) {
+            let valeur = pont.envoyer(uc, controleur, message, &[]);
+            println!("[valeur] {nom} {message} = {valeur:#x}");
+        }
+    }
+    if std::env::var("IPART_NATIVE_METHODES").is_ok_and(|classe| nom == classe) {
+        let texte = pont.envoyer(uc, controleur, "_methodDescription", &[]);
+        println!("[methodes] {}", pont.chaine(uc, texte).unwrap_or_default());
+    }
+    let enfants = pont.envoyer(uc, controleur, "childViewControllers", &[]);
+    for enfant in pont.elements(uc, enfants) {
+        decrire_barres(pont, uc, enfant, profondeur + 1);
+    }
+}
+
 pub fn inspecter(uc: &mut Nu<'static>) {
     crate::native::reprendre_principal(uc);
     let Some(pont) = Pont::ouvrir(uc) else {
@@ -547,6 +594,9 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
         println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         parcourir(&pont, uc, fenetre, 0, &mut restants);
+        if std::env::var_os("IPART_NATIVE_BARRES").is_some() {
+            decrire_barres(&pont, uc, racine, 0);
+        }
     }
     for &fenetre in &fenetres {
         let cachee = pont.envoyer(uc, fenetre, "isHidden", &[]) & 1;
@@ -565,25 +615,37 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         return;
     };
     if let Some(chemin) = &capture {
-        graphiques.capturer(&pont, uc, &fenetres, chemin);
+        let affichees = fenetres_affichees(&pont, uc, application);
+        graphiques.capturer(&pont, uc, &affichees, chemin);
     }
     if points.is_empty() && !en_direct {
         return;
     }
     for (rang, (x, y)) in points.into_iter().enumerate() {
-        let fenetres = toutes_les_fenetres(&pont, uc, application);
+        let fenetres = fenetres_affichees(&pont, uc, application);
         if !appuyer(&pont, uc, &fenetres, x, y) {
             println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
         }
         laisser_tourner(&pont, uc, &fenetres);
         let fenetres = toutes_les_fenetres(&pont, uc, application);
+        if std::env::var_os("IPART_NATIVE_APRES").is_some() {
+            let mut restants = NOEUDS_MAX;
+            for &fenetre in &fenetres {
+                let cachee = pont.envoyer(uc, fenetre, "isHidden", &[]) & 1;
+                let niveau = pont.reel(uc, fenetre, "windowLevel");
+                let opacite = pont.reel(uc, fenetre, "alpha");
+                println!("[vues] après appui : fenêtre {fenetre:#x} cachée={cachee} niveau={niveau} alpha={opacite}");
+                parcourir(&pont, uc, fenetre, 0, &mut restants);
+            }
+        }
         for &fenetre in &fenetres {
             let racine = pont.envoyer(uc, fenetre, "rootViewController", &[]);
             let hierarchie = pont.envoyer(uc, racine, "_printHierarchy", &[]);
             println!("[vues] contrôleurs :\n{}", pont.chaine(uc, hierarchie).unwrap_or_default());
         }
         if let Some(chemin) = &capture {
-            graphiques.capturer(&pont, uc, &fenetres, &format!("{chemin}-appui{rang}"));
+            let affichees = fenetres_affichees(&pont, uc, application);
+            graphiques.capturer(&pont, uc, &affichees, &format!("{chemin}-appui{rang}"));
         }
     }
     if en_direct {
@@ -593,7 +655,12 @@ pub fn inspecter(uc: &mut Nu<'static>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{lire_points, reduire};
+    use super::{lire_points, ordre_d_affichage, reduire};
+
+    #[test]
+    fn les_fenetres_sont_superposees_par_niveau_sans_changer_l_ordre_des_egales() {
+        assert_eq!(ordre_d_affichage(vec![(1, 999.0), (2, 0.0), (3, 0.0)]), vec![2, 3, 1]);
+    }
 
     #[test]
     fn la_reduction_moyenne_chaque_carre_de_pixels() {

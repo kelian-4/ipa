@@ -99,7 +99,7 @@ Complément (suite du démarrage natif de Notes) :
 
 
 Lancement natif de Notes, état au 23 décembre 2026 : l'écran principal de Notes est dessiné (`docs/Notes.png`).
-- Commande : `IPART_VFS_ROOT=<os> IPART_NATIVE_CAPTURE=<préfixe> ipart native-app <cache> <MobileNotes>` écrit une image PNG par fenêtre. Le dessin est fait par le `CoreGraphics` et le `renderInContext:` du cache, dans un bitmap de 1170×2532.
+- Commande : `IPART_VFS_ROOT=<os> IPART_NATIVE_CAPTURE=<préfixe> ipart native-app <cache> <MobileNotes>` écrit une image PNG de l'écran (`<préfixe>.png`, puis `<préfixe>-appui<rang>.png`) : les fenêtres visibles, superposées par `windowLevel`.
 - Exécution : fils coopératifs, déroulement de pile, ports et files Mach, workloops et demandes de fils `libdispatch`, copie complète de `pthread_t`.
 - Scène : l'hôte crée une `FBSScene` factice avec des réglages (cadre, configuration d'écran, orientation) et l'annonce à l'application, à la place de FrontBoard.
 - Écran (`ecran.rs`) : un `CADisplay` et son mode (390×844 points, échelle 3) sont fournis à la place du serveur de rendu. `+[CAContext remoteContextWithOptions:]` renvoie un contexte local. La source de cadence dynamique est neutralisée.
@@ -125,3 +125,12 @@ Premier lancement de MobileNotes, parcours vérifié le 24 décembre 2026 (`IPAR
 - `IPART_NATIVE_FENETRE=1` ouvre une fenêtre X11 cliquable après le lancement (pas encore essayée jusqu'à un clic).
 - Limites : pas de flou (la carte de l'alerte n'a pas de fond), zone de texte vide, pas de clavier.
 
+Notes, état au 26 décembre 2026 (ces points remplacent les limites plus anciennes) :
+- Écran : 1206×2622 pixels, 402×874 points, marges sûres 62 et 34 (iPhone19,2).
+- Les drapeaux de fonctionnalité sont lus par iOS dans les plists du volume système : Liquid Glass est donc actif.
+- Les réécritures d'instructions épargnent les sections de données placées dans les segments exécutables.
+- `vues/composition.rs` compose l'arbre de calques : verre, teintes, matrices de couleur, masques, ordre par `zPosition`. Le rendu du verre est une approximation.
+- Les données ICU (`/usr/share/icu`) viennent du volume système : sans elles, les lignes se coupent au milieu des mots.
+- Boucles de travail : un réveil `NOTE_WL_SYNC_WAKE` ne libère qu'un fil qui attend sur la même boucle. Avant cela, « Not Now » bloquait le fil principal.
+- La barre de « All On My iPhone » porte « Edit » : pour une collection, l'app ne pose pas `additionalOverflowItems`. Le menu « … » est posé pour un dossier (lu dans le code de l'app, pas encore vérifié à l'écran).
+- Diagnostics : `IPART_NATIVE_BARRES`, `IPART_NATIVE_VALEURS`, `IPART_NATIVE_METHODES`, `IPART_NATIVE_APRES`, `IPART_NATIVE_ATTENTES`, `IPART_NATIVE_CALQUES`, `IPART_NATIVE_REGS`.
