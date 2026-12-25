@@ -122,6 +122,12 @@ jobs:
             sudo mkdir -p ../apps-systeme/os/System/Library/CoreServices ../apps-systeme/os/System/Library/Fonts
             sudo cp sys/System/Library/CoreServices/SystemVersion.plist ../apps-systeme/os/System/Library/CoreServices/ || true
             sudo rsync -a sys/System/Library/Fonts/ ../apps-systeme/os/System/Library/Fonts/ || true
+            if [ -d sys/System/Library/FeatureFlags ]; then
+              sudo mkdir -p ../apps-systeme/os/System/Library/FeatureFlags
+              sudo rsync -a sys/System/Library/FeatureFlags/ ../apps-systeme/os/System/Library/FeatureFlags/
+            else
+              echo "FeatureFlags absent du volume" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
             sudo du -sh ../apps-systeme/os | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
