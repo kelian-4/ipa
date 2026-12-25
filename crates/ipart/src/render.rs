@@ -154,6 +154,8 @@ pub struct Style {
     pub prominent: bool,
 }
 
+pub type MatriceCouleur = [f32; 20];
+
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
@@ -266,6 +268,18 @@ impl Canvas {
         a
     }
 
+    pub fn poser_avec_matrice(&mut self, source: &Canvas, m: &MatriceCouleur) {
+        for (fond, pixel) in self.px.chunks_exact_mut(4).zip(source.px.chunks_exact(4)) {
+            if pixel[3] == 0 { continue; }
+            let a = pixel[3] as f32 / 255.0;
+            let e = [pixel[0] as f32 / 255.0 / a, pixel[1] as f32 / 255.0 / a, pixel[2] as f32 / 255.0 / a, a];
+            let sortie: [f32; 4] = std::array::from_fn(|i| (m[i * 5] * e[0] + m[i * 5 + 1] * e[1] + m[i * 5 + 2] * e[2] + m[i * 5 + 3] * e[3] + m[i * 5 + 4]).clamp(0.0, 1.0));
+            let alpha = sortie[3];
+            for k in 0..3 { fond[k] = (sortie[k] * alpha * 255.0 + fond[k] as f32 * (1.0 - alpha)).round() as u8; }
+            fond[3] = (alpha * 255.0 + fond[3] as f32 * (1.0 - alpha)).round() as u8;
+        }
+    }
+
     pub fn glass(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, tint: Option<([u8; 3], f32)>) {
         let s = self.scale as f64;
         let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
@@ -282,7 +296,7 @@ impl Canvas {
                 let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
                 let d = Self::sdf_rrect(fx, fy, x0, y0, x1, y1, r);
                 if d > 0.0 {
-                    let sh = (1.0 - d / shadow as f64).clamp(0.0, 1.0).powi(2) as f32 * 0.16;
+                    let sh = (1.0 - d / shadow as f64).clamp(0.0, 1.0).powi(2) as f32 * 0.10;
                     if sh > 0.0 { self.blend(px, py, [0, 0, 0], sh); }
                     continue;
                 }
@@ -701,6 +715,18 @@ mod tests {
         assert_eq!(&cv.px[(1 * 4 + 1) * 4..(1 * 4 + 1) * 4 + 3], &[10, 20, 30]);
         assert_eq!(&cv.px[(1 * 4 + 2) * 4..(1 * 4 + 2) * 4 + 3], &[255, 255, 255]);
         assert_eq!(&cv.px[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn la_matrice_de_couleur_recolore_la_source_sans_toucher_le_vide() {
+        let mut fond = Canvas::new(2, 1, 1.0);
+        let mut source = Canvas::new(2, 1, 1.0);
+        source.px.copy_from_slice(&[255, 255, 255, 255, 0, 0, 0, 0]);
+        let mut noircir = [0f32; 20];
+        noircir[18] = 1.0;
+        fond.poser_avec_matrice(&source, &noircir);
+        assert_eq!(pixel(&fond, 0, 0), [0, 0, 0]);
+        assert_eq!(pixel(&fond, 1, 0), [255, 255, 255]);
     }
 
     #[test]

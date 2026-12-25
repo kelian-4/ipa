@@ -1,3 +1,5 @@
+mod composition;
+
 use crate::native::Nu;
 use unicorn_engine::RegisterARM64 as R;
 
@@ -74,10 +76,10 @@ impl Pont {
         self.appeler(uc, self.message, &tous)
     }
 
-    fn poser_cadre(&self, uc: &mut Nu<'static>, cible: u64, cadre: [f64; 4]) {
-        let pointeur = self.texte(uc, "setFrame:");
+    fn poser_quatre_reels(&self, uc: &mut Nu<'static>, cible: u64, message: &str, valeurs: [f64; 4]) {
+        let pointeur = self.texte(uc, message);
         let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
-        for (registre, valeur) in [R::D0, R::D1, R::D2, R::D3].into_iter().zip(cadre) {
+        for (registre, valeur) in [R::D0, R::D1, R::D2, R::D3].into_iter().zip(valeurs) {
             uc.reg_write(registre, valeur.to_bits()).ok();
         }
         self.appeler(uc, self.message, &[cible, selecteur]);
@@ -174,7 +176,12 @@ fn regler_scene(pont: &Pont, uc: &mut Nu<'static>, scene: u64) {
     let nom = pont.nom_de(uc, reglages);
     println!("[vues] réglages de scène {nom}, configuration {configuration:#x}");
     pont.envoyer(uc, reglages, "setDisplayConfiguration:", &[configuration]);
-    pont.poser_cadre(uc, reglages, cadre);
+    pont.poser_quatre_reels(uc, reglages, "setFrame:", cadre);
+    if pont.repond(uc, reglages, "setSafeAreaInsetsPortrait:") {
+        pont.poser_quatre_reels(uc, reglages, "setSafeAreaInsetsPortrait:", crate::ecran::MARGES_SURES);
+    } else {
+        println!("[vues] marges sûres non acceptées par les réglages de scène");
+    }
     for (message, valeur) in [("setForeground:", 1), ("setInterfaceOrientation:", 1), ("setDeviceOrientation:", 1), ("setUserInterfaceStyle:", 1)] {
         if pont.repond(uc, reglages, message) {
             pont.envoyer(uc, reglages, message, &[valeur]);
@@ -233,6 +240,61 @@ fn parcourir(pont: &Pont, uc: &mut Nu<'static>, vue: u64, profondeur: usize, res
     }
 }
 
+fn decrire_calque(pont: &Pont, uc: &mut Nu<'static>, calque: u64, profondeur: usize, restants: &mut usize) {
+    if calque == 0 || profondeur > PROFONDEUR_MAX || *restants == 0 {
+        return;
+    }
+    *restants -= 1;
+    let nom = pont.nom_de(uc, calque);
+    let cadre = pont.rectangle(uc, calque, "frame");
+    let mut traits = String::new();
+    if pont.envoyer(uc, calque, "isHidden", &[]) & 1 != 0 {
+        traits.push_str(" caché");
+    }
+    if pont.envoyer(uc, calque, "masksToBounds", &[]) & 1 != 0 {
+        traits.push_str(" découpe");
+    }
+    for selecteur in ["backgroundColor", "contents", "mask"] {
+        if pont.envoyer(uc, calque, selecteur, &[]) != 0 {
+            traits.push(' ');
+            traits.push_str(selecteur);
+        }
+    }
+    for selecteur in ["filters", "compositingFilter", "backgroundFilters"] {
+        let valeur = pont.envoyer(uc, calque, selecteur, &[]);
+        if valeur != 0 {
+            let texte = pont.envoyer(uc, valeur, "description", &[]);
+            let texte = pont.chaine(uc, texte).unwrap_or_default().replace('\n', " ");
+            traits.push_str(&format!(" {selecteur}={texte}"));
+        }
+    }
+    let opacite = f32::from_bits(pont.reel(uc, calque, "opacity").to_bits() as u32);
+    let rayon = pont.reel(uc, calque, "cornerRadius");
+    let couleur = pont.envoyer(uc, calque, "backgroundColor", &[]);
+    if let Some((rvb, alpha)) = composition::teinte(pont, uc, couleur) {
+        traits.push_str(&format!(" couleur={rvb:?}/{alpha}"));
+    }
+    let profond = pont.reel(uc, calque, "zPosition");
+    if profond != 0.0 {
+        traits.push_str(&format!(" z={profond}"));
+    }
+    if nom.contains("SDF") && pont.repond(uc, calque, "effect") {
+        let effet = pont.envoyer(uc, calque, "effect", &[]);
+        if effet != 0 {
+            traits.push_str(&format!(" effet={}", pont.nom_de(uc, effet)));
+            if pont.repond(uc, effet, "color") {
+                let couleur = pont.envoyer(uc, effet, "color", &[]);
+                traits.push_str(&format!(" couleur-effet={:?}", composition::teinte(pont, uc, couleur)));
+            }
+        }
+    }
+    println!("[calque] {}{nom} {cadre:?} opacité={opacite} rayon={rayon}{traits}", "  ".repeat(profondeur));
+    let enfants = pont.envoyer(uc, calque, "sublayers", &[]);
+    for enfant in pont.elements(uc, enfants) {
+        decrire_calque(pont, uc, enfant, profondeur + 1, restants);
+    }
+}
+
 const CALQUES_MAX: usize = 4000;
 const RVBA_PREMULTIPLIE: u64 = 0x4001;
 
@@ -253,10 +315,17 @@ struct Graphiques {
     contexte: u64,
     pixels: u64,
     taille: u64,
+    hors_champ: Option<Box<Graphiques>>,
 }
 
 impl Graphiques {
     fn ouvrir(pont: &Pont, uc: &mut Nu<'static>) -> Option<Graphiques> {
+        let mut ecran = Graphiques::creer(pont, uc)?;
+        ecran.hors_champ = Some(Box::new(Graphiques::creer(pont, uc)?));
+        Some(ecran)
+    }
+
+    fn creer(pont: &Pont, uc: &mut Nu<'static>) -> Option<Graphiques> {
         const COREGRAPHICS: &str = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
         let [Some(espace), Some(creer), Some(translater), Some(mettre_a_l_echelle)] = ["_CGColorSpaceCreateDeviceRGB", "_CGBitmapContextCreate", "_CGContextTranslateCTM", "_CGContextScaleCTM"].map(|nom| uc.get_data().cache.find_export(COREGRAPHICS, nom)) else {
             println!("[vues] CoreGraphics absent, pas de rendu");
@@ -276,7 +345,7 @@ impl Graphiques {
             uc.reg_write(R::D1, f64::to_bits(y)).ok();
             pont.appeler(uc, fonction, &[contexte]);
         }
-        Some(Graphiques { contexte, pixels, taille })
+        Some(Graphiques { contexte, pixels, taille, hors_champ: None })
     }
 
     fn rendre(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) -> Option<crate::render::Canvas> {
@@ -288,8 +357,16 @@ impl Graphiques {
             let calque = pont.envoyer(uc, fenetre, "layer", &[]);
             let mut restants = CALQUES_MAX;
             dessiner_calques(pont, uc, calque, &mut restants);
-            pont.envoyer(uc, calque, "renderInContext:", &[self.contexte]);
+            if std::env::var_os("IPART_NATIVE_CALQUES").is_some() {
+                let mut restants = CALQUES_MAX;
+                decrire_calque(pont, uc, calque, 0, &mut restants);
+            }
+            composition::composer(pont, uc, self, self.hors_champ.as_deref()?, calque)?;
         }
+        self.lire(uc)
+    }
+
+    fn lire(&self, uc: &mut Nu<'static>) -> Option<crate::render::Canvas> {
         let mut px = vec![0u8; self.taille as usize];
         uc.mem_read(self.pixels, &mut px).ok()?;
         let (w, h) = (crate::ecran::LARGEUR_PIXELS as usize, crate::ecran::HAUTEUR_PIXELS as usize);

@@ -5,8 +5,9 @@ use unicorn_engine::RegisterARM64 as R;
 const QUARTZ: &str = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore";
 const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
-pub const LARGEUR_PIXELS: u64 = 1170;
-pub const HAUTEUR_PIXELS: u64 = 2532;
+pub const LARGEUR_PIXELS: u64 = 1206;
+pub const HAUTEUR_PIXELS: u64 = 2622;
+pub const MARGES_SURES: [f64; 4] = [62.0, 0.0, 34.0, 0.0];
 pub const ECHELLE: f64 = 3.0;
 const POINTS_PAR_POUCE: u64 = 460;
 const IMAGES_PAR_SECONDE: f64 = 60.0;
