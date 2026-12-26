@@ -566,9 +566,19 @@ fn decrire_barres(pont: &Pont, uc: &mut Nu<'static>, controleur: u64, profondeur
         println!("[barres] {nom} toolbarItems {texte}");
     }
     for message in std::env::var("IPART_NATIVE_VALEURS").unwrap_or_default().split(',').filter(|m| !m.is_empty()) {
-        if pont.repond(uc, controleur, message) {
-            let valeur = pont.envoyer(uc, controleur, message, &[]);
-            println!("[valeur] {nom} {message} = {valeur:#x}");
+        let mut objet = controleur;
+        for etape in message.split('.') {
+            if objet == 0 || !pont.repond(uc, objet, etape) {
+                objet = 0;
+                break;
+            }
+            objet = pont.envoyer(uc, objet, etape, &[]);
+        }
+        if pont.repond(uc, controleur, message.split('.').next().unwrap_or(message)) {
+            let classe = pont.nom_de(uc, objet);
+            let texte = pont.envoyer(uc, objet, "description", &[]);
+            let texte: String = pont.chaine(uc, texte).unwrap_or_default().chars().take(600).collect();
+            println!("[valeur] {nom} {message} = {objet:#x} {classe} {texte}");
         }
     }
     if std::env::var("IPART_NATIVE_METHODES").is_ok_and(|classe| nom == classe) {
