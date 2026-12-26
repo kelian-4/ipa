@@ -167,6 +167,20 @@ jobs:
           git init -q -b donnees-apps-systeme
           git config user.name ci
           git config user.email ci@users.noreply.github.com
-          git add -A
+          depot="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          pousser() {
+            for essai in 1 2 3 4; do
+              git push "$@" "$depot" donnees-apps-systeme && return 0
+              sleep $((essai * 20))
+            done
+            return 1
+          }
+          git add cle.bin.enc apps-trouvees.txt
           git commit -q -m "apps système chiffrées (clé RSA du dépôt)"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" donnees-apps-systeme
+          pousser -f
+          ls apps.tar.zst.enc.part* | xargs -n 3 > ../lots.txt
+          while read -r lot; do
+            git add $lot
+            git commit -q -m "morceaux $lot"
+            pousser
+          done < ../lots.txt
