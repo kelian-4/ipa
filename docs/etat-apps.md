@@ -114,6 +114,7 @@ Lancement natif de MobileNotes, état au 24 décembre 2026 :
 - Appui : `IPART_NATIVE_TOUCHE="x,y;x,y"` (en points) cherche la vue par `hitTest:withEvent:`, remonte jusqu'au premier `UIControl` et lui envoie `sendActionsForControlEvents:`. Aucun `UITouch` n'est synthétisé, les gestes ne sont donc pas déclenchés. Les animations sont désactivées avant l'appui.
 - Réseau absent : `SCNetworkReachabilityGetFlags` renvoie faux.
 - Aucune synchronisation d'écran : `+[CADisplayLink _displayLinkWithDisplay:target:selector:skipsOverrides:]` renvoie nil.
+- Temps virtuel : `mach_absolute_time` avance de 1000 tics par lecture et d'une image (400 000 tics, base 125/3) à chaque tour après un appui. Les minuteries Mach (`mk_timer_arm`, `mk_timer_arm_leeway`) sonnent quand ce temps atteint leur échéance ; sans elles la barre de navigation restait figée sur l'écran précédent.
 - `__psynch_cvwait` rend un réveil intempestif (EINTR) après avoir cédé la main, ou ETIMEDOUT si l'attente est bornée et qu'aucun autre fil ne peut avancer.
 - Matériel annoncé : iPhone19,2, 8 cœurs, 8 Gio, pages de 16 Ko.
 - Les entrées mémoire Mach (`mach_make_memory_entry` puis `mach_vm_map`) partagent les pages de la source.

@@ -69,10 +69,25 @@ impl Ports {
         self.minuteries.remove(&nom);
     }
 
+    pub fn sonner(&mut self, maintenant: u64) -> bool {
+        let echues: Vec<u32> = self.minuteries.iter().filter(|(_, &echeance)| echeance <= maintenant).map(|(&nom, _)| nom).collect();
+        let mut livre = false;
+        for nom in echues {
+            self.minuteries.remove(&nom);
+            let mut message = vec![0u8; TAILLE_SONNERIE];
+            message[..24].copy_from_slice(&entete_recu(COPIE_EMISSION, TAILLE_SONNERIE as u32, 0, nom, 0, 0));
+            livre |= self.poster(nom, message);
+        }
+        livre
+    }
+
     pub fn minuteries_armees(&self) -> usize {
         self.minuteries.len()
     }
 }
+
+const TAILLE_SONNERIE: usize = 48;
+const COPIE_EMISSION: u32 = 19;
 
 pub fn entete_recu(bits: u32, taille: u32, reponse: u32, port: u32, bon: u32, id: u32) -> [u8; 24] {
     let recus = (bits & 0x8000_0000) | ((bits >> 8) & 0xff) | ((bits & 0xff) << 8);
@@ -95,6 +110,19 @@ mod tests {
         assert!(p.poster(0x1603, vec![1]));
         assert_eq!(p.prendre(0x1a03), Some((0x1603, vec![1])));
         assert_eq!(p.prendre(0x1a03), None);
+    }
+
+    #[test]
+    fn une_minuterie_sonne_une_fois_a_son_echeance() {
+        let mut p = Ports::default();
+        p.allouer(0x1603);
+        p.armer(0x1603, 100);
+        assert!(!p.sonner(99));
+        assert!(p.sonner(100));
+        assert!(!p.sonner(101));
+        let (port, message) = p.prendre(0x1603).unwrap();
+        assert_eq!((port, message.len()), (0x1603, 48));
+        assert_eq!(u32::from_le_bytes(message[12..16].try_into().unwrap()), 0x1603);
     }
 
     #[test]

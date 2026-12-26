@@ -8,6 +8,13 @@ const PORT_TASK: u64 = 0x103;
 const PORT_THREAD: u64 = 0x203;
 const PORT_HOST: u64 = 0x303;
 
+fn base_de_temps() -> [u8; 8] {
+    let mut base = [0u8; 8];
+    base[..4].copy_from_slice(&125u32.to_le_bytes());
+    base[4..].copy_from_slice(&3u32.to_le_bytes());
+    base
+}
+
 pub fn arg(uc: &Nu<'_>, i: usize) -> u64 {
     let regs = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7];
     uc.reg_read(regs[i]).unwrap_or(0)
@@ -212,7 +219,16 @@ pub fn svc(uc: &mut Nu<'_>) {
                 uc.get_data_mut().ports.allouer(n as u32);
                 done(uc, n)
             }
-            -95 => done(uc, 0),
+            -95 => {
+                let (nom, echeance) = (arg(uc, 0) as u32, arg(uc, 2));
+                uc.get_data_mut().ports.armer(nom, echeance);
+                done(uc, 0)
+            }
+            -89 => {
+                let p = arg(uc, 0);
+                let _ = uc.mem_write(p, &base_de_temps());
+                done(uc, 0)
+            }
             -76 => {
                 let p = arg(uc, 2);
                 let _ = uc.mem_write(p, &0x30000u32.to_le_bytes());

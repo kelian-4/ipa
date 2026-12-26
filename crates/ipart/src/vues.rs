@@ -274,6 +274,12 @@ fn decrire_calque(pont: &Pont, uc: &mut Nu<'static>, calque: u64, profondeur: us
     if let Some((rvb, alpha)) = composition::teinte(pont, uc, couleur) {
         traits.push_str(&format!(" couleur={rvb:?}/{alpha}"));
     }
+    let cles = pont.envoyer(uc, calque, "animationKeys", &[]);
+    if cles != 0 {
+        let texte = pont.envoyer(uc, cles, "description", &[]);
+        let texte = pont.chaine(uc, texte).unwrap_or_default().replace('\n', " ");
+        traits.push_str(&format!(" animations={texte}"));
+    }
     let profond = pont.reel(uc, calque, "zPosition");
     if profond != 0.0 {
         traits.push_str(&format!(" z={profond}"));
@@ -442,7 +448,8 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
 
 const APPUI_TERMINE: u64 = 1 << 6;
 const ACTION_PRINCIPALE: u64 = 1 << 13;
-const TOURS_APRES_APPUI: usize = 8;
+const TOURS_APRES_APPUI: usize = 60;
+const TICS_PAR_IMAGE: u64 = 400_000;
 
 fn lire_points(texte: &str) -> Vec<(f64, f64)> {
     texte.split(';').filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))).collect()
@@ -464,6 +471,8 @@ fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
     let mode = crate::native::lire_mot(uc, mode);
     let transaction = pont.classe(uc, "CATransaction");
     for _ in 0..TOURS_APRES_APPUI {
+        uc.get_data_mut().ticks += TICS_PAR_IMAGE;
+        crate::native::sonner_les_minuteries(uc);
         pont.envoyer(uc, transaction, "flush", &[]);
         uc.reg_write(R::D0, 0f64.to_bits()).ok();
         pont.appeler(uc, lancer, &[mode, 0]);
@@ -491,10 +500,31 @@ fn appuyer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], x: f64, y: f64) 
                 pont.envoyer(uc, alerte, "_dismissWithAction:", &[action]);
                 return true;
             }
+            if selectionner_cellule(pont, uc, vue) {
+                return true;
+            }
             vue = pont.envoyer(uc, vue, "superview", &[]);
         }
     }
     false
+}
+
+fn selectionner_cellule(pont: &Pont, uc: &mut Nu<'static>, cellule: u64) -> bool {
+    let classe = pont.classe(uc, "UICollectionViewCell");
+    if pont.envoyer(uc, cellule, "isKindOfClass:", &[classe]) & 1 == 0 {
+        return false;
+    }
+    let classe = pont.classe(uc, "UICollectionView");
+    let mut liste = pont.envoyer(uc, cellule, "superview", &[]);
+    while liste != 0 && pont.envoyer(uc, liste, "isKindOfClass:", &[classe]) & 1 == 0 {
+        liste = pont.envoyer(uc, liste, "superview", &[]);
+    }
+    let chemin = pont.envoyer(uc, liste, "indexPathForCell:", &[cellule]);
+    if chemin == 0 || !pont.repond(uc, liste, "_userSelectItemAtIndexPath:") {
+        return false;
+    }
+    pont.envoyer(uc, liste, "_userSelectItemAtIndexPath:", &[chemin]);
+    true
 }
 
 fn toutes_les_fenetres(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> Vec<u64> {
@@ -636,6 +666,8 @@ pub fn inspecter(uc: &mut Nu<'static>) {
                 let opacite = pont.reel(uc, fenetre, "alpha");
                 println!("[vues] après appui : fenêtre {fenetre:#x} cachée={cachee} niveau={niveau} alpha={opacite}");
                 parcourir(&pont, uc, fenetre, 0, &mut restants);
+                let racine = pont.envoyer(uc, fenetre, "rootViewController", &[]);
+                decrire_barres(&pont, uc, racine, 0);
             }
         }
         for &fenetre in &fenetres {

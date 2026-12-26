@@ -1878,6 +1878,21 @@ fn mot(uc: &Nu<'_>, adresse: u64, taille: usize) -> u64 {
     u64::from_le_bytes(b)
 }
 
+pub fn sonner_les_minuteries(uc: &mut Nu<'_>) {
+    let maintenant = uc.get_data().ticks;
+    if uc.get_data_mut().ports.sonner(maintenant) {
+        reveiller_les_receptions(uc);
+    }
+}
+
+fn reveiller_les_receptions(uc: &mut Nu<'_>) {
+    for f in uc.get_data_mut().fils.iter_mut() {
+        if f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0) {
+            f.bloque = None;
+        }
+    }
+}
+
 fn poster_mach(uc: &mut Nu<'_>, arguments: &[u64; 8]) -> bool {
     let [donnees, options, bits_taille, ports, bon_id, ..] = *arguments;
     let destination = ports as u32;
@@ -1891,11 +1906,7 @@ fn poster_mach(uc: &mut Nu<'_>, arguments: &[u64; 8]) -> bool {
     let entete = crate::ports::entete_recu(bits_taille as u32, taille as u32, (ports >> 32) as u32, destination, bon_id as u32, (bon_id >> 32) as u32);
     message[..24].copy_from_slice(&entete);
     uc.get_data_mut().ports.poster(destination, message);
-    for f in uc.get_data_mut().fils.iter_mut() {
-        if f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0) {
-            f.bloque = None;
-        }
-    }
+    reveiller_les_receptions(uc);
     true
 }
 
@@ -1939,6 +1950,7 @@ pub fn mach_msg2(uc: &mut Nu<'_>) {
         crate::kernel::done(uc, 0);
         return;
     }
+    sonner_les_minuteries(uc);
     let nom = (arguments[5] >> 32) as u32;
     if let Some((_, message)) = uc.get_data_mut().ports.prendre(nom) {
         let r = livrer_mach(uc, &arguments, &message);
@@ -2006,6 +2018,7 @@ fn decrire_pile(uc: &mut Nu<'_>, debut: &[u64], mut cadre: u64) {
 fn fin_de_fil(uc: &mut Nu<'_>) -> Option<u64> {
     initialiser_fils(uc);
     reprendre_boucle(uc);
+    sonner_les_minuteries(uc);
     let Some(vers) = choisir_suivant(uc) else {
         let attentes: Vec<String> = uc.get_data().fils.iter().enumerate().filter(|(_, f)| !f.fini).map(|(i, f)| format!("{i}:{:#x}@{:#x}", f.bloque.unwrap_or(0), f.pc)).collect();
         println!("[repos] plus aucun fil exécutable ({})", attentes.join(" "));
