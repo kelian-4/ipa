@@ -23,6 +23,7 @@ mod vues;
 mod ecran;
 mod appareil;
 mod vfs;
+mod profil;
 mod kernel;
 mod isa;
 mod mig;

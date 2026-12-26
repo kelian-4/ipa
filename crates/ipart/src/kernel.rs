@@ -86,16 +86,20 @@ pub fn alloc_pages_alignes(uc: &mut Nu<'_>, size: u64, hint: u64, masque: u64, e
     Some(at)
 }
 
-const PROCESSEURS: u32 = 8;
 const TAILLE_DE_PAGE: u32 = 0x4000;
-pub const MEMOIRE_PHYSIQUE: u64 = 8 << 30;
+
+fn chaine_c(texte: &str) -> Vec<u8> {
+    let mut octets = texte.as_bytes().to_vec();
+    octets.push(0);
+    octets
+}
 
 fn valeur_materielle(choix: i32) -> Option<Vec<u8>> {
     match choix {
-        1 => Some(b"iPhone19,2\0".to_vec()),
-        3 | 25 => Some(PROCESSEURS.to_le_bytes().to_vec()),
+        1 => Some(chaine_c(crate::profil::actif().identifiant)),
+        3 | 25 => Some(crate::profil::actif().processeurs.to_le_bytes().to_vec()),
         6 | 7 | 29 => Some(TAILLE_DE_PAGE.to_le_bytes().to_vec()),
-        24 => Some(MEMOIRE_PHYSIQUE.to_le_bytes().to_vec()),
+        24 => Some(crate::profil::actif().memoire.to_le_bytes().to_vec()),
         _ => None,
     }
 }
@@ -107,7 +111,7 @@ mod tests_materiel {
     #[test]
     fn sysctl_donne_la_taille_de_page_et_la_memoire_en_octets() {
         assert_eq!(valeur_materielle(7), Some(0x4000u32.to_le_bytes().to_vec()));
-        assert_eq!(valeur_materielle(24), Some((8u64 << 30).to_le_bytes().to_vec()));
+        assert_eq!(valeur_materielle(24), Some(crate::profil::actif().memoire.to_le_bytes().to_vec()));
         assert_eq!(valeur_materielle(99), None);
     }
 }
@@ -268,7 +272,7 @@ pub fn svc(uc: &mut Nu<'_>) {
             crate::native::kevent_boucle(uc, boucle, changements, nombre);
         }
         367 => done(uc, 0),
-        478 if arg(uc, 0) == PARALLELISME_MAXIMAL => done(uc, u64::from(PROCESSEURS)),
+        478 if arg(uc, 0) == PARALLELISME_MAXIMAL => done(uc, u64::from(crate::profil::actif().processeurs)),
         368 => {
             let (options, nombre, priorite) = (arg(uc, 0), arg(uc, 2), arg(uc, 3));
             if options & 0x20 != 0 {
@@ -309,8 +313,8 @@ pub fn svc(uc: &mut Nu<'_>) {
                 [1, 24] => Some(1u32.to_le_bytes().to_vec()),
                 [1, 14, 1, pid] => { let mut b = vec![0u8; 648]; b[40..44].copy_from_slice(&pid.to_le_bytes()); Some(b) }
                 [1, 21] => { let mut b = vec![0u8; 16]; b[..8].copy_from_slice(&1_765_000_000u64.to_le_bytes()); Some(b) }
-                [1, 2] => Some(b"27.2.1\0".to_vec()),
-                [1, 65] => Some(b"24B156\0".to_vec()),
+                [1, 2] => crate::profil::version_active().map(|v| chaine_c(&v.0)),
+                [1, 65] => crate::profil::version_active().map(|v| chaine_c(&v.1)),
                 _ => None,
             };
             if ids == [0, 3] {

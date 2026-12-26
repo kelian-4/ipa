@@ -178,7 +178,7 @@ fn regler_scene(pont: &Pont, uc: &mut Nu<'static>, scene: u64) {
     pont.envoyer(uc, reglages, "setDisplayConfiguration:", &[configuration]);
     pont.poser_quatre_reels(uc, reglages, "setFrame:", cadre);
     if pont.repond(uc, reglages, "setSafeAreaInsetsPortrait:") {
-        pont.poser_quatre_reels(uc, reglages, "setSafeAreaInsetsPortrait:", crate::ecran::MARGES_SURES);
+        pont.poser_quatre_reels(uc, reglages, "setSafeAreaInsetsPortrait:", crate::profil::actif().marges_sures);
     } else {
         println!("[vues] marges sûres non acceptées par les réglages de scène");
     }
@@ -337,7 +337,7 @@ impl Graphiques {
             println!("[vues] CoreGraphics absent, pas de rendu");
             return None;
         };
-        let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS, crate::ecran::HAUTEUR_PIXELS);
+        let (largeur, hauteur) = crate::profil::actif().pixels;
         let taille = largeur * hauteur * 4;
         let pixels = crate::kernel::alloc_pages(uc, taille, 0)?;
         let couleurs = pont.appeler(uc, espace, &[]);
@@ -346,7 +346,7 @@ impl Graphiques {
             println!("[vues] contexte graphique refusé, pas de rendu");
             return None;
         }
-        for (fonction, x, y) in [(translater, 0.0, hauteur as f64), (mettre_a_l_echelle, crate::ecran::ECHELLE, -crate::ecran::ECHELLE)] {
+        for (fonction, x, y) in [(translater, 0.0, hauteur as f64), (mettre_a_l_echelle, crate::profil::actif().echelle, -crate::profil::actif().echelle)] {
             uc.reg_write(R::D0, x.to_bits()).ok();
             uc.reg_write(R::D1, f64::to_bits(y)).ok();
             pont.appeler(uc, fonction, &[contexte]);
@@ -375,8 +375,8 @@ impl Graphiques {
     fn lire(&self, uc: &mut Nu<'static>) -> Option<crate::render::Canvas> {
         let mut px = vec![0u8; self.taille as usize];
         uc.mem_read(self.pixels, &mut px).ok()?;
-        let (w, h) = (crate::ecran::LARGEUR_PIXELS as usize, crate::ecran::HAUTEUR_PIXELS as usize);
-        Some(crate::render::Canvas { w, h, px, scale: crate::ecran::ECHELLE as f32, clip: None })
+        let (w, h) = (crate::profil::actif().pixels.0 as usize, crate::profil::actif().pixels.1 as usize);
+        Some(crate::render::Canvas { w, h, px, scale: crate::profil::actif().echelle as f32, clip: None })
     }
 
     fn capturer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
@@ -413,8 +413,8 @@ fn reduire(rvba: &[u8], largeur: usize, hauteur: usize, facteur: usize) -> Vec<u
 
 fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques) {
     use crate::host::{Driver, Input};
-    let facteur = crate::ecran::ECHELLE as usize;
-    let (largeur, hauteur) = (crate::ecran::LARGEUR_PIXELS as usize, crate::ecran::HAUTEUR_PIXELS as usize);
+    let facteur = crate::profil::actif().echelle as usize;
+    let (largeur, hauteur) = (crate::profil::actif().pixels.0 as usize, crate::profil::actif().pixels.1 as usize);
     let mut ecran = crate::host::X11Driver::new("ipart");
     if let Err(erreur) = ecran.resize(largeur / facteur, hauteur / facteur) {
         println!("[vues] fenêtre impossible : {erreur}");

@@ -1,15 +1,11 @@
 use crate::native::{interpose, Nu};
+use crate::profil;
 use unicorn_engine::unicorn_const::Prot;
 use unicorn_engine::RegisterARM64 as R;
 
 const QUARTZ: &str = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore";
 const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
-pub const LARGEUR_PIXELS: u64 = 1206;
-pub const HAUTEUR_PIXELS: u64 = 2622;
-pub const MARGES_SURES: [f64; 4] = [62.0, 0.0, 34.0, 0.0];
-pub const ECHELLE: f64 = 3.0;
-const POINTS_PAR_POUCE: u64 = 460;
 const IMAGES_PAR_SECONDE: f64 = 60.0;
 
 #[derive(Default, Clone, Copy)]
@@ -57,7 +53,7 @@ fn nombre(uc: &mut Nu<'_>, v: f64) -> Option<u64> {
 }
 
 fn rectangle(uc: &mut Nu<'_>) -> Option<u64> {
-    for (r, v) in [R::D0, R::D1, R::D2, R::D3].into_iter().zip([0, 0, LARGEUR_PIXELS, HAUTEUR_PIXELS]) {
+    for (r, v) in [R::D0, R::D1, R::D2, R::D3].into_iter().zip([0, 0, profil::actif().pixels.0, profil::actif().pixels.1]) {
         uc.reg_write(r, (v as f64).to_bits()).ok();
     }
     None
@@ -102,8 +98,8 @@ const METHODES: &[(&str, Reponse)] = &[
     ("-[CADisplay supportsExtendedColors]", |uc| entier(uc, 1)),
     ("-[CADisplay bounds]", rectangle),
     ("-[CADisplay frame]", rectangle),
-    ("-[CADisplay pointScale]", |uc| nombre(uc, ECHELLE)),
-    ("-[CADisplay pixelsPerInch]", |uc| nombre(uc, POINTS_PAR_POUCE as f64)),
+    ("-[CADisplay pointScale]", |uc| nombre(uc, profil::actif().echelle)),
+    ("-[CADisplay pixelsPerInch]", |uc| nombre(uc, profil::actif().points_par_pouce as f64)),
     ("-[CADisplay refreshRate]", |uc| nombre(uc, IMAGES_PAR_SECONDE)),
     ("-[CADisplay latency]", |uc| nombre(uc, 0.0)),
     ("-[CADisplay isCloned]", |uc| entier(uc, 0)),
@@ -125,10 +121,10 @@ const METHODES: &[(&str, Reponse)] = &[
     ("-[CADynamicFrameRateSource commitDeadline]", |uc| nombre(uc, 0.0)),
     ("-[CADynamicFrameRateSource commitDeadlineAfterTimestamp:]", lui_meme),
     ("-[CADynamicFrameRateSource shiftFramePhaseBy:]", lui_meme),
-    ("-[CADisplayMode width]", |uc| entier(uc, LARGEUR_PIXELS)),
-    ("-[CADisplayMode height]", |uc| entier(uc, HAUTEUR_PIXELS)),
+    ("-[CADisplayMode width]", |uc| entier(uc, profil::actif().pixels.0)),
+    ("-[CADisplayMode height]", |uc| entier(uc, profil::actif().pixels.1)),
     ("-[CADisplayMode refreshRate]", |uc| nombre(uc, IMAGES_PAR_SECONDE)),
-    ("-[CADisplayMode preferredScale]", |uc| nombre(uc, ECHELLE)),
+    ("-[CADisplayMode preferredScale]", |uc| nombre(uc, profil::actif().echelle)),
     ("-[CADisplayMode colorGamut]", |uc| entier(uc, 0)),
     ("-[CADisplayMode hdrMode]", |uc| entier(uc, 0)),
     ("-[CADisplayMode isVirtual]", |uc| entier(uc, 0)),

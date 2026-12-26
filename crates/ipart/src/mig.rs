@@ -92,7 +92,7 @@ pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
 }
 
 fn informations_de_base() -> [u32; 12] {
-    let memoire = crate::kernel::MEMOIRE_PHYSIQUE;
+    let memoire = crate::profil::actif().memoire;
     [8, 8, 0x8000_0000, 0x0100_000c, 2, 0, 8, 8, 8, 8, memoire as u32, (memoire >> 32) as u32]
 }
 
@@ -207,7 +207,8 @@ mod tests {
     fn host_basic_info_announces_the_physical_memory_in_its_last_two_words() {
         let rep = pure(&host_info_request(1));
         assert_eq!(rd32(&rep, 36), 12);
-        assert_eq!((rd32(&rep, 80), rd32(&rep, 84)), (0, 2));
+        let memoire = crate::profil::actif().memoire;
+        assert_eq!((rd32(&rep, 80), rd32(&rep, 84)), (memoire as u32, (memoire >> 32) as u32));
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub enum Reponse {
 pub fn reponse(cle: &str) -> Option<Reponse> {
     match cle {
         "DeviceClass" | "DeviceName" => Some(Reponse::Texte("iPhone")),
-        "ProductType" => Some(Reponse::Texte("iPhone19,2")),
+        "ProductType" => Some(Reponse::Texte(crate::profil::actif().identifiant)),
         "DeviceClassNumber" => Some(Reponse::Entier(1)),
         "HomeButtonType" => Some(Reponse::Entier(2)),
         "HasThinBezel" => Some(Reponse::Entier(1)),
