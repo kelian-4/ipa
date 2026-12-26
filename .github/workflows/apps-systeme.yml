@@ -88,7 +88,8 @@ jobs:
           done
           if [ -n "$RESSOURCES" ]; then
             mkdir -p ../apps-systeme/os
-            for motif in $RESSOURCES; do
+            read -ra MOTIFS <<< "$RESSOURCES"
+            for motif in "${MOTIFS[@]}"; do
               for f in sys/System/Library/Frameworks/$motif.framework sys/System/Library/PrivateFrameworks/$motif.framework; do
                 test -d "$f" || continue
                 rel="${f#sys/}"
@@ -96,11 +97,12 @@ jobs:
                   --include='*/' \
                   --include='*.momd/***' --include='*.mom' --include='*.omo' \
                   --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
-                  --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' \
+                  --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' --include='*.artwork' \
                   --include='*.json' --include='*.ttf' --include='*.otf' --include='*.ttc' \
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
               done
             done
+            ls -la sys/System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle || true
             if echo " $RESSOURCES " | grep -q ' LEGER '; then
               for f in sys/System/Library/Frameworks/*.framework sys/System/Library/PrivateFrameworks/*.framework; do
                 test -d "$f" || continue
