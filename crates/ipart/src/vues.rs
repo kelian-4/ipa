@@ -434,7 +434,85 @@ fn reduire(rvba: &[u8], largeur: usize, hauteur: usize, facteur: usize) -> Vec<u
     sortie
 }
 
-fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques) {
+#[derive(Debug, PartialEq, Eq)]
+enum ActionClavier {
+    Effacer,
+    Inserer(String),
+}
+
+fn action_clavier(c: char) -> Option<ActionClavier> {
+    match c {
+        '\u{8}' | '\u{7f}' => Some(ActionClavier::Effacer),
+        '\r' | '\n' => Some(ActionClavier::Inserer("\n".into())),
+        _ if !c.is_control() => Some(ActionClavier::Inserer(c.to_string())),
+        _ => None,
+    }
+}
+
+fn premier_repondeur(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> u64 {
+    for fenetre in toutes_les_fenetres(pont, uc, application).into_iter().rev() {
+        for selecteur in ["firstResponder", "_firstResponder"] {
+            if pont.repond(uc, fenetre, selecteur) {
+                let repondeur = pont.envoyer(uc, fenetre, selecteur, &[]);
+                if repondeur != 0 && repondeur != fenetre {
+                    return repondeur;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char) -> bool {
+    let Some(action) = action_clavier(c) else {
+        return false;
+    };
+    let repondeur = premier_repondeur(pont, uc, application);
+    let classe_clavier = pont.classe(uc, "UIKeyboardImpl");
+    let clavier = if classe_clavier != 0 && pont.repond(uc, classe_clavier, "activeInstance") {
+        pont.envoyer(uc, classe_clavier, "activeInstance", &[])
+    } else {
+        0
+    };
+    let delegue = if clavier != 0 && pont.repond(uc, clavier, "delegate") {
+        pont.envoyer(uc, clavier, "delegate", &[])
+    } else {
+        0
+    };
+    let cible = if repondeur != 0 { repondeur } else { delegue };
+    match action {
+        ActionClavier::Effacer => {
+            if cible != 0 && pont.repond(uc, cible, "deleteBackward") {
+                println!("[clavier] effacer -> {}", pont.nom_de(uc, cible));
+                pont.envoyer(uc, cible, "deleteBackward", &[]);
+                return true;
+            }
+            if clavier != 0 && pont.repond(uc, clavier, "deleteBackward") {
+                println!("[clavier] effacer -> UIKeyboardImpl");
+                pont.envoyer(uc, clavier, "deleteBackward", &[]);
+                return true;
+            }
+            false
+        }
+        ActionClavier::Inserer(texte) => {
+            let chaine = pont.chaine_ns(uc, &texte);
+            if cible != 0 && pont.repond(uc, cible, "insertText:") {
+                println!("[clavier] {texte:?} -> {}", pont.nom_de(uc, cible));
+                pont.envoyer(uc, cible, "insertText:", &[chaine]);
+                return true;
+            }
+            if clavier != 0 && pont.repond(uc, clavier, "addInputString:") {
+                println!("[clavier] {texte:?} -> UIKeyboardImpl");
+                pont.envoyer(uc, clavier, "addInputString:", &[chaine]);
+                return true;
+            }
+            println!("[clavier] {texte:?} : aucun premier répondeur ({cible:#x}, clavier={clavier:#x})");
+            false
+        }
+    }
+}
+
+fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques, capture: Option<&str>) {
     use crate::host::{Driver, Input};
     let facteur = crate::profil::actif().echelle as usize;
     let (largeur, hauteur) = (crate::profil::actif().pixels.0 as usize, crate::profil::actif().pixels.1 as usize);
@@ -449,12 +527,22 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
         if image.is_none() {
             let fenetres = fenetres_affichees(pont, uc, application);
             image = graphiques.rendre(pont, uc, &fenetres).map(|t| reduire(&t.px, t.w, t.h, facteur));
+            if en_cours.is_none() {
+                use std::io::Write;
+                let repondeur = premier_repondeur(pont, uc, application);
+                println!("[direct] prêt fenêtres={} répondeur={}", fenetres.len(), pont.nom_de(uc, repondeur));
+                std::io::stdout().flush().ok();
+            }
         }
         let Some(tampon) = image.as_deref() else {
             return;
         };
         ecran.present(tampon);
         let Some(entrees) = ecran.poll() else {
+            if let Some(chemin) = capture {
+                let affichees = fenetres_affichees(pont, uc, application);
+                graphiques.capturer(pont, uc, &affichees, &format!("{chemin}-direct"));
+            }
             return;
         };
         for entree in entrees {
@@ -465,27 +553,34 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
                     if en_cours.is_none() {
                         println!("[appui] ({x}, {y}) : aucune vue sous ce point");
                     } else {
-                        laisser_tourner_n(pont, uc, &fenetres, TOURS_ENTRE_PHASES);
+                        let toutes = toutes_les_fenetres(pont, uc, application);
+                        laisser_tourner_n(pont, uc, &toutes, TOURS_ENTRE_PHASES);
                         image = None;
                     }
                 }
                 Input::Move(x, y) => {
                     if let Some(toucher) = &en_cours {
                         toucher.deplacer(pont, uc, application, x, y);
-                        let fenetres = fenetres_affichees(pont, uc, application);
-                        laisser_tourner_n(pont, uc, &fenetres, 1);
+                        let toutes = toutes_les_fenetres(pont, uc, application);
+                        laisser_tourner_n(pont, uc, &toutes, 1);
                         image = None;
                     }
                 }
                 Input::Up(x, y) => {
                     if let Some(toucher) = en_cours.take() {
                         toucher.terminer(pont, uc, application, x, y);
-                        let fenetres = fenetres_affichees(pont, uc, application);
-                        laisser_tourner(pont, uc, &fenetres);
+                        let toutes = toutes_les_fenetres(pont, uc, application);
+                        laisser_tourner(pont, uc, &toutes);
                         image = None;
                     }
                 }
-                Input::Char(_) => {}
+                Input::Char(c) => {
+                    if saisir_caractere(pont, uc, application, c) {
+                        let toutes = toutes_les_fenetres(pont, uc, application);
+                        laisser_tourner_n(pont, uc, &toutes, 6);
+                        image = None;
+                    }
+                }
             }
         }
     }
@@ -779,7 +874,8 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     let capture = std::env::var("IPART_NATIVE_CAPTURE").ok();
     let points = std::env::var("IPART_NATIVE_TOUCHE").map(|t| lire_points(&t)).unwrap_or_default();
     let en_direct = std::env::var_os("IPART_NATIVE_FENETRE").is_some();
-    if capture.is_none() && points.is_empty() && !en_direct {
+    let a_texte = std::env::var_os("IPART_NATIVE_TEXTE").is_some();
+    if capture.is_none() && points.is_empty() && !en_direct && !a_texte {
         return;
     }
     let Some(graphiques) = Graphiques::ouvrir(&pont, uc) else {
@@ -789,7 +885,7 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         let affichees = fenetres_affichees(&pont, uc, application);
         graphiques.capturer(&pont, uc, &affichees, chemin);
     }
-    if points.is_empty() && !en_direct {
+    if points.is_empty() && !en_direct && !a_texte {
         return;
     }
     for (rang, (x, y)) in points.into_iter().enumerate() {
@@ -822,14 +918,25 @@ pub fn inspecter(uc: &mut Nu<'static>) {
             graphiques.capturer(&pont, uc, &affichees, &format!("{chemin}-appui{rang}"));
         }
     }
+    if let Ok(texte) = std::env::var("IPART_NATIVE_TEXTE") {
+        for c in texte.chars() {
+            saisir_caractere(&pont, uc, application, c);
+        }
+        let fenetres = toutes_les_fenetres(&pont, uc, application);
+        laisser_tourner(&pont, uc, &fenetres);
+        if let Some(chemin) = &capture {
+            let affichees = fenetres_affichees(&pont, uc, application);
+            graphiques.capturer(&pont, uc, &affichees, &format!("{chemin}-texte"));
+        }
+    }
     if en_direct {
-        fenetre_en_direct(&pont, uc, application, &graphiques);
+        fenetre_en_direct(&pont, uc, application, &graphiques, capture.as_deref());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{lire_points, ordre_d_affichage, point_dans_fenetre, point_local, reduire};
+    use super::{action_clavier, lire_points, ordre_d_affichage, point_dans_fenetre, point_local, reduire, ActionClavier};
 
     #[test]
     fn les_fenetres_sont_superposees_par_niveau_sans_changer_l_ordre_des_egales() {
@@ -853,5 +960,14 @@ mod tests {
         assert_eq!(point_dans_fenetre(cadre, 50.0, 70.0), Some((40.0, 50.0)));
         assert_eq!(point_dans_fenetre(cadre, 5.0, 70.0), None);
         assert_eq!(point_local(cadre, 5.0, 70.0), (-5.0, 50.0));
+    }
+
+    #[test]
+    fn les_caracteres_clavier_deviennent_insertion_ou_effacement() {
+        assert_eq!(action_clavier('a'), Some(ActionClavier::Inserer("a".into())));
+        assert_eq!(action_clavier('\r'), Some(ActionClavier::Inserer("\n".into())));
+        assert_eq!(action_clavier('\u{8}'), Some(ActionClavier::Effacer));
+        assert_eq!(action_clavier('\u{7f}'), Some(ActionClavier::Effacer));
+        assert_eq!(action_clavier('\u{1b}'), None);
     }
 }
