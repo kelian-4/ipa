@@ -19,6 +19,9 @@ struct Calque {
     profondeur: f64,
     remplissage: Option<([u8; 3], f32)>,
     matrice: Option<MatriceCouleur>,
+    matrice_verre: Option<MatriceCouleur>,
+    flou: f64,
+    saturation: Option<f32>,
     enfants: Vec<Calque>,
 }
 
@@ -55,7 +58,7 @@ impl Calque {
     }
 
     fn particulier(&self) -> bool {
-        self.portail() || self.arriere_plan() || self.remplissage.is_some() || self.matrice.is_some() || self.enfants.iter().any(Calque::particulier)
+        self.portail() || self.arriere_plan() || self.remplissage.is_some() || self.matrice.is_some() || self.flou > 0.5 || self.enfants.iter().any(Calque::particulier)
     }
 
     fn formes(&self, origine: [f64; 2], sortie: &mut Vec<([f64; 4], f64)>) {
@@ -65,6 +68,19 @@ impl Calque {
                 sortie.push(([position[0], position[1], enfant.cadre[2], enfant.cadre[3]], enfant.rayon));
             }
             enfant.formes(position, sortie);
+        }
+    }
+
+    fn propager_matrice_verre(&mut self) {
+        let matrice_sdf = self.enfants.iter().find_map(|e| {
+            (e.nom == "CASDFLayer" && e.remplissage.is_none()).then_some(e.matrice).flatten()
+        });
+        if let Some(m) = matrice_sdf {
+            for enfant in &mut self.enfants {
+                if enfant.arriere_plan() && enfant.filtres.iter().any(|f| f == "glassBackground") && enfant.matrice_verre.is_none() {
+                    enfant.matrice_verre = Some(m);
+                }
+            }
         }
     }
 }
@@ -80,6 +96,16 @@ fn lire_binaire(uc: &mut Nu<'static>, adresse: u64, taille: usize) -> Option<Vec
 fn texte_de(pont: &Pont, uc: &mut Nu<'static>, objet: u64, message: &str) -> String {
     let valeur = pont.envoyer(uc, objet, message, &[]);
     pont.chaine(uc, valeur).unwrap_or_default()
+}
+
+fn nombre_filtre(pont: &Pont, uc: &mut Nu<'static>, filtre: u64, cle: &str) -> Option<f64> {
+    let cle = pont.chaine_ns(uc, cle);
+    let valeur = pont.envoyer(uc, filtre, "valueForKey:", &[cle]);
+    if valeur == 0 || !pont.repond(uc, valeur, "doubleValue") {
+        return None;
+    }
+    let v = pont.reel(uc, valeur, "doubleValue");
+    v.is_finite().then_some(v)
 }
 
 pub(super) fn teinte(pont: &Pont, uc: &mut Nu<'static>, couleur: u64) -> Option<([u8; 3], f32)> {
@@ -158,8 +184,16 @@ fn lire(pont: &Pont, uc: &mut Nu<'static>, adresse: u64, profondeur: usize, rest
     let filtres = pont.envoyer(uc, adresse, "filters", &[]);
     for filtre in pont.elements(uc, filtres) {
         let nom = texte_de(pont, uc, filtre, "name");
-        if nom == "vibrantColorMatrix" {
+        if nom == "vibrantColorMatrix" || nom == "colorMatrix" {
             calque.matrice = matrice(pont, uc, filtre);
+        } else if nom == "gaussianBlur" || nom == "variableBlur" {
+            if let Some(r) = nombre_filtre(pont, uc, filtre, "inputRadius") {
+                calque.flou = calque.flou.max(r);
+            }
+        } else if nom == "colorSaturate" {
+            if let Some(s) = nombre_filtre(pont, uc, filtre, "inputAmount") {
+                calque.saturation = Some(s as f32);
+            }
         }
         calque.filtres.push(nom);
     }
@@ -180,6 +214,7 @@ fn lire(pont: &Pont, uc: &mut Nu<'static>, adresse: u64, profondeur: usize, rest
     for enfant in pont.elements(uc, enfants) {
         calque.enfants.extend(lire(pont, uc, enfant, profondeur + 1, restants));
     }
+    calque.propager_matrice_verre();
     Some(calque)
 }
 
@@ -212,8 +247,15 @@ impl Composeur<'_> {
         }
         let rayon = if calque.rayon > 0.0 { calque.rayon } else { rayon };
         if let Some((couleur, alpha)) = calque.remplissage {
+            let mut formes = Vec::new();
+            calque.formes(origine, &mut formes);
+            if formes.is_empty() {
+                formes.push(([origine[0], origine[1], calque.cadre[2], calque.cadre[3]], rayon));
+            }
             if let Some(mut toile) = cible.lire(uc) {
-                toile.rrect_alpha(origine[0], origine[1], calque.cadre[2], calque.cadre[3], rayon, couleur, alpha);
+                for ([x, y, w, h], r) in formes {
+                    toile.rrect_alpha(x, y, w, h, r, couleur, alpha);
+                }
                 uc.mem_write(cible.pixels, &toile.px).ok();
             }
             return;
@@ -222,15 +264,22 @@ impl Composeur<'_> {
             return;
         }
         if calque.arriere_plan() {
+            let mut formes = Vec::new();
+            calque.formes(origine, &mut formes);
+            if formes.is_empty() {
+                formes.push(([origine[0], origine[1], calque.cadre[2], calque.cadre[3]], rayon));
+            }
             if calque.filtres.iter().any(|f| f == "glassBackground") {
-                let mut formes = Vec::new();
-                calque.formes(origine, &mut formes);
-                if formes.is_empty() {
-                    formes.push(([origine[0], origine[1], calque.cadre[2], calque.cadre[3]], rayon));
-                }
                 if let Some(mut toile) = cible.lire(uc) {
                     for ([x, y, w, h], r) in formes {
-                        toile.glass(x, y, w, h, r, calque.teinte);
+                        toile.glass_avec_matrice(x, y, w, h, r, calque.teinte, calque.matrice_verre.as_ref());
+                    }
+                    uc.mem_write(cible.pixels, &toile.px).ok();
+                }
+            } else if calque.flou > 0.0 || calque.matrice.is_some() || calque.teinte.is_some() {
+                if let Some(mut toile) = cible.lire(uc) {
+                    for ([x, y, w, h], r) in formes {
+                        toile.flou_arriere_plan(x, y, w, h, r, calque.flou, calque.saturation, calque.teinte, calque.matrice.as_ref());
                     }
                     uc.mem_write(cible.pixels, &toile.px).ok();
                 }
@@ -240,8 +289,21 @@ impl Composeur<'_> {
         if let Some(matrice) = &calque.matrice {
             uc.mem_write(self.hors_champ.pixels, &vec![0u8; self.hors_champ.taille as usize]).ok();
             self.rendre(uc, calque, origine, self.hors_champ);
-            if let (Some(source), Some(mut toile)) = (self.hors_champ.lire(uc), cible.lire(uc)) {
+            if let (Some(mut source), Some(mut toile)) = (self.hors_champ.lire(uc), cible.lire(uc)) {
+                if calque.flou > 0.5 {
+                    source.flouter_en_place(calque.flou);
+                }
                 toile.poser_avec_matrice(&source, matrice);
+                uc.mem_write(cible.pixels, &toile.px).ok();
+            }
+            return;
+        }
+        if calque.flou > 0.5 {
+            uc.mem_write(self.hors_champ.pixels, &vec![0u8; self.hors_champ.taille as usize]).ok();
+            self.rendre(uc, calque, origine, self.hors_champ);
+            if let (Some(mut source), Some(mut toile)) = (self.hors_champ.lire(uc), cible.lire(uc)) {
+                source.flouter_en_place(calque.flou);
+                toile.composer_sur(&source);
                 uc.mem_write(cible.pixels, &toile.px).ok();
             }
             return;
@@ -318,7 +380,20 @@ mod tests {
     fn un_ecran_entier_garde_son_ordre() {
         let fond = calque("CALayer", [400.0, 800.0], vec![]);
         let barre = calque("CALayer", [400.0, 800.0], vec![calque("CABackdropLayer", [300.0, 50.0], vec![])]);
-        let ecran = calque("CALayer", [400.0, 800.0], vec![fond, barre]);
-        assert!(!ecran.ordre_de_dessin()[0].contient_arriere_plan());
+        let racine = calque("CALayer", [400.0, 800.0], vec![fond, barre]);
+        assert!(!racine.ordre_de_dessin()[0].contient_arriere_plan());
+    }
+
+    #[test]
+    fn le_verre_recupere_la_matrice_de_son_frere_sdf() {
+        let mut fond = calque("CABackdropLayer", [320.0, 172.0], vec![]);
+        fond.filtres.push("glassBackground".into());
+        let mut sdf = calque("CASDFLayer", [320.0, 172.0], vec![]);
+        let mut m = [0f32; 20];
+        m[0] = 1.1;
+        sdf.matrice = Some(m);
+        let mut parent = calque("CALayer", [320.0, 172.0], vec![fond, sdf]);
+        parent.propager_matrice_verre();
+        assert_eq!(parent.enfants[0].matrice_verre, Some(m));
     }
 }

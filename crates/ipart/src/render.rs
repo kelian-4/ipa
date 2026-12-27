@@ -227,6 +227,66 @@ impl Canvas {
         (cx.max(0.0).powi(2) + cy.max(0.0).powi(2)).sqrt() + cx.max(cy).min(0.0) - r
     }
 
+    fn flouter_tampon(a: &mut [u8], bw: usize, bh: usize, canaux: usize, radius: i64) {
+        if radius <= 0 || bw == 0 || bh == 0 { return; }
+        let mut b = vec![0u8; a.len()];
+        let r = radius as isize;
+        for _ in 0..3 {
+            for by in 0..bh {
+                let mut sums = [0u32; 4];
+                let mut n = 0u32;
+                let init_hi = (r as usize).min(bw - 1);
+                for xx in 0..=init_hi {
+                    let i = (by * bw + xx) * canaux;
+                    for k in 0..canaux { sums[k] += a[i + k] as u32; }
+                    n += 1;
+                }
+                for bx in 0..bw {
+                    let o = (by * bw + bx) * canaux;
+                    for k in 0..canaux { b[o + k] = (sums[k] / n.max(1)) as u8; }
+                    let entrer = bx as isize + r + 1;
+                    if entrer >= 0 && (entrer as usize) < bw {
+                        let i = (by * bw + entrer as usize) * canaux;
+                        for k in 0..canaux { sums[k] += a[i + k] as u32; }
+                        n += 1;
+                    }
+                    let sortir = bx as isize - r;
+                    if sortir >= 0 && (sortir as usize) < bw {
+                        let i = (by * bw + sortir as usize) * canaux;
+                        for k in 0..canaux { sums[k] -= a[i + k] as u32; }
+                        n -= 1;
+                    }
+                }
+            }
+            for bx in 0..bw {
+                let mut sums = [0u32; 4];
+                let mut n = 0u32;
+                let init_hi = (r as usize).min(bh - 1);
+                for yy in 0..=init_hi {
+                    let i = (yy * bw + bx) * canaux;
+                    for k in 0..canaux { sums[k] += b[i + k] as u32; }
+                    n += 1;
+                }
+                for by in 0..bh {
+                    let o = (by * bw + bx) * canaux;
+                    for k in 0..canaux { a[o + k] = (sums[k] / n.max(1)) as u8; }
+                    let entrer = by as isize + r + 1;
+                    if entrer >= 0 && (entrer as usize) < bh {
+                        let i = (entrer as usize * bw + bx) * canaux;
+                        for k in 0..canaux { sums[k] += b[i + k] as u32; }
+                        n += 1;
+                    }
+                    let sortir = by as isize - r;
+                    if sortir >= 0 && (sortir as usize) < bh {
+                        let i = (sortir as usize * bw + bx) * canaux;
+                        for k in 0..canaux { sums[k] -= b[i + k] as u32; }
+                        n -= 1;
+                    }
+                }
+            }
+        }
+    }
+
     fn blurred_copy(&self, x0: i64, y0: i64, x1: i64, y1: i64, radius: i64) -> Vec<u8> {
         let (bw, bh) = ((x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
         let mut a = vec![0u8; bw * bh * 3];
@@ -238,34 +298,25 @@ impl Canvas {
                 a[(by * bw + bx) * 3..(by * bw + bx) * 3 + 3].copy_from_slice(&self.px[i..i + 3]);
             }
         }
-        let mut b = a.clone();
-        for _ in 0..3 {
-            for by in 0..bh {
-                for bx in 0..bw {
-                    for k in 0..3 {
-                        let (mut sum, mut n) = (0u32, 0u32);
-                        for d in -radius..=radius {
-                            let xx = bx as i64 + d;
-                            if xx >= 0 && (xx as usize) < bw { sum += a[(by * bw + xx as usize) * 3 + k] as u32; n += 1; }
-                        }
-                        b[(by * bw + bx) * 3 + k] = (sum / n.max(1)) as u8;
-                    }
-                }
-            }
-            for by in 0..bh {
-                for bx in 0..bw {
-                    for k in 0..3 {
-                        let (mut sum, mut n) = (0u32, 0u32);
-                        for d in -radius..=radius {
-                            let yy = by as i64 + d;
-                            if yy >= 0 && (yy as usize) < bh { sum += b[(yy as usize * bw + bx) * 3 + k] as u32; n += 1; }
-                        }
-                        a[(by * bw + bx) * 3 + k] = (sum / n.max(1)) as u8;
-                    }
-                }
-            }
-        }
+        Self::flouter_tampon(&mut a, bw, bh, 3, radius);
         a
+    }
+
+    pub fn flouter_en_place(&mut self, rayon_points: f64) {
+        let radius = ((rayon_points * self.scale as f64 * 0.6).round() as i64).clamp(0, 60);
+        if radius == 0 { return; }
+        Self::flouter_tampon(&mut self.px, self.w, self.h, 4, radius);
+    }
+
+    pub fn composer_sur(&mut self, source: &Canvas) {
+        for (fond, pixel) in self.px.chunks_exact_mut(4).zip(source.px.chunks_exact(4)) {
+            if pixel[3] == 0 { continue; }
+            let a = pixel[3] as f32 / 255.0;
+            for k in 0..3 {
+                fond[k] = (pixel[k] as f32 + fond[k] as f32 * (1.0 - a)).clamp(0.0, 255.0).round() as u8;
+            }
+            fond[3] = (pixel[3] as f32 + fond[3] as f32 * (1.0 - a)).clamp(0.0, 255.0).round() as u8;
+        }
     }
 
     pub fn poser_avec_matrice(&mut self, source: &Canvas, m: &MatriceCouleur) {
@@ -280,7 +331,52 @@ impl Canvas {
         }
     }
 
+    pub fn flou_arriere_plan(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, rayon_flou: f64, saturation: Option<f32>, teinte: Option<([u8; 3], f32)>, matrice: Option<&MatriceCouleur>) {
+        if w <= 0.0 || h <= 0.0 { return; }
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let bx0 = (x0.floor() as i64).clamp(0, self.w as i64);
+        let by0 = (y0.floor() as i64).clamp(0, self.h as i64);
+        let bx1 = (x1.ceil() as i64).clamp(0, self.w as i64);
+        let by1 = (y1.ceil() as i64).clamp(0, self.h as i64);
+        if bx1 <= bx0 || by1 <= by0 { return; }
+        let radius = ((rayon_flou * s * 0.6).round() as i64).clamp(0, 60);
+        let blur = self.blurred_copy(bx0, by0, bx1, by1, radius);
+        let bw = (bx1 - bx0) as usize;
+        for py in by0..by1 {
+            for px in bx0..bx1 {
+                if let Some(cl) = self.clip { if px < cl[0] || py < cl[1] || px >= cl[2] || py >= cl[3] { continue; } }
+                let d = Self::sdf_rrect(px as f64 + 0.5, py as f64 + 0.5, x0, y0, x1, y1, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0) as f32;
+                if cov <= 0.0 { continue; }
+                let i = ((py - by0) as usize * bw + (px - bx0) as usize) * 3;
+                let mut c = [blur[i] as f32, blur[i + 1] as f32, blur[i + 2] as f32];
+                if let Some(sat) = saturation {
+                    let lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                    for v in c.iter_mut() { *v = (lum + (*v - lum) * sat).clamp(0.0, 255.0); }
+                }
+                if let Some(m) = matrice {
+                    let e = [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0];
+                    for k in 0..3 {
+                        c[k] = ((m[k * 5] * e[0] + m[k * 5 + 1] * e[1] + m[k * 5 + 2] * e[2] + m[k * 5 + 3] * e[3] + m[k * 5 + 4]).clamp(0.0, 1.0)) * 255.0;
+                    }
+                }
+                if let Some((tc, ta)) = teinte {
+                    for k in 0..3 { c[k] = c[k] * (1.0 - ta) + tc[k] as f32 * ta; }
+                }
+                let o = (py as usize * self.w + px as usize) * 4;
+                for k in 0..3 { self.px[o + k] = (self.px[o + k] as f32 * (1.0 - cov) + c[k] * cov).round() as u8; }
+            }
+        }
+    }
+
     pub fn glass(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, tint: Option<([u8; 3], f32)>) {
+        self.glass_avec_matrice(x, y, w, h, r, tint, None);
+    }
+
+    pub fn glass_avec_matrice(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, tint: Option<([u8; 3], f32)>, matrice: Option<&MatriceCouleur>) {
+        if w <= 0.0 || h <= 0.0 { return; }
         let s = self.scale as f64;
         let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
         let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
@@ -310,8 +406,15 @@ impl Canvas {
                 let sy = (fy + vy / vl * pull - by0 as f64).clamp(0.0, bh as f64 - 1.0) as usize;
                 let i = (sy * bw + sx) * 3;
                 let mut c = [blur[i] as f32, blur[i + 1] as f32, blur[i + 2] as f32];
-                let lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-                for v in c.iter_mut() { *v = (lum + (*v - lum) * 1.5).clamp(0.0, 255.0); }
+                if let Some(m) = matrice {
+                    let e = [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0];
+                    for k in 0..3 {
+                        c[k] = ((m[k * 5] * e[0] + m[k * 5 + 1] * e[1] + m[k * 5 + 2] * e[2] + m[k * 5 + 3] * e[3] + m[k * 5 + 4]).clamp(0.0, 1.0)) * 255.0;
+                    }
+                } else {
+                    let lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                    for v in c.iter_mut() { *v = (lum + (*v - lum) * 1.5).clamp(0.0, 255.0); }
+                }
                 let (tc, ta) = tint.unwrap_or(([255, 255, 255], 0.22));
                 for k in 0..3 { c[k] = c[k] * (1.0 - ta) + tc[k] as f32 * ta; }
                 let nx = (fx - cx) / ((x1 - x0) / 2.0).max(1.0);
@@ -792,5 +895,40 @@ mod tests {
         if std::process::Command::new("fc-match").arg("--version").output().is_err() { return; }
         let file = fontconfig_match("Family That Does Not Exist,sans-serif", &[]).expect("fontconfig fallback");
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn le_flou_arriere_plan_floute_et_teinte_sans_debordre() {
+        let mut cv = Canvas::new(80, 80, 1.0);
+        for y in 0..80 { for x in 0..40 { let i = (y * 80 + x) * 4; cv.px[i..i + 3].copy_from_slice(&[0, 0, 0]); } }
+        cv.flou_arriere_plan(20.0, 20.0, 40.0, 40.0, 8.0, 10.0, Some(1.0), Some(([255, 255, 255], 0.2)), None);
+        let dedans = pixel(&cv, 39, 40);
+        assert!(dedans[0] > 40 && dedans[0] < 230, "{dedans:?}");
+        assert_eq!(pixel(&cv, 5, 5), [0, 0, 0]);
+        assert_eq!(pixel(&cv, 75, 5), [255, 255, 255]);
+    }
+
+    #[test]
+    fn le_verre_avec_matrice_applique_la_transformation_couleur() {
+        let mut cv = Canvas::new(80, 80, 1.0);
+        for y in 0..80 { for x in 0..80 { let i = (y * 80 + x) * 4; cv.px[i..i + 3].copy_from_slice(&[100, 100, 100]); } }
+        let mut rouge = [0f32; 20];
+        rouge[4] = 1.0;
+        rouge[18] = 1.0;
+        cv.glass_avec_matrice(10.0, 10.0, 60.0, 60.0, 10.0, Some(([0, 0, 0], 0.0)), Some(&rouge));
+        let centre = pixel(&cv, 40, 40);
+        assert!(centre[0] > 200 && centre[1] < 30 && centre[2] < 30, "{centre:?}");
+    }
+
+    #[test]
+    fn le_flou_en_place_et_la_composition_adoucissent_un_calque() {
+        let mut fond = Canvas::new(40, 40, 1.0);
+        let mut calque = Canvas { w: 40, h: 40, px: vec![0; 40 * 40 * 4], scale: 1.0, clip: None };
+        for y in 15..25 { for x in 15..25 { let i = (y * 40 + x) * 4; calque.px[i..i + 4].copy_from_slice(&[0, 0, 0, 255]); } }
+        calque.flouter_en_place(4.0);
+        fond.composer_sur(&calque);
+        let bord = pixel(&fond, 13, 20);
+        assert!(bord[0] < 250 && bord[0] > 50, "{bord:?}");
+        assert_eq!(pixel(&fond, 0, 0), [255, 255, 255]);
     }
 }

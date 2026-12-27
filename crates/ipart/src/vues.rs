@@ -86,13 +86,19 @@ impl Pont {
     }
 
     fn envoyer_reel(&self, uc: &mut Nu<'static>, cible: u64, message: &str, valeur: f64) -> u64 {
+        self.envoyer_reel_args(uc, cible, message, valeur, &[])
+    }
+
+    fn envoyer_reel_args(&self, uc: &mut Nu<'static>, cible: u64, message: &str, valeur: f64, arguments: &[u64]) -> u64 {
         if cible == 0 {
             return 0;
         }
         let pointeur = self.texte(uc, message);
         let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
         uc.reg_write(R::D0, valeur.to_bits()).ok();
-        self.appeler(uc, self.message, &[cible, selecteur])
+        let mut tous = vec![cible, selecteur];
+        tous.extend_from_slice(arguments);
+        self.appeler(uc, self.message, &tous)
     }
 
     fn envoyer_point(&self, uc: &mut Nu<'static>, cible: u64, message: &str, x: f64, y: f64, arguments: &[u64]) -> u64 {
@@ -204,6 +210,16 @@ fn regler_scene(pont: &Pont, uc: &mut Nu<'static>, scene: u64) {
         pont.poser_quatre_reels(uc, reglages, "setSafeAreaInsetsPortrait:", crate::profil::actif().marges_sures);
     } else {
         println!("[vues] marges sûres non acceptées par les réglages de scène");
+    }
+    let hauteur_barre = crate::profil::actif().marges_sures[0];
+    if pont.repond(uc, reglages, "setDefaultStatusBarHeight:forOrientation:") {
+        pont.envoyer_reel_args(uc, reglages, "setDefaultStatusBarHeight:forOrientation:", hauteur_barre, &[1]);
+    }
+    if pont.repond(uc, reglages, "setStatusBarHeight:") {
+        pont.envoyer_reel(uc, reglages, "setStatusBarHeight:", hauteur_barre);
+    }
+    if pont.repond(uc, reglages, "setStatusBarDisabled:") {
+        pont.envoyer(uc, reglages, "setStatusBarDisabled:", &[0]);
     }
     for (message, valeur) in [("setForeground:", 1), ("setInterfaceOrientation:", 1), ("setDeviceOrientation:", 1), ("setUserInterfaceStyle:", 1)] {
         if pont.repond(uc, reglages, message) {
@@ -340,6 +356,217 @@ fn dessiner_calques(pont: &Pont, uc: &mut Nu<'static>, calque: u64, restants: &m
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BatterieHote {
+    capacite: i64,
+    etat: i64,
+}
+
+fn lire_batterie_dans(dossier: &std::path::Path) -> Option<BatterieHote> {
+    let entrees = std::fs::read_dir(dossier).ok()?;
+    for entree in entrees.flatten() {
+        let chemin = entree.path();
+        let genre = std::fs::read_to_string(chemin.join("type")).unwrap_or_default();
+        if genre.trim() != "Battery" {
+            continue;
+        }
+        let capacite: i64 = std::fs::read_to_string(chemin.join("capacity")).ok()?.trim().parse().ok()?;
+        let statut = std::fs::read_to_string(chemin.join("status")).unwrap_or_default();
+        let etat = match statut.trim() {
+            "Charging" => 1,
+            "Full" => 2,
+            _ => 0,
+        };
+        return Some(BatterieHote { capacite: capacite.clamp(0, 100), etat });
+    }
+    None
+}
+
+fn lire_wifi_dans(dossier_net: &std::path::Path, proc_wireless: &std::path::Path) -> Option<i64> {
+    let entrees = std::fs::read_dir(dossier_net).ok()?;
+    let mut interface = None;
+    for entree in entrees.flatten() {
+        let chemin = entree.path();
+        if chemin.join("wireless").exists() {
+            let etat = std::fs::read_to_string(chemin.join("operstate")).unwrap_or_default();
+            if etat.trim() == "up" {
+                interface = entree.file_name().into_string().ok();
+                break;
+            }
+        }
+    }
+    let interface = interface?;
+    let barres = std::fs::read_to_string(proc_wireless)
+        .ok()
+        .and_then(|contenu| {
+            contenu.lines().find_map(|ligne| {
+                let (nom, reste) = ligne.split_once(':')?;
+                if nom.trim() != interface {
+                    return None;
+                }
+                let qualite: f64 = reste.split_whitespace().nth(1)?.trim_end_matches('.').parse().ok()?;
+                Some(((qualite / 70.0 * 3.0).round() as i64).clamp(1, 3))
+            })
+        })
+        .unwrap_or(3);
+    Some(barres)
+}
+
+fn style_barre_d_etat(style_ui: i64, sombre: bool) -> u64 {
+    match style_ui {
+        1 => 1,
+        3 => 2,
+        _ if sombre => 1,
+        _ => 2,
+    }
+}
+
+fn regler_echelle_calques(pont: &Pont, uc: &mut Nu<'static>, calque: u64, echelle: f64, restants: &mut usize) {
+    if calque == 0 || *restants == 0 {
+        return;
+    }
+    *restants -= 1;
+    pont.envoyer_reel(uc, calque, "setContentsScale:", echelle);
+    let enfants = pont.envoyer(uc, calque, "sublayers", &[]);
+    for enfant in pont.elements(uc, enfants) {
+        regler_echelle_calques(pont, uc, enfant, echelle, restants);
+    }
+}
+
+struct BarreDEtat {
+    vue: u64,
+    formateur: u64,
+}
+
+impl BarreDEtat {
+    fn creer(pont: &Pont, uc: &mut Nu<'static>) -> Option<BarreDEtat> {
+        let classe = pont.classe(uc, "_UIStatusBar");
+        if classe == 0 {
+            return None;
+        }
+        let allouee = pont.envoyer(uc, classe, "alloc", &[]);
+        let vue = pont.envoyer(uc, allouee, "initWithStyle:", &[2]);
+        if vue == 0 {
+            return None;
+        }
+        let profil = crate::profil::actif();
+        let largeur = profil.pixels.0 as f64 / profil.echelle;
+        let hauteur = profil.marges_sures[0];
+        pont.poser_quatre_reels(uc, vue, "setFrame:", [0.0, 0.0, largeur, hauteur]);
+        pont.envoyer(uc, vue, "setOrientation:", &[1]);
+        pont.envoyer_reel(uc, vue, "setContentScaleFactor:", profil.echelle);
+        let cls_fmt = pont.classe(uc, "NSDateFormatter");
+        let formateur = pont.envoyer(uc, cls_fmt, "new", &[]);
+        if formateur != 0 {
+            pont.envoyer(uc, formateur, "setDateStyle:", &[0]);
+            pont.envoyer(uc, formateur, "setTimeStyle:", &[1]);
+        }
+        Some(BarreDEtat { vue, formateur })
+    }
+
+    fn donnees(&self, pont: &Pont, uc: &mut Nu<'static>) -> u64 {
+        let cls_data = pont.classe(uc, "_UIStatusBarData");
+        let donnees = pont.envoyer(uc, cls_data, "new", &[]);
+        if donnees == 0 {
+            return 0;
+        }
+        if self.formateur != 0 {
+            let cls_date = pont.classe(uc, "NSDate");
+            let date = pont.envoyer(uc, cls_date, "date", &[]);
+            let texte = pont.envoyer(uc, self.formateur, "stringFromDate:", &[date]);
+            let cls_str = pont.classe(uc, "_UIStatusBarDataStringEntry");
+            let entree_heure = pont.envoyer(uc, cls_str, "entryWithStringValue:", &[texte]);
+            pont.envoyer(uc, donnees, "setTimeEntry:", &[entree_heure]);
+            pont.envoyer(uc, donnees, "setShortTimeEntry:", &[entree_heure]);
+        }
+        let cls_cell = pont.classe(uc, "_UIStatusBarDataCellularEntry");
+        if cls_cell != 0 {
+            let cell_off = pont.envoyer(uc, cls_cell, "disabledEntry", &[]);
+            pont.envoyer(uc, donnees, "setCellularEntry:", &[cell_off]);
+            pont.envoyer(uc, donnees, "setSecondaryCellularEntry:", &[cell_off]);
+        }
+        let cls_wifi = pont.classe(uc, "_UIStatusBarDataWifiEntry");
+        if cls_wifi != 0 {
+            if let Some(barres) = lire_wifi_dans(std::path::Path::new("/sys/class/net"), std::path::Path::new("/proc/net/wireless")) {
+                let wifi = pont.envoyer(uc, cls_wifi, "entry", &[]);
+                pont.envoyer(uc, wifi, "setStatus:", &[5]);
+                pont.envoyer(uc, wifi, "setType:", &[0]);
+                pont.envoyer(uc, wifi, "setDisplayValue:", &[barres as u64]);
+                pont.envoyer(uc, donnees, "setWifiEntry:", &[wifi]);
+            } else {
+                let wifi_off = pont.envoyer(uc, cls_wifi, "disabledEntry", &[]);
+                pont.envoyer(uc, donnees, "setWifiEntry:", &[wifi_off]);
+            }
+        }
+        let cls_bat = pont.classe(uc, "_UIStatusBarDataBatteryEntry");
+        if cls_bat != 0 {
+            if let Some(batterie) = lire_batterie_dans(std::path::Path::new("/sys/class/power_supply")) {
+                let bat = pont.envoyer(uc, cls_bat, "entry", &[]);
+                pont.envoyer(uc, bat, "setCapacity:", &[batterie.capacite as u64]);
+                pont.envoyer(uc, bat, "setState:", &[batterie.etat as u64]);
+                pont.envoyer(uc, donnees, "setMainBatteryEntry:", &[bat]);
+            } else {
+                let bat_off = pont.envoyer(uc, cls_bat, "disabledEntry", &[]);
+                pont.envoyer(uc, donnees, "setMainBatteryEntry:", &[bat_off]);
+            }
+        }
+        donnees
+    }
+
+    fn preparer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) -> Option<u64> {
+        let profil = crate::profil::actif();
+        let mut cadre = [0.0, 0.0, profil.pixels.0 as f64 / profil.echelle, profil.marges_sures[0]];
+        let mut style_ui = 0i64;
+        let mut sombre = false;
+        for &fenetre in fenetres.iter().rev() {
+            let scene = pont.envoyer(uc, fenetre, "windowScene", &[]);
+            if scene == 0 {
+                continue;
+            }
+            let traits = pont.envoyer(uc, fenetre, "traitCollection", &[]);
+            if traits != 0 && pont.repond(uc, traits, "userInterfaceStyle") {
+                sombre = pont.envoyer(uc, traits, "userInterfaceStyle", &[]) == 2;
+            }
+            let gestionnaire = if pont.repond(uc, scene, "statusBarManager") {
+                pont.envoyer(uc, scene, "statusBarManager", &[])
+            } else if pont.repond(uc, scene, "_statusBarManager") {
+                pont.envoyer(uc, scene, "_statusBarManager", &[])
+            } else {
+                0
+            };
+            if gestionnaire != 0 {
+                if pont.envoyer(uc, gestionnaire, "statusBarHidden", &[]) & 1 != 0 {
+                    return None;
+                }
+                style_ui = if pont.repond(uc, gestionnaire, "statusBarResolvedStyle") {
+                    pont.envoyer(uc, gestionnaire, "statusBarResolvedStyle", &[]) as i64
+                } else {
+                    pont.envoyer(uc, gestionnaire, "statusBarStyle", &[]) as i64
+                };
+                let c = pont.rectangle(uc, gestionnaire, "statusBarFrame");
+                if c[2] > 0.0 && c[3] > 0.0 && c.iter().all(|v| v.is_finite()) {
+                    cadre = c;
+                }
+                break;
+            }
+        }
+        let style = style_barre_d_etat(style_ui, sombre);
+        pont.envoyer(uc, self.vue, "setStyle:", &[style]);
+        pont.poser_quatre_reels(uc, self.vue, "setFrame:", cadre);
+        pont.envoyer(uc, self.vue, "setOrientation:", &[1]);
+        let donnees = self.donnees(pont, uc);
+        if donnees != 0 {
+            pont.envoyer(uc, self.vue, "updateWithData:", &[donnees]);
+        }
+        pont.envoyer(uc, self.vue, "setNeedsLayout", &[]);
+        pont.envoyer(uc, self.vue, "layoutIfNeeded", &[]);
+        let calque = pont.envoyer(uc, self.vue, "layer", &[]);
+        let mut restants = CALQUES_MAX;
+        regler_echelle_calques(pont, uc, calque, profil.echelle, &mut restants);
+        (calque != 0).then_some(calque)
+    }
+}
+
 struct Graphiques {
     contexte: u64,
     pixels: u64,
@@ -377,13 +604,22 @@ impl Graphiques {
         Some(Graphiques { contexte, pixels, taille, hors_champ: None })
     }
 
-    fn rendre(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) -> Option<crate::render::Canvas> {
+    fn rendre(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], barre: Option<&BarreDEtat>) -> Option<crate::render::Canvas> {
         uc.mem_write(self.pixels, &vec![0u8; self.taille as usize]).ok();
         for &fenetre in fenetres {
             if !pont.visible(uc, fenetre) {
                 continue;
             }
             let calque = pont.envoyer(uc, fenetre, "layer", &[]);
+            let mut restants = CALQUES_MAX;
+            dessiner_calques(pont, uc, calque, &mut restants);
+            if std::env::var_os("IPART_NATIVE_CALQUES").is_some() {
+                let mut restants = CALQUES_MAX;
+                decrire_calque(pont, uc, calque, 0, &mut restants);
+            }
+            composition::composer(pont, uc, self, self.hors_champ.as_deref()?, calque)?;
+        }
+        if let Some(calque) = barre.and_then(|b| b.preparer(pont, uc, fenetres)) {
             let mut restants = CALQUES_MAX;
             dessiner_calques(pont, uc, calque, &mut restants);
             if std::env::var_os("IPART_NATIVE_CALQUES").is_some() {
@@ -402,8 +638,8 @@ impl Graphiques {
         Some(crate::render::Canvas { w, h, px, scale: crate::profil::actif().echelle as f32, clip: None })
     }
 
-    fn capturer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], chemin: &str) {
-        let Some(toile) = self.rendre(pont, uc, fenetres) else {
+    fn capturer(&self, pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], barre: Option<&BarreDEtat>, chemin: &str) {
+        let Some(toile) = self.rendre(pont, uc, fenetres, barre) else {
             return;
         };
         let fichier = format!("{chemin}.png");
@@ -512,7 +748,7 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
     }
 }
 
-fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques, capture: Option<&str>) {
+fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphiques: &Graphiques, barre: Option<&BarreDEtat>, capture: Option<&str>) {
     use crate::host::{Driver, Input};
     let facteur = crate::profil::actif().echelle as usize;
     let (largeur, hauteur) = (crate::profil::actif().pixels.0 as usize, crate::profil::actif().pixels.1 as usize);
@@ -526,7 +762,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
     loop {
         if image.is_none() {
             let fenetres = fenetres_affichees(pont, uc, application);
-            image = graphiques.rendre(pont, uc, &fenetres).map(|t| reduire(&t.px, t.w, t.h, facteur));
+            image = graphiques.rendre(pont, uc, &fenetres, barre).map(|t| reduire(&t.px, t.w, t.h, facteur));
             if en_cours.is_none() {
                 use std::io::Write;
                 let repondeur = premier_repondeur(pont, uc, application);
@@ -541,7 +777,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
         let Some(entrees) = ecran.poll() else {
             if let Some(chemin) = capture {
                 let affichees = fenetres_affichees(pont, uc, application);
-                graphiques.capturer(pont, uc, &affichees, &format!("{chemin}-direct"));
+                graphiques.capturer(pont, uc, &affichees, barre, &format!("{chemin}-direct"));
             }
             return;
         };
@@ -881,9 +1117,10 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     let Some(graphiques) = Graphiques::ouvrir(&pont, uc) else {
         return;
     };
+    let barre = BarreDEtat::creer(&pont, uc);
     if let Some(chemin) = &capture {
         let affichees = fenetres_affichees(&pont, uc, application);
-        graphiques.capturer(&pont, uc, &affichees, chemin);
+        graphiques.capturer(&pont, uc, &affichees, barre.as_ref(), chemin);
     }
     if points.is_empty() && !en_direct && !a_texte {
         return;
@@ -915,7 +1152,7 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         }
         if let Some(chemin) = &capture {
             let affichees = fenetres_affichees(&pont, uc, application);
-            graphiques.capturer(&pont, uc, &affichees, &format!("{chemin}-appui{rang}"));
+            graphiques.capturer(&pont, uc, &affichees, barre.as_ref(), &format!("{chemin}-appui{rang}"));
         }
     }
     if let Ok(texte) = std::env::var("IPART_NATIVE_TEXTE") {
@@ -926,17 +1163,19 @@ pub fn inspecter(uc: &mut Nu<'static>) {
         laisser_tourner(&pont, uc, &fenetres);
         if let Some(chemin) = &capture {
             let affichees = fenetres_affichees(&pont, uc, application);
-            graphiques.capturer(&pont, uc, &affichees, &format!("{chemin}-texte"));
+            graphiques.capturer(&pont, uc, &affichees, barre.as_ref(), &format!("{chemin}-texte"));
         }
     }
     if en_direct {
-        fenetre_en_direct(&pont, uc, application, &graphiques, capture.as_deref());
+        fenetre_en_direct(&pont, uc, application, &graphiques, barre.as_ref(), capture.as_deref());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{action_clavier, lire_points, ordre_d_affichage, point_dans_fenetre, point_local, reduire, ActionClavier};
+    use super::{
+        action_clavier, lire_batterie_dans, lire_points, lire_wifi_dans, ordre_d_affichage, point_dans_fenetre, point_local, reduire, style_barre_d_etat, ActionClavier, BatterieHote,
+    };
 
     #[test]
     fn les_fenetres_sont_superposees_par_niveau_sans_changer_l_ordre_des_egales() {
@@ -969,5 +1208,35 @@ mod tests {
         assert_eq!(action_clavier('\u{8}'), Some(ActionClavier::Effacer));
         assert_eq!(action_clavier('\u{7f}'), Some(ActionClavier::Effacer));
         assert_eq!(action_clavier('\u{1b}'), None);
+    }
+
+    #[test]
+    fn le_style_de_barre_d_etat_suit_le_gestionnaire_et_l_apparence() {
+        assert_eq!(style_barre_d_etat(1, false), 1);
+        assert_eq!(style_barre_d_etat(3, true), 2);
+        assert_eq!(style_barre_d_etat(0, false), 2);
+        assert_eq!(style_barre_d_etat(0, true), 1);
+    }
+
+    #[test]
+    fn la_batterie_et_le_wifi_lisent_sysfs_sans_inventer_si_absents() {
+        let racine = std::env::temp_dir().join(format!("ipart-sysfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&racine);
+        std::fs::create_dir_all(&racine).unwrap();
+        assert_eq!(lire_batterie_dans(&racine), None);
+        assert_eq!(lire_wifi_dans(&racine, &racine.join("absent")), None);
+        let bat = racine.join("BAT0");
+        std::fs::create_dir_all(&bat).unwrap();
+        std::fs::write(bat.join("type"), "Battery\n").unwrap();
+        std::fs::write(bat.join("capacity"), "82\n").unwrap();
+        std::fs::write(bat.join("status"), "Charging\n").unwrap();
+        assert_eq!(lire_batterie_dans(&racine), Some(BatterieHote { capacite: 82, etat: 1 }));
+        let net = racine.join("net");
+        std::fs::create_dir_all(net.join("wlan0/wireless")).unwrap();
+        std::fs::write(net.join("wlan0/operstate"), "up\n").unwrap();
+        let proc_w = racine.join("wireless");
+        std::fs::write(&proc_w, "Inter-|\n face | status | link\n wlan0: 0000 50. -60. -256\n").unwrap();
+        assert_eq!(lire_wifi_dans(&net, &proc_w), Some(2));
+        let _ = std::fs::remove_dir_all(&racine);
     }
 }
