@@ -1,6 +1,6 @@
 # Passation : ipart (à lire en entier avant de toucher au code)
 
-Tu reprends pour la journée le moteur `ipart` (dépôt `kelian-4/ipa`), sur la machine de Kelian (NixOS, shell **fish**). Claude reprend le soir. Réponds à Kelian en français.
+Tu reprends pour la journée le moteur `ipart` (dépôt `kelian-4/ipa`), dans un environnement cloud (les commandes ci-dessous sont en bash). Le soir, Claude relit ton travail et peut te donner des instructions, que Kelian te transmettra. Réponds à Kelian en français.
 
 ## But
 
@@ -38,36 +38,42 @@ Petits commits, `git push -u origin gemini` souvent. Ne pousse ni sur `dev` ni s
 
 ## Mise en place
 
-```fish
-nix-shell
+Vérifie d'abord la machine : environ 15 Go de disque libre et au moins 8 Go de RAM. Si ce n'est pas le cas, dis-le à Kelian tout de suite au lieu de contourner.
+
+Sous Debian ou Ubuntu (liste non testée, `shell.nix` fait foi) :
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential cmake pkg-config clang libclang-dev llvm python3 openssl zstd libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxcb1-dev libxkbcommon-dev libwayland-dev fonts-dejavu xvfb
+command -v cargo || curl -sSf https://sh.rustup.rs | sh -s -- -y
 cargo build --release
 cargo test --release
 ```
 
-(`nix-shell` ouvre bash ; les lignes qui suivent sont en syntaxe fish : `nix-shell --run fish`.)
+Avec Nix : `nix-shell --run "cargo build --release"`.
 
 ## Données iOS
 
-L'archive chiffrée (cache dyld, `MobileNotes.app`, ressources système) est sur la branche `donnees-apps-systeme`. La clé privée `cle-privee.pem` est chez Kelian : demande-lui son chemin. Compter environ 15 Go de disque libre.
+L'archive chiffrée (cache dyld, `MobileNotes.app`, ressources système) est sur la branche `donnees-apps-systeme`. La clé privée `cle-privee.pem` est chez Kelian : demande-lui de te la fournir par le mécanisme de secrets de ton environnement, ou en fichier **hors du dépôt**. Ne l'affiche pas et ne la commite pas.
 
-```fish
-set cle /chemin/vers/cle-privee.pem
+```bash
+CLE=/chemin/hors/depot/cle-privee.pem
 mkdir -p ~/ios11/depot ~/ios11/x
 git -C ~/ios11/depot init -q
 git -C ~/ios11/depot fetch --depth=1 https://github.com/kelian-4/ipa donnees-apps-systeme
-git -C ~/ios11/depot cat-file blob FETCH_HEAD:cle.bin.enc >~/ios11/cle.bin.enc
-openssl pkeyutl -decrypt -inkey $cle -pkeyopt rsa_padding_mode:oaep -in ~/ios11/cle.bin.enc -out ~/ios11/cle.bin
-for p in (git -C ~/ios11/depot ls-tree -r --name-only FETCH_HEAD | string match '*part*' | sort)
-    git -C ~/ios11/depot cat-file blob FETCH_HEAD:$p
-end | openssl enc -d -aes-256-cbc -pbkdf2 -pass file:$HOME/ios11/cle.bin | zstd -dc | tar -x -C ~/ios11/x
+git -C ~/ios11/depot cat-file blob FETCH_HEAD:cle.bin.enc > ~/ios11/cle.bin.enc
+openssl pkeyutl -decrypt -inkey "$CLE" -pkeyopt rsa_padding_mode:oaep -in ~/ios11/cle.bin.enc -out ~/ios11/cle.bin
+for p in $(git -C ~/ios11/depot ls-tree -r --name-only FETCH_HEAD | grep part | sort); do
+  git -C ~/ios11/depot cat-file blob "FETCH_HEAD:$p"
+done | openssl enc -d -aes-256-cbc -pbkdf2 -pass file:$HOME/ios11/cle.bin | zstd -dc | tar -x -C ~/ios11/x
 ls ~/ios11/x
 ```
 
-On obtient `dyld/`, `os/` et `MobileNotes.app/` sous `~/ios11/x`.
+On obtient `dyld/`, `os/` et `MobileNotes.app/` sous `~/ios11/x`. Si le disque est juste, supprime `~/ios11/depot` après l'extraction.
 
-Pour régénérer l'archive (workflow de la branche `apps-systeme`, environ 25 min) :
+Pour régénérer l'archive (workflow de la branche `apps-systeme`, environ 25 à 45 min) :
 
-```fish
+```bash
 gh workflow run apps-systeme.yml -R kelian-4/ipa --ref apps-systeme -f device=iPhone12,1 -f apps="MobileNotes.app" -f avec_cache_dyld=true -f ressources="LEGER [A-Z]*"
 ```
 
@@ -75,22 +81,20 @@ Tout commit sur `apps-systeme` doit contenir `[skip ci]`, sinon il relance le wo
 
 ## Gamepad et Amber
 
-- Gamepad est dans le dépôt : `samples/Gamepad-unsigned.ipa`.
-- Amber n'est pas dans le dépôt (et ne doit pas y aller : il est public). Demande à Kelian le chemin de `Amber.ipa`.
+Les deux sont dans le dépôt, sous `samples/`.
 
-```fish
-env IPART_UNIMPL=1 target/release/ipart run samples/Gamepad-unsigned.ipa
-env IPART_UNIMPL=1 target/release/ipart run /chemin/vers/Amber.ipa
+```bash
+IPART_UNIMPL=1 target/release/ipart run samples/Gamepad-unsigned.ipa
+IPART_UNIMPL=1 target/release/ipart run samples/Amber.ipa
 ```
 
-Ces deux commandes servent de test de non-régression : « appels HLE » et aucune ligne `[unimpl]`.
+Ces deux commandes servent de test de non-régression : « appels HLE » et aucune ligne `[unimpl]`. `run` ouvre une fenêtre : sans écran, lance d'abord `Xvfb :95 &` puis `export DISPLAY=:95`.
 
 ## Lancer Notes
 
-```fish
-set x ~/ios11/x
-set d (mktemp -d)
-env IPART_APPAREIL=iPhone12,1 IPART_VFS_ROOT=$x/os IPART_VFS_DATA=$d IPART_NATIVE_DET=1 IPART_NATIVE_EXC=1 IPART_NATIVE_SECONDES=400 IPART_NATIVE_TOUCHE="207,832;133,509;38,70" IPART_NATIVE_CAPTURE=$PWD/notes target/release/ipart native-app $x/dyld/dyld_shared_cache_arm64e $x/MobileNotes.app/MobileNotes >notes.log 2>&1
+```bash
+x=~/ios11/x
+IPART_APPAREIL=iPhone12,1 IPART_VFS_ROOT=$x/os IPART_VFS_DATA=$(mktemp -d) IPART_NATIVE_DET=1 IPART_NATIVE_EXC=1 IPART_NATIVE_SECONDES=400 IPART_NATIVE_TOUCHE="207,832;133,509;38,70" IPART_NATIVE_CAPTURE=$PWD/notes target/release/ipart native-app $x/dyld/dyld_shared_cache_arm64e $x/MobileNotes.app/MobileNotes > notes.log 2>&1
 ```
 
 - Les trois appuis : « Continue » (bienvenue), « Not Now » (iCloud), retour vers « Folders ».
