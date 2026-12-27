@@ -14,6 +14,10 @@ pkgs.mkShell {
     python3
     llvmPackages.clang
     llvmPackages.libclang
+    llvmPackages.llvm
+    openssl
+    zstd
+    gh
   ];
 
   buildInputs = with pkgs; [
