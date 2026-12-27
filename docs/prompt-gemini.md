@@ -73,6 +73,18 @@ gh workflow run apps-systeme.yml -R kelian-4/ipa --ref apps-systeme -f device=iP
 
 Tout commit sur `apps-systeme` doit contenir `[skip ci]`, sinon il relance le workflow.
 
+## Gamepad et Amber
+
+- Gamepad est dans le dépôt : `samples/Gamepad-unsigned.ipa`.
+- Amber n'est pas dans le dépôt (et ne doit pas y aller : il est public). Demande à Kelian le chemin de `Amber.ipa`.
+
+```fish
+env IPART_UNIMPL=1 target/release/ipart run samples/Gamepad-unsigned.ipa
+env IPART_UNIMPL=1 target/release/ipart run /chemin/vers/Amber.ipa
+```
+
+Ces deux commandes servent de test de non-régression : « appels HLE » et aucune ligne `[unimpl]`.
+
 ## Lancer Notes
 
 ```fish
