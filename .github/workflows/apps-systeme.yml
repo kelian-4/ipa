@@ -96,7 +96,7 @@ jobs:
                 sudo rsync -a --prune-empty-dirs \
                   --include='*/' \
                   --include='*.momd/***' --include='*.mom' --include='*.omo' \
-                  --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
+                  --include='*.bitmap' --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
                   --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' --include='*.artwork' \
                   --include='*.json' --include='*.ttf' --include='*.otf' --include='*.ttc' \
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
@@ -110,7 +110,7 @@ jobs:
                 sudo rsync -a --prune-empty-dirs \
                   --include='*/' \
                   --include='*.momd/***' --include='*.mom' \
-                  --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
+                  --include='*.bitmap' --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
                   --include='*.nib/***' --include='*.storyboardc/***' --include='*.json' \
                   --exclude='*' "$f/" "../apps-systeme/os/$rel/"
               done
