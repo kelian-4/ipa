@@ -244,6 +244,7 @@ fn bind_image(uc: &mut Unicorn<'static, Host>, m: &MachO, slide: u64, st: &mut B
 
 pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event>, exe_path: &str) -> Result<Unicorn<'static, Host>, Box<dyn std::error::Error>> {
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, Host { trace, events, ..Host::default() })?;
+    uc.get_data_mut().objc.uik.paysage = crate::orientation::paysage_du_paquet(exe_path);
     if m.is_arm64e() || fws.iter().any(|f| f.is_arm64e()) {
         uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     }

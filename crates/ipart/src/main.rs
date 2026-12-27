@@ -16,6 +16,7 @@ mod render;
 mod car;
 mod res;
 mod symboles_libres;
+mod orientation;
 mod native;
 mod ports;
 mod boucles;
@@ -261,7 +262,8 @@ fn main() {
 }
 
 fn dims(sys: &emu::Host) -> (usize, usize) {
-    if sys.objc.uik.pad_view != 0 { (844, 390) } else { (390, 844) }
+    let [w, h] = orientation::ecran(sys.objc.uik.paysage);
+    (w as usize, h as usize)
 }
 
 fn keyboard_type(items: &[(usize, ui::UiItem)], field: usize) -> u64 {
@@ -289,7 +291,8 @@ fn key_allowed(kb: u64, c: char) -> bool {
 
 fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) {
     use host::{Driver, Input};
-    let (mut w, mut h) = (390usize, 844usize);
+    let [l0, h0] = orientation::ecran(orientation::paysage_du_paquet(exe_path));
+    let (mut w, mut h) = (l0 as usize, h0 as usize);
     let mut drv = host::X11Driver::new("ipart");
     drv.resize(w, h).unwrap_or_else(|e| { eprintln!("fenêtre impossible: {e}"); exit(1) });
     let mut uc = emu::start(m, fws, false, Vec::new(), exe_path).unwrap_or_else(|e| { eprintln!("erreur d'exécution: {e}"); exit(1) });

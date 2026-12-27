@@ -2,8 +2,6 @@ use crate::hle::{rd_u64, Action, Uc};
 use std::collections::HashMap;
 use unicorn_engine::RegisterARM64 as R;
 
-pub const SCREEN: [f64; 2] = [844.0, 390.0];
-
 #[derive(Clone, Debug)]
 pub enum Op {
     Fill(Vec<(f64, f64)>, [u8; 4]),
@@ -29,6 +27,22 @@ pub struct UiKit {
     pub ctx: u64,
     pub touch: HashMap<u64, (u8, f64, f64)>,
     pub cur_touch: u64,
+    pub paysage: bool,
+    pub make: u64,
+    pub fond: Option<[u8; 4]>,
+    pub transparent: bool,
+}
+
+fn ecran(uc: &Uc) -> [f64; 2] { crate::orientation::ecran(uc.get_data().objc.uik.paysage) }
+
+pub fn creer_vue(uc: &mut Uc) -> Action {
+    let (make, ctx, ptr) = { let u = &uc.get_data().objc.uik; (u.make, u.ctx, u.rep_ptr) };
+    Action::Call { target: make, args: [ctx, 0, 0, 0, 0, 0], x8: 0, x20: ptr, then: Some(made) }
+}
+
+pub fn orientation_recue(uc: &mut Uc) -> Action {
+    if let Some(paysage) = crate::orientation::paysage_selon_masque(crate::hle::x(uc, 0)) { uc.get_data_mut().objc.uik.paysage = paysage; }
+    creer_vue(uc)
 }
 
 fn dreg(uc: &Uc, r: R) -> f64 { f64::from_bits(uc.reg_read(r).unwrap_or(0)) }
@@ -44,6 +58,20 @@ fn set_rect_ret(uc: &mut Uc, r: [f64; 4]) {
 pub fn msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: &str) -> Option<Action> {
     let key = format!("{}[{anc} {sel}] ({cn})", if class_side { "+" } else { "-" });
     if !uc.get_data_mut().objc.uik.seen.contains(&key) { uc.get_data_mut().objc.uik.seen.push(key.clone()); if std::env::var("IPART_UIK").is_ok() { eprintln!("[uikit] {key}"); } }
+    if recv != 0 && recv == uc.get_data().objc.uik.pad_view {
+        match sel {
+            "setBackgroundColor:" => {
+                let couleur = crate::hle::x(uc, 2);
+                uc.get_data_mut().objc.uik.fond = rgba_of(uc, couleur);
+                return Some(Action::Void);
+            }
+            "setOpaque:" => {
+                uc.get_data_mut().objc.uik.transparent = crate::hle::x(uc, 2) & 1 == 0;
+                return Some(Action::Void);
+            }
+            _ => {}
+        }
+    }
     if let Some(a) = draw_msg(uc, recv, cn, anc, class_side, sel) { return Some(a); }
     if cn == "UITouch" && !class_side {
         let (ph, x, y) = uc.get_data_mut().objc.uik.touch.get(&recv).copied().unwrap_or((0, 0.0, 0.0));
@@ -85,7 +113,8 @@ pub fn msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: &
                 Action::Void
             }
             "frame" | "bounds" => {
-                let r = uc.get_data_mut().objc.uik.frames.get(&recv).copied().unwrap_or([0.0, 0.0, SCREEN[0], SCREEN[1]]);
+                let taille = ecran(uc);
+                let r = uc.get_data_mut().objc.uik.frames.get(&recv).copied().unwrap_or([0.0, 0.0, taille[0], taille[1]]);
                 let r = if sel == "bounds" { [0.0, 0.0, r[2], r[3]] } else { r };
                 set_rect_ret(uc, r);
                 Action::Void
@@ -100,7 +129,8 @@ pub fn msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: &
 pub fn made(uc: &mut Uc) -> Action {
     let view = crate::hle::x(uc, 0);
     uc.get_data_mut().objc.uik.pad_view = view;
-    uc.get_data_mut().objc.uik.frames.insert(view, [0.0, 0.0, SCREEN[0], SCREEN[1]]);
+    let [largeur, hauteur] = ecran(uc);
+    uc.get_data_mut().objc.uik.frames.insert(view, [0.0, 0.0, largeur, hauteur]);
     update_then_draw(uc, view)
 }
 
@@ -117,7 +147,8 @@ pub fn draw(uc: &mut Uc, view: u64) -> Action {
     let imp = crate::objc::find_method_pub(uc, class, "drawRect:");
     let Some(imp) = imp else { return drawn(uc) };
     let sel = crate::objc::sel_ptr_pub(uc, "drawRect:");
-    set_rect_ret(uc, [0.0, 0.0, SCREEN[0], SCREEN[1]]);
+    let [largeur, hauteur] = ecran(uc);
+    set_rect_ret(uc, [0.0, 0.0, largeur, hauteur]);
     Action::Call { target: imp, args: [view, sel, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(drawn) }
 }
 
@@ -344,8 +375,17 @@ pub fn touch(uc: &mut Uc, phase: u8, x: f64, y: f64) -> Action {
     }
 }
 
+fn fond_de_vue(fond: Option<[u8; 4]>, transparent: bool) -> Option<[u8; 4]> {
+    fond.or((!transparent).then_some([0, 0, 0, 255]))
+}
+
 pub fn drawn(uc: &mut Uc) -> Action {
-    let ops = uc.get_data_mut().objc.uik.ops.clone();
+    let [largeur, hauteur] = ecran(uc);
+    let mut ops = uc.get_data_mut().objc.uik.ops.clone();
+    let (fond, transparent) = { let u = &uc.get_data().objc.uik; (u.fond, u.transparent) };
+    if let Some(couleur) = fond_de_vue(fond, transparent) {
+        ops.insert(0, Op::Fill(vec![(0.0, 0.0), (largeur, 0.0), (largeur, hauteur), (0.0, hauteur)], couleur));
+    }
     if std::env::var("IPART_UIK").is_ok() { eprintln!("[uikit] ops={} {:?}", ops.len(), ops.iter().take(6).collect::<Vec<_>>()); }
     for (_, it) in uc.get_data_mut().ui_items.iter_mut().rev() {
         if let crate::ui::UiItem::Leaf(n) = it { if n.kind == "PadSurface" { n.pad = ops; break; } }
@@ -361,4 +401,16 @@ fn text_style(uc: &mut Uc, pairs: &[(u64, u64)]) -> (f64, [u8; 4]) {
         if let Some(c) = uc.get_data_mut().objc.uik.colors.get(v) { col = *c; }
     }
     (size, col)
+}
+
+#[cfg(test)]
+mod tests_fond {
+    use super::*;
+
+    #[test]
+    fn une_vue_opaque_sans_couleur_est_noire_et_une_vue_transparente_laisse_voir() {
+        assert_eq!(fond_de_vue(None, false), Some([0, 0, 0, 255]));
+        assert_eq!(fond_de_vue(None, true), None);
+        assert_eq!(fond_de_vue(Some([1, 2, 3, 255]), false), Some([1, 2, 3, 255]));
+    }
 }

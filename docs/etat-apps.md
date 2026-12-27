@@ -135,3 +135,10 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Boucles de travail : un réveil `NOTE_WL_SYNC_WAKE` ne libère qu'un fil qui attend sur la même boucle. Avant cela, « Not Now » bloquait le fil principal.
 - La barre de « All On My iPhone » porte « Edit » : pour une collection, l'app ne pose pas `additionalOverflowItems`. Le menu « … » est posé pour un dossier (lu dans le code de l'app, pas encore vérifié à l'écran).
 - Diagnostics : `IPART_NATIVE_BARRES`, `IPART_NATIVE_VALEURS`, `IPART_NATIVE_METHODES`, `IPART_NATIVE_APRES`, `IPART_NATIVE_ATTENTES`, `IPART_NATIVE_CALQUES`, `IPART_NATIVE_REGS`.
+
+## Écran en mode `run` et `gui`
+
+- La taille vient du profil d'appareil ; le paysage seulement si l'app ne déclare que des orientations paysage ou si son délégué le demande (`application:supportedInterfaceOrientationsForWindow:`).
+- Le fond d'une vue UIKit enveloppée suit `backgroundColor` et `opaque` ; une vue opaque sans couleur reste noire.
+- Non vérifié : l'écran de jeu de Gamepad après connexion (il faut un appairage que le serveur d'essai ne reproduit pas).
+- Restes : un seul `UIViewRepresentable` est créé ; la barre d'onglets surligne toujours le premier onglet, seul parcouru.

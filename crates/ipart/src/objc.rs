@@ -332,6 +332,16 @@ fn app_class_named(uc: &mut Uc, name: &str) -> Option<u64> {
     uc.get_data_mut().objc.classes.iter().find(|(_, i)| i.name == name).map(|(a, _)| *a)
 }
 
+pub fn demander_orientation(uc: &mut Uc) -> Option<Action> {
+    const SELECTEUR: &str = "application:supportedInterfaceOrientationsForWindow:";
+    let mut classes: Vec<u64> = uc.get_data().objc.classes.keys().copied().collect();
+    classes.sort_unstable();
+    let (classe, imp) = classes.into_iter().find_map(|c| find_method(uc, c, SELECTEUR, false).map(|imp| (c, imp)))?;
+    let delegue = alloc_instance(uc, classe);
+    let sel = sel_ptr(uc, SELECTEUR);
+    Some(Action::Call { target: imp, args: [delegue, sel, 0, 0, 0, 0], x8: 0, x20: 0, then: Some(crate::uikit::orientation_recue) })
+}
+
 pub fn ui_application_main(uc: &mut Uc) -> Action {
     let name = crate::foundation::str_of(uc, x(uc, 3)).unwrap_or_default();
     let class = match app_class_named(uc, &name) { Some(c) => c, None => return Action::Ret(0) };

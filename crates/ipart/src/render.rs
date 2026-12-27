@@ -758,7 +758,6 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
     let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
     if let Some(pad) = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "PadSurface" => Some(n.pad.clone()), _ => None }) {
-        for p in cv.px.chunks_mut(4) { p[0] = 0; p[1] = 0; p[2] = 0; }
         for op in &pad {
             match op {
                 crate::uikit::Op::Fill(pts, c) => cv.poly(pts, *c),
@@ -768,7 +767,8 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
         }
     }
     let m = lay.measure(&tree, w as f64, &st);
-    let y = if tabs.is_empty() { ((h as f64 - m.1) / 2.0).max(40.0) } else { 59.0 };
+    let marges = if w < h { crate::profil::actif().marges_sures } else { [0.0; 4] };
+    let y = if tabs.is_empty() { marges[0] + ((h as f64 - marges[0] - marges[2] - m.1) / 2.0).max(0.0) } else { marges[0] };
     lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);
     if !tabs.is_empty() {
         let (bar_h, inset, bottom) = (62.0, 21.0, 25.0);

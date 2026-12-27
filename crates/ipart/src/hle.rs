@@ -2314,8 +2314,9 @@ fn eval_next(uc: &mut Uc) -> Action {
                 if std::env::var("IPART_UIK").is_ok() { let d: Vec<u64> = (0..12).map(|i| rd_u64(uc, ptr + 8 * i)).collect(); eprintln!("[uik-self] {ptr:#x} {d:x?}"); }
                 { let ctx = alloc(uc, 512, 16); let u = &mut uc.get_data_mut().objc.uik; u.upd = upd; u.rep_ptr = ptr; u.ctx = ctx; }
                 if make != 0 && uc.get_data_mut().objc.uik.pad_view == 0 {
-                    let ctx = uc.get_data_mut().objc.uik.ctx;
-                    return Action::Call { target: make, args: [ctx, 0, 0, 0, 0, 0], x8: 0, x20: ptr, then: Some(crate::uikit::made) };
+                    uc.get_data_mut().objc.uik.make = make;
+                    if let Some(demande) = crate::objc::demander_orientation(uc) { return demande; }
+                    return crate::uikit::creer_vue(uc);
                 }
                 let v = uc.get_data_mut().objc.uik.pad_view;
                 if v != 0 { return crate::uikit::update_then_draw(uc, v); }

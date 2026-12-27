@@ -425,8 +425,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s7SwiftUI13GeometryProxyV4sizeSo6CGSizeVvg" => |uc| {
-            uc.reg_write(R::D0, 390f64.to_bits()).ok();
-            uc.reg_write(R::D1, 844f64.to_bits()).ok();
+            let [largeur, hauteur] = crate::orientation::ecran(uc.get_data().objc.uik.paysage);
+            uc.reg_write(R::D0, largeur.to_bits()).ok();
+            uc.reg_write(R::D1, hauteur.to_bits()).ok();
             Action::Void
         },
         "_$s7SwiftUI13GeometryProxyV14safeAreaInsetsAA04EdgeG0Vvg" => |uc| {
