@@ -85,6 +85,29 @@ impl Pont {
         self.appeler(uc, self.message, &[cible, selecteur]);
     }
 
+    fn envoyer_reel(&self, uc: &mut Nu<'static>, cible: u64, message: &str, valeur: f64) -> u64 {
+        if cible == 0 {
+            return 0;
+        }
+        let pointeur = self.texte(uc, message);
+        let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
+        uc.reg_write(R::D0, valeur.to_bits()).ok();
+        self.appeler(uc, self.message, &[cible, selecteur])
+    }
+
+    fn envoyer_point(&self, uc: &mut Nu<'static>, cible: u64, message: &str, x: f64, y: f64, arguments: &[u64]) -> u64 {
+        if cible == 0 {
+            return 0;
+        }
+        let pointeur = self.texte(uc, message);
+        let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
+        uc.reg_write(R::D0, x.to_bits()).ok();
+        uc.reg_write(R::D1, y.to_bits()).ok();
+        let mut tous = vec![cible, selecteur];
+        tous.extend_from_slice(arguments);
+        self.appeler(uc, self.message, &tous)
+    }
+
     fn repond(&self, uc: &mut Nu<'static>, cible: u64, nom: &str) -> bool {
         let pointeur = self.texte(uc, nom);
         let selecteur = self.appeler(uc, self.selecteur, &[pointeur]);
@@ -421,6 +444,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
         return;
     }
     let mut image = None;
+    let mut en_cours: Option<Toucher> = None;
     loop {
         if image.is_none() {
             let fenetres = fenetres_affichees(pont, uc, application);
@@ -434,20 +458,43 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
             return;
         };
         for entree in entrees {
-            if let Input::Up(x, y) = entree {
-                let fenetres = fenetres_affichees(pont, uc, application);
-                if !appuyer(pont, uc, &fenetres, x, y) {
-                    println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
+            match entree {
+                Input::Down(x, y) => {
+                    let fenetres = fenetres_affichees(pont, uc, application);
+                    en_cours = Toucher::commencer(pont, uc, application, &fenetres, x, y);
+                    if en_cours.is_none() {
+                        println!("[appui] ({x}, {y}) : aucune vue sous ce point");
+                    } else {
+                        laisser_tourner_n(pont, uc, &fenetres, TOURS_ENTRE_PHASES);
+                        image = None;
+                    }
                 }
-                laisser_tourner(pont, uc, &fenetres);
-                image = None;
+                Input::Move(x, y) => {
+                    if let Some(toucher) = &en_cours {
+                        toucher.deplacer(pont, uc, application, x, y);
+                        let fenetres = fenetres_affichees(pont, uc, application);
+                        laisser_tourner_n(pont, uc, &fenetres, 1);
+                        image = None;
+                    }
+                }
+                Input::Up(x, y) => {
+                    if let Some(toucher) = en_cours.take() {
+                        toucher.terminer(pont, uc, application, x, y);
+                        let fenetres = fenetres_affichees(pont, uc, application);
+                        laisser_tourner(pont, uc, &fenetres);
+                        image = None;
+                    }
+                }
+                Input::Char(_) => {}
             }
         }
     }
 }
 
-const APPUI_TERMINE: u64 = 1 << 6;
-const ACTION_PRINCIPALE: u64 = 1 << 13;
+const PHASE_DEBUT: u64 = 0;
+const PHASE_DEPLACEMENT: u64 = 1;
+const PHASE_FIN: u64 = 3;
+const TOURS_ENTRE_PHASES: usize = 2;
 const TOURS_APRES_APPUI: usize = 60;
 const TICS_PAR_IMAGE: u64 = 400_000;
 
@@ -455,13 +502,31 @@ fn lire_points(texte: &str) -> Vec<(f64, f64)> {
     texte.split(';').filter_map(|p| p.split_once(',')).filter_map(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))).collect()
 }
 
+fn point_dans_fenetre(cadre: [f64; 4], x: f64, y: f64) -> Option<(f64, f64)> {
+    let dans_x = x >= cadre[0] && x <= cadre[0] + cadre[2];
+    let dans_y = y >= cadre[1] && y <= cadre[1] + cadre[3];
+    (dans_x && dans_y).then_some((x - cadre[0], y - cadre[1]))
+}
+
+fn point_local(cadre: [f64; 4], x: f64, y: f64) -> (f64, f64) {
+    (x - cadre[0], y - cadre[1])
+}
+
 fn viser(pont: &Pont, uc: &mut Nu<'static>, fenetre: u64, x: f64, y: f64) -> u64 {
-    uc.reg_write(R::D0, x.to_bits()).ok();
-    uc.reg_write(R::D1, y.to_bits()).ok();
-    pont.envoyer(uc, fenetre, "hitTest:withEvent:", &[0])
+    pont.envoyer_point(uc, fenetre, "hitTest:withEvent:", x, y, &[0])
+}
+
+fn horodatage(pont: &Pont, uc: &mut Nu<'static>) -> f64 {
+    let classe = pont.classe(uc, "NSProcessInfo");
+    let info = pont.envoyer(uc, classe, "processInfo", &[]);
+    pont.reel(uc, info, "systemUptime")
 }
 
 fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
+    laisser_tourner_n(pont, uc, fenetres, TOURS_APRES_APPUI);
+}
+
+fn laisser_tourner_n(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], tours: usize) {
     const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     let lancer = uc.get_data().cache.find_export(FONDATION, "_CFRunLoopRunInMode");
     let mode = uc.get_data().cache.find_export(FONDATION, "_kCFRunLoopDefaultMode");
@@ -470,7 +535,7 @@ fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
     };
     let mode = crate::native::lire_mot(uc, mode);
     let transaction = pont.classe(uc, "CATransaction");
-    for _ in 0..TOURS_APRES_APPUI {
+    for _ in 0..tours {
         uc.get_data_mut().ticks += TICS_PAR_IMAGE;
         crate::native::sonner_les_minuteries(uc);
         pont.envoyer(uc, transaction, "flush", &[]);
@@ -482,48 +547,114 @@ fn laisser_tourner(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64]) {
     }
 }
 
-fn appuyer(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], x: f64, y: f64) -> bool {
-    let classe_controle = pont.classe(uc, "UIControl");
-    let classe_action = pont.classe(uc, "_UIAlertControllerActionView");
-    for &fenetre in fenetres.iter().rev() {
-        let mut vue = viser(pont, uc, fenetre, x, y);
-        while vue != 0 {
-            let nom = pont.nom_de(uc, vue);
-            println!("[appui] ({x}, {y}) vue {nom}");
-            if pont.envoyer(uc, vue, "isKindOfClass:", &[classe_controle]) & 1 != 0 {
-                pont.envoyer(uc, vue, "sendActionsForControlEvents:", &[APPUI_TERMINE | ACTION_PRINCIPALE]);
-                return true;
-            }
-            if pont.envoyer(uc, vue, "isKindOfClass:", &[classe_action]) & 1 != 0 {
-                let alerte = pont.envoyer(uc, vue, "alertController", &[]);
-                let action = pont.envoyer(uc, vue, "action", &[]);
-                pont.envoyer(uc, alerte, "_dismissWithAction:", &[action]);
-                return true;
-            }
-            if selectionner_cellule(pont, uc, vue) {
-                return true;
-            }
-            vue = pont.envoyer(uc, vue, "superview", &[]);
-        }
-    }
-    false
+struct Toucher {
+    cadre: [f64; 4],
+    objet: u64,
+    evenement: u64,
 }
 
-fn selectionner_cellule(pont: &Pont, uc: &mut Nu<'static>, cellule: u64) -> bool {
-    let classe = pont.classe(uc, "UICollectionViewCell");
-    if pont.envoyer(uc, cellule, "isKindOfClass:", &[classe]) & 1 == 0 {
+impl Toucher {
+    fn commencer(pont: &Pont, uc: &mut Nu<'static>, application: u64, fenetres: &[u64], x: f64, y: f64) -> Option<Toucher> {
+        let mut trouve = None;
+        for &fenetre in fenetres.iter().rev() {
+            let cadre = pont.rectangle(uc, fenetre, "frame");
+            let Some((lx, ly)) = point_dans_fenetre(cadre, x, y) else {
+                continue;
+            };
+            let vue = viser(pont, uc, fenetre, lx, ly);
+            if vue != 0 {
+                trouve = Some((fenetre, cadre, lx, ly, vue));
+                break;
+            }
+        }
+        let (fenetre, cadre, lx, ly, vue) = trouve?;
+        let nom = pont.nom_de(uc, vue);
+        println!("[appui] ({x}, {y}) fenêtre {fenetre:#x} vue {nom}");
+        let mut evenement = if pont.repond(uc, application, "_touchesEventForWindow:") {
+            pont.envoyer(uc, application, "_touchesEventForWindow:", &[fenetre])
+        } else {
+            0
+        };
+        if evenement == 0 {
+            let classe = pont.classe(uc, "UITouchesEvent");
+            let alloue = pont.envoyer(uc, classe, "alloc", &[]);
+            evenement = pont.envoyer(uc, alloue, "_init", &[]);
+        }
+        if evenement == 0 {
+            return None;
+        }
+        let classe = pont.classe(uc, "UITouch");
+        let alloue = pont.envoyer(uc, classe, "alloc", &[]);
+        let objet = pont.envoyer(uc, alloue, "init", &[]);
+        if objet == 0 {
+            return None;
+        }
+        let instant = horodatage(pont, uc);
+        pont.envoyer(uc, objet, "setWindow:", &[fenetre]);
+        if pont.repond(uc, objet, "_setWindowServerHitTestWindow:") {
+            pont.envoyer(uc, objet, "_setWindowServerHitTestWindow:", &[fenetre]);
+        }
+        pont.envoyer(uc, objet, "setView:", &[vue]);
+        if pont.repond(uc, objet, "_setResponder:") && pont.envoyer(uc, objet, "_responder", &[]) == 0 {
+            pont.envoyer(uc, objet, "_setResponder:", &[vue]);
+        }
+        pont.envoyer_point(uc, objet, "_setLocationInWindow:resetPrevious:", lx, ly, &[1]);
+        pont.envoyer(uc, objet, "setTapCount:", &[1]);
+        pont.envoyer_reel(uc, objet, "setTimestamp:", instant);
+        if pont.repond(uc, objet, "setInitialTouchTimestamp:") {
+            pont.envoyer_reel(uc, objet, "setInitialTouchTimestamp:", instant);
+        }
+        for (message, valeur) in [("_setPathIndex:", 1), ("_setPathIdentity:", 1), ("_setType:", 0), ("_setIsFirstTouchForView:", 1)] {
+            if pont.repond(uc, objet, message) {
+                pont.envoyer(uc, objet, message, &[valeur]);
+            }
+        }
+        pont.envoyer(uc, objet, "setPhase:", &[PHASE_DEBUT]);
+        if pont.repond(uc, evenement, "_clearTouches") {
+            pont.envoyer(uc, evenement, "_clearTouches", &[]);
+        }
+        if pont.repond(uc, evenement, "_setTimestamp:") {
+            pont.envoyer_reel(uc, evenement, "_setTimestamp:", instant);
+        }
+        if pont.repond(uc, evenement, "_addGestureRecognizersFromContainer:toTouch:") {
+            pont.envoyer(uc, evenement, "_addGestureRecognizersFromContainer:toTouch:", &[vue, objet]);
+        }
+        pont.envoyer(uc, evenement, "_addTouch:forDelayedDelivery:", &[objet, 0]);
+        pont.envoyer(uc, application, "sendEvent:", &[evenement]);
+        Some(Toucher { cadre, objet, evenement })
+    }
+
+    fn envoyer_phase(&self, pont: &Pont, uc: &mut Nu<'static>, application: u64, phase: u64, x: f64, y: f64) {
+        uc.get_data_mut().ticks += TICS_PAR_IMAGE;
+        let instant = horodatage(pont, uc);
+        let (lx, ly) = point_local(self.cadre, x, y);
+        pont.envoyer_point(uc, self.objet, "_setLocationInWindow:resetPrevious:", lx, ly, &[0]);
+        pont.envoyer_reel(uc, self.objet, "setTimestamp:", instant);
+        pont.envoyer(uc, self.objet, "setPhase:", &[phase]);
+        if pont.repond(uc, self.evenement, "_setTimestamp:") {
+            pont.envoyer_reel(uc, self.evenement, "_setTimestamp:", instant);
+        }
+        pont.envoyer(uc, application, "sendEvent:", &[self.evenement]);
+    }
+
+    fn deplacer(&self, pont: &Pont, uc: &mut Nu<'static>, application: u64, x: f64, y: f64) {
+        self.envoyer_phase(pont, uc, application, PHASE_DEPLACEMENT, x, y);
+    }
+
+    fn terminer(self, pont: &Pont, uc: &mut Nu<'static>, application: u64, x: f64, y: f64) {
+        self.envoyer_phase(pont, uc, application, PHASE_FIN, x, y);
+        if pont.repond(uc, self.evenement, "_clearTouches") {
+            pont.envoyer(uc, self.evenement, "_clearTouches", &[]);
+        }
+    }
+}
+
+fn appuyer(pont: &Pont, uc: &mut Nu<'static>, application: u64, fenetres: &[u64], x: f64, y: f64) -> bool {
+    let Some(toucher) = Toucher::commencer(pont, uc, application, fenetres, x, y) else {
         return false;
-    }
-    let classe = pont.classe(uc, "UICollectionView");
-    let mut liste = pont.envoyer(uc, cellule, "superview", &[]);
-    while liste != 0 && pont.envoyer(uc, liste, "isKindOfClass:", &[classe]) & 1 == 0 {
-        liste = pont.envoyer(uc, liste, "superview", &[]);
-    }
-    let chemin = pont.envoyer(uc, liste, "indexPathForCell:", &[cellule]);
-    if chemin == 0 || !pont.repond(uc, liste, "_userSelectItemAtIndexPath:") {
-        return false;
-    }
-    pont.envoyer(uc, liste, "_userSelectItemAtIndexPath:", &[chemin]);
+    };
+    laisser_tourner_n(pont, uc, fenetres, TOURS_ENTRE_PHASES);
+    toucher.terminer(pont, uc, application, x, y);
     true
 }
 
@@ -663,9 +794,10 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     }
     for (rang, (x, y)) in points.into_iter().enumerate() {
         let fenetres = fenetres_affichees(&pont, uc, application);
-        if !appuyer(&pont, uc, &fenetres, x, y) {
-            println!("[appui] ({x}, {y}) : aucun contrôle sous ce point");
+        if !appuyer(&pont, uc, application, &fenetres, x, y) {
+            println!("[appui] ({x}, {y}) : aucune vue sous ce point");
         }
+        let fenetres = toutes_les_fenetres(&pont, uc, application);
         laisser_tourner(&pont, uc, &fenetres);
         let fenetres = toutes_les_fenetres(&pont, uc, application);
         if std::env::var_os("IPART_NATIVE_APRES").is_some() {
@@ -697,7 +829,7 @@ pub fn inspecter(uc: &mut Nu<'static>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{lire_points, ordre_d_affichage, reduire};
+    use super::{lire_points, ordre_d_affichage, point_dans_fenetre, point_local, reduire};
 
     #[test]
     fn les_fenetres_sont_superposees_par_niveau_sans_changer_l_ordre_des_egales() {
@@ -713,5 +845,13 @@ mod tests {
     #[test]
     fn les_points_d_appui_sont_lus_en_ignorant_les_entrees_invalides() {
         assert_eq!(lire_points("362,820; 10.5 , 20;x,1;7"), vec![(362.0, 820.0), (10.5, 20.0)]);
+    }
+
+    #[test]
+    fn le_point_est_converti_dans_le_repere_de_la_fenetre() {
+        let cadre = [10.0, 20.0, 414.0, 896.0];
+        assert_eq!(point_dans_fenetre(cadre, 50.0, 70.0), Some((40.0, 50.0)));
+        assert_eq!(point_dans_fenetre(cadre, 5.0, 70.0), None);
+        assert_eq!(point_local(cadre, 5.0, 70.0), (-5.0, 50.0));
     }
 }

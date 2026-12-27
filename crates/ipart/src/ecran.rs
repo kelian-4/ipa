@@ -109,6 +109,10 @@ const METHODES: &[(&str, Reponse)] = &[
     ("-[CADisplay isSupported]", |uc| entier(uc, 1)),
     ("-[CADisplay allowsVirtualModes]", |uc| entier(uc, 0)),
     ("-[CADisplay supportsVariableFrameDuration]", |uc| entier(uc, 0)),
+    ("-[CADisplay isForceFixedRateLinksEnabled]", |uc| entier(uc, 0)),
+    ("-[CADisplay preferredModeWithCriteria:]", |uc| { let v = uc.get_data().ecran.mode; entier(uc, v) }),
+    ("-[CADisplay minimumLogicalScale]", |uc| nombre(uc, profil::actif().echelle)),
+    ("-[CADisplay maximumLogicalScale]", |uc| nombre(uc, profil::actif().echelle)),
     ("-[CADisplay hardwareRefreshRate]", |uc| nombre(uc, IMAGES_PAR_SECONDE)),
     ("-[CADisplay heartbeatRate]", |uc| nombre(uc, IMAGES_PAR_SECONDE)),
     ("-[CADisplay minimumFrameDuration]", |uc| nombre(uc, 1.0 / IMAGES_PAR_SECONDE)),
@@ -174,5 +178,19 @@ pub fn installer(uc: &mut Nu<'_>) {
     uc.get_data_mut().ecran = Ecran { ecran, mode, ecrans, modes, nom, appareil, orientation };
     for &(symbole, reponse) in METHODES {
         interpose(uc, QUARTZ, symbole, reponse);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::METHODES;
+    use std::collections::HashSet;
+
+    #[test]
+    fn les_methodes_d_ecran_sont_uniques_et_couvrent_la_cadence_fixe() {
+        let noms: Vec<&str> = METHODES.iter().map(|(n, _)| *n).collect();
+        let uniques: HashSet<&str> = noms.iter().copied().collect();
+        assert_eq!(noms.len(), uniques.len());
+        assert!(uniques.contains("-[CADisplay isForceFixedRateLinksEnabled]"));
     }
 }
