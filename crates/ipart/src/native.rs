@@ -56,6 +56,7 @@ pub struct NativeHost {
     pub exe_guest: String,
     pub demandes: Vec<u64>,
     pub fils: Vec<Fil>,
+    pub prochain_fil: u64,
     pub courant: usize,
     pub reprise_stub: u64,
     pub travailleur: u64,
@@ -208,7 +209,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], prochain_fil: 1, courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -1559,6 +1560,7 @@ use crate::boucles::{Effet, TAILLE_EVENEMENT};
 
 pub struct Fil {
     regs: [u64; 31],
+    flottants: [u64; 8],
     sp: u64,
     pc: u64,
     nzcv: u64,
@@ -1570,6 +1572,7 @@ pub struct Fil {
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
+const FLOTTANTS: [R; 8] = [R::D8, R::D9, R::D10, R::D11, R::D12, R::D13, R::D14, R::D15];
 
 const MACH_ENVOI: u64 = 1;
 const MACH_RECEPTION: u64 = 2;
@@ -1584,6 +1587,44 @@ const TSD_A_GARDER: [u64; 5] = [0, 1, 3, 4, 7];
 const PILE_FIL: u64 = 0x20_0000;
 const FILS_MAX: u64 = 400;
 
+fn fil_vide(tsd: u64, fini: bool) -> Fil {
+    Fil { regs: [0; 31], flottants: [0; 8], sp: 0, pc: 0, nzcv: 0, tsd, bloque: None, fini, boucle: None, zone: None }
+}
+
+fn fils_actifs(fils: &[Fil]) -> u64 {
+    fils.iter().filter(|f| !f.fini).count() as u64
+}
+
+fn placer_fil(fils: &mut Vec<Fil>, fil: Fil) -> usize {
+    if let Some(i) = fils.iter().enumerate().skip(1).find_map(|(i, f)| f.fini.then_some(i)) {
+        fils[i] = fil;
+        i
+    } else {
+        fils.push(fil);
+        fils.len() - 1
+    }
+}
+
+fn fil_suivant_pret(fils: &[Fil], courant: usize) -> Option<usize> {
+    let n = fils.len();
+    for d in 1..=n {
+        let i = (courant + d) % n;
+        if i != courant && !fils[i].fini && fils[i].bloque.is_none() {
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub fn port_du_fil_courant(uc: &Nu<'_>) -> Option<u64> {
+    let tsd = uc.reg_read(R::TPIDRRO_EL0).ok()?;
+    if tsd == 0 {
+        return None;
+    }
+    let port = mot(uc, tsd + TSD_MACH_THREAD_SELF * 8, 8);
+    (port != 0).then_some(port)
+}
+
 pub fn demander_fil(uc: &mut Nu<'_>, nombre: u64, priorite: u64) {
     let h = uc.get_data_mut();
     for _ in 0..nombre.min(64) {
@@ -1596,8 +1637,13 @@ fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
     for (v, r) in regs.iter_mut().zip(REGISTRES) {
         *v = uc.reg_read(r).unwrap_or(0);
     }
+    let mut flottants = [0u64; 8];
+    for (v, r) in flottants.iter_mut().zip(FLOTTANTS) {
+        *v = uc.reg_read(r).unwrap_or(0);
+    }
     Fil {
         regs,
+        flottants,
         sp: uc.reg_read(R::SP).unwrap_or(0),
         pc: uc.reg_read(R::PC).unwrap_or(0),
         nzcv: uc.reg_read(R::NZCV).unwrap_or(0),
@@ -1611,6 +1657,9 @@ fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
 
 fn charger(uc: &mut Nu<'_>, f: &Fil) {
     for (r, v) in REGISTRES.into_iter().zip(f.regs.iter()) {
+        uc.reg_write(r, *v).ok();
+    }
+    for (r, v) in FLOTTANTS.into_iter().zip(f.flottants.iter()) {
         uc.reg_write(r, *v).ok();
     }
     uc.reg_write(R::SP, f.sp).ok();
@@ -1641,6 +1690,11 @@ fn structure_de_fil(copie: &mut [u8], ancien_tsd: u64, tsd: u64, decalage_port: 
 }
 
 fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
+    if fils_actifs(&uc.get_data().fils) >= FILS_MAX {
+        println!("[fil] plafond de {FILS_MAX} fils atteint");
+        uc.emu_stop().ok();
+        return None;
+    }
     let travailleur = uc.get_data().travailleur;
     let stub = uc.get_data().reprise_stub;
     let (pile, tsd) = match uc.get_data_mut().zones_libres.pop() {
@@ -1649,18 +1703,14 @@ fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
     };
     let mut copie = vec![0u8; PTHREAD_TAILLE];
     uc.mem_read(TSD_BASE - PTHREAD_TSD, &mut copie).ok();
-    let numero = uc.get_data().fils.len() as u64;
-    if numero >= FILS_MAX {
-        println!("[fil] plafond de {FILS_MAX} fils atteint");
-        uc.emu_stop().ok();
-        return None;
-    }
+    let numero = uc.get_data().prochain_fil;
+    uc.get_data_mut().prochain_fil += 1;
     structure_de_fil(&mut copie, TSD_BASE, tsd, 0x100 * numero);
     uc.mem_write(tsd - PTHREAD_TSD, &copie).ok();
     let mut regs = [0u64; 31];
     regs[0] = priorite;
     regs[30] = stub;
-    Some(Fil { regs, sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)) })
+    Some(Fil { regs, flottants: [0; 8], sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)) })
 }
 
 fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
@@ -1679,20 +1729,13 @@ fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
 
 fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
     let h = uc.get_data();
-    let n = h.fils.len();
-    let courant = h.courant;
-    for d in 1..=n {
-        let i = (courant + d) % n;
-        if i != courant && !h.fils[i].fini && h.fils[i].bloque.is_none() {
-            return Some(i);
-        }
+    if let Some(i) = fil_suivant_pret(&h.fils, h.courant) {
+        return Some(i);
     }
     if !h.demandes.is_empty() && preparer_travailleur(uc) {
         let priorite = uc.get_data_mut().demandes.remove(0);
         let f = creer_fil(uc, priorite)?;
-        let h = uc.get_data_mut();
-        h.fils.push(f);
-        return Some(h.fils.len() - 1);
+        return Some(placer_fil(&mut uc.get_data_mut().fils, f));
     }
     let travailleur = uc.get_data().cache.find_symbol("/usr/lib/system/libdispatch.dylib", "__dispatch_workloop_worker_thread")?;
     if uc.get_data().reprise_stub == 0 {
@@ -1717,9 +1760,7 @@ fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
     f.pc = travailleur;
     f.regs[..3].copy_from_slice(&[tampon, tampon + 8, tampon + 16]);
     f.boucle = Some(tampon);
-    let h = uc.get_data_mut();
-    h.fils.push(f);
-    Some(h.fils.len() - 1)
+    Some(placer_fil(&mut uc.get_data_mut().fils, f))
 }
 
 fn lire_evenement(uc: &Nu<'_>, adresse: u64) -> [u8; TAILLE_EVENEMENT] {
@@ -1784,7 +1825,7 @@ fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
     }
     uc.get_data_mut().fils[c] = f;
     uc.get_data_mut().courant = vers;
-    let cible = std::mem::replace(&mut uc.get_data_mut().fils[vers], Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: 0, bloque: None, fini: true, boucle: None, zone: None });
+    let cible = std::mem::replace(&mut uc.get_data_mut().fils[vers], fil_vide(0, true));
     if uc.get_data().log {
         eprintln!("[fil] bascule {c} -> {vers} pc={:#x}", cible.pc);
     }
@@ -1794,8 +1835,7 @@ fn basculer(uc: &mut Nu<'_>, vers: usize, bloque: Option<u64>, fini: bool) {
 
 fn initialiser_fils(uc: &mut Nu<'_>) {
     if uc.get_data().fils.is_empty() {
-        let f = Fil { regs: [0; 31], sp: 0, pc: 0, nzcv: 0, tsd: TSD_BASE, bloque: None, fini: false, boucle: None, zone: None };
-        uc.get_data_mut().fils.push(f);
+        uc.get_data_mut().fils.push(fil_vide(TSD_BASE, false));
         uc.get_data_mut().courant = 0;
     }
 }
@@ -1959,6 +1999,10 @@ pub fn mach_msg2(uc: &mut Nu<'_>) {
     }
     if options & MACH_DELAI != 0 {
         crate::kernel::done(uc, MACH_RCV_DELAI);
+        initialiser_fils(uc);
+        if let Some(vers) = choisir_suivant(uc) {
+            basculer(uc, vers, None, false);
+        }
         return;
     }
     initialiser_fils(uc);
@@ -2444,6 +2488,29 @@ mod tests_fils {
         assert_eq!(c[case(43)..case(43) + 8], [0; 8]);
         assert_eq!(u64::from_le_bytes(c[..8].try_into().unwrap()) ^ cle, tsd - PTHREAD_TSD);
         assert_eq!(u64::from_le_bytes(c[soi..soi + 8].try_into().unwrap()), tsd - PTHREAD_TSD);
+    }
+
+    #[test]
+    fn les_emplacements_des_fils_termines_sont_reutilises() {
+        let mut fils = vec![fil_vide(TSD_BASE, false), fil_vide(0x1000, true), fil_vide(0x2000, false)];
+        assert_eq!(fils_actifs(&fils), 2);
+        let idx = placer_fil(&mut fils, fil_vide(0x3000, false));
+        assert_eq!(idx, 1);
+        assert_eq!(fils.len(), 3);
+        assert_eq!(fils[1].tsd, 0x3000);
+        assert_eq!(fils_actifs(&fils), 3);
+        let idx2 = placer_fil(&mut fils, fil_vide(0x4000, false));
+        assert_eq!(idx2, 3);
+        assert_eq!(fils.len(), 4);
+    }
+
+    #[test]
+    fn le_fil_principal_cede_aux_fils_prets() {
+        let mut attente = fil_vide(0x1000, false);
+        attente.bloque = Some(0x1234);
+        let fils = vec![fil_vide(TSD_BASE, false), fil_vide(0x2000, true), attente, fil_vide(0x3000, false)];
+        assert_eq!(fil_suivant_pret(&fils, 0), Some(3));
+        assert_eq!(fil_suivant_pret(&fils, 3), Some(0));
     }
 }
 

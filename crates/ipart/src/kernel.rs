@@ -238,7 +238,7 @@ pub fn svc(uc: &mut Nu<'_>) {
                 let _ = uc.mem_write(p, &0x30000u32.to_le_bytes());
                 done(uc, 0)
             }
-            -27 => done(uc, PORT_THREAD),
+            -27 => done(uc, crate::native::port_du_fil_courant(uc).unwrap_or(PORT_THREAD)),
             -28 => done(uc, PORT_TASK),
             -29 => done(uc, PORT_HOST),
             _ => {
