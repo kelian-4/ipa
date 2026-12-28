@@ -142,3 +142,8 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Le fond d'une vue UIKit enveloppée suit `backgroundColor` et `opaque` ; une vue opaque sans couleur reste noire.
 - Non vérifié : l'écran de jeu de Gamepad après connexion (il faut un appairage que le serveur d'essai ne reproduit pas).
 - Restes : un seul `UIViewRepresentable` est créé ; la barre d'onglets surligne toujours le premier onglet, seul parcouru.
+
+## Notes, saisie (iPhone 11)
+
+- La saisie de texte et la reconnaissance d'un hashtag fonctionnent. L'arrêt sur `CharacterSet` venait de l'absence de `CoreEmoji.framework/emoji.bitmap` dans les ressources extraites ; le workflow `apps-systeme` l'inclut désormais.
+- Restes : l'emoji saisi ne s'affiche pas ; pas de clavier à l'écran.
