@@ -146,4 +146,4 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 ## Notes, saisie (iPhone 11)
 
 - La saisie de texte et la reconnaissance d'un hashtag fonctionnent. L'arrêt sur `CharacterSet` venait de l'absence de `CoreEmoji.framework/emoji.bitmap` dans les ressources extraites ; le workflow `apps-systeme` l'inclut désormais.
-- Restes : l'emoji saisi ne s'affiche pas ; pas de clavier à l'écran.
+- Restes : pas de clavier à l’écran ; un emoji tapé juste après un hashtag ne s’est pas affiché lors d’un essai (cause non vérifiée).

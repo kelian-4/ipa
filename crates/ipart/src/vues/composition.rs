@@ -61,8 +61,21 @@ impl Calque {
         self.portail() || self.arriere_plan() || self.remplissage.is_some() || self.matrice.is_some() || self.flou > 0.5 || self.enfants.iter().any(Calque::particulier)
     }
 
+    fn formes_ou_cadre(&self, origine: [f64; 2], rayon: f64) -> Vec<([f64; 4], f64)> {
+        let mut sortie = Vec::new();
+        self.formes(origine, &mut sortie);
+        if sortie.is_empty() && !self.a_des_elements() {
+            sortie.push(([origine[0], origine[1], self.cadre[2], self.cadre[3]], rayon));
+        }
+        sortie
+    }
+
+    fn a_des_elements(&self) -> bool {
+        self.enfants.iter().any(|e| e.nom == "CASDFElementLayer" || e.a_des_elements())
+    }
+
     fn formes(&self, origine: [f64; 2], sortie: &mut Vec<([f64; 4], f64)>) {
-        for enfant in &self.enfants {
+        for enfant in self.enfants.iter().filter(|e| !e.cache) {
             let position = [origine[0] + enfant.cadre[0] - self.limites[0], origine[1] + enfant.cadre[1] - self.limites[1]];
             if enfant.nom == "CASDFElementLayer" && enfant.cadre[2] > 0.0 && enfant.cadre[3] > 0.0 {
                 sortie.push(([position[0], position[1], enfant.cadre[2], enfant.cadre[3]], enfant.rayon));
@@ -247,11 +260,7 @@ impl Composeur<'_> {
         }
         let rayon = if calque.rayon > 0.0 { calque.rayon } else { rayon };
         if let Some((couleur, alpha)) = calque.remplissage {
-            let mut formes = Vec::new();
-            calque.formes(origine, &mut formes);
-            if formes.is_empty() {
-                formes.push(([origine[0], origine[1], calque.cadre[2], calque.cadre[3]], rayon));
-            }
+            let formes = calque.formes_ou_cadre(origine, rayon);
             if let Some(mut toile) = cible.lire(uc) {
                 for ([x, y, w, h], r) in formes {
                     toile.rrect_alpha(x, y, w, h, r, couleur, alpha);
@@ -264,11 +273,7 @@ impl Composeur<'_> {
             return;
         }
         if calque.arriere_plan() {
-            let mut formes = Vec::new();
-            calque.formes(origine, &mut formes);
-            if formes.is_empty() {
-                formes.push(([origine[0], origine[1], calque.cadre[2], calque.cadre[3]], rayon));
-            }
+            let formes = calque.formes_ou_cadre(origine, rayon);
             if calque.filtres.iter().any(|f| f == "glassBackground") {
                 if let Some(mut toile) = cible.lire(uc) {
                     for ([x, y, w, h], r) in formes {
@@ -382,6 +387,19 @@ mod tests {
         let barre = calque("CALayer", [400.0, 800.0], vec![calque("CABackdropLayer", [300.0, 50.0], vec![])]);
         let racine = calque("CALayer", [400.0, 800.0], vec![fond, barre]);
         assert!(!racine.ordre_de_dessin()[0].contient_arriere_plan());
+    }
+
+    #[test]
+    fn une_forme_cachee_n_est_pas_remplie() {
+        let mut cachee = calque("CASDFElementLayer", [44.0, 44.0], vec![]);
+        cachee.cache = true;
+        let visible = calque("CASDFElementLayer", [44.0, 44.0], vec![]);
+        let fond = calque("CASDFLayer", [374.0, 44.0], vec![cachee, visible]);
+        assert_eq!(fond.formes_ou_cadre([0.0, 0.0], 0.0).len(), 1);
+        let mut seule = calque("CASDFElementLayer", [44.0, 44.0], vec![]);
+        seule.cache = true;
+        assert!(calque("CASDFLayer", [374.0, 44.0], vec![seule]).formes_ou_cadre([0.0, 0.0], 0.0).is_empty());
+        assert_eq!(calque("CALayer", [10.0, 10.0], vec![]).formes_ou_cadre([0.0, 0.0], 0.0).len(), 1);
     }
 
     #[test]
