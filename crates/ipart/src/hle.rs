@@ -1892,6 +1892,10 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             restart_root(uc)
         }
         crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
+        crate::ui::Event::Onglet(rang) => {
+            uc.get_data_mut().onglet = rang;
+            after_tap(uc)
+        }
         crate::ui::Event::NetState(k, ok) => {
             let Some((f, c)) = uc.get_data_mut().conns.get(&k).map(|c| c.state) else { return Action::Void };
             if f == 0 { return Action::Void; }
@@ -2233,12 +2237,17 @@ fn eval_next(uc: &mut Uc) -> Action {
                         let items = &mut uc.get_data_mut().ui_items;
                         let first = !matches!(items.first(), Some((_, crate::ui::UiItem::Leaf(n))) if n.kind == "TabBar");
                         if first {
-                            let bar = crate::ui::Node { kind: "TabBar".into(), mods: vec![entry], ..Default::default() };
+                            let bar = crate::ui::Node { kind: "TabBar".into(), ..Default::default() };
                             items.insert(0, (0, crate::ui::UiItem::Leaf(bar)));
-                        } else if let Some((_, crate::ui::UiItem::Leaf(n))) = items.first_mut() {
-                            n.mods.push(entry);
                         }
-                        if !first { continue; }
+                        let choisi = uc.get_data().onglet;
+                        let mut rang = 0;
+                        if let Some((_, crate::ui::UiItem::Leaf(n))) = uc.get_data_mut().ui_items.first_mut() {
+                            rang = n.mods.len();
+                            n.mods.push(entry);
+                            n.value = choisi.to_string();
+                        }
+                        if rang != choisi { continue; }
                     }
                     uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 }

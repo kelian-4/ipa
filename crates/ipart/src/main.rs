@@ -216,6 +216,7 @@ fn main() {
             if m.is_encrypted() { eprintln!("binaire chiffré (FairPlay) : hors périmètre"); exit(3) }
             let events: Vec<ui::Event> = args.iter().position(|a| a == "--events").and_then(|i| args.get(i + 1)).map(|v| v.split(';').filter(|e| !e.is_empty()).filter_map(|e| {
                 if let Some(r) = e.strip_prefix('t') { r.parse().ok().map(ui::Event::Tap) }
+                else if let Some(r) = e.strip_prefix('o') { r.parse().ok().map(ui::Event::Onglet) }
                 else if let Some(r) = e.strip_prefix(|c| matches!(c, 'b' | 'm' | 'e')) { let ph = match &e[..1] { "b" => 0u8, "m" => 1, _ => 2 }; let (a, b) = r.split_once(',')?; Some(ui::Event::Touch(ph, a.parse().ok()?, b.parse().ok()?)) }
                 else if let Some(r) = e.strip_prefix('k') { r.parse().ok().map(ui::Event::Tick) }
                 else if let Some(r) = e.strip_prefix('i') { let (k, t) = r.split_once('=')?; Some(ui::Event::Type(k.parse().ok()?, t.to_string())) }
@@ -344,6 +345,11 @@ fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) 
                     focus = None;
                     dirty = true;
                     let mut handled = false;
+                    let onglets = uc.get_data().ui_items.iter().find_map(|(_, it)| match it { ui::UiItem::Leaf(n) if n.kind == "TabBar" => Some(n.mods.len()), _ => None }).unwrap_or(0);
+                    if let Some(rang) = render::zones_onglets(onglets, w, h).iter().position(|r| mx >= r[0] && mx < r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
+                        emu::deliver(&mut uc, ui::Event::Onglet(rang));
+                        continue;
+                    }
                     for (is_btn, r) in &hits {
                         if mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3] {
                             if *is_btn { emu::deliver(&mut uc, ui::Event::Tap(bi)); } else { focus = Some(fi); }

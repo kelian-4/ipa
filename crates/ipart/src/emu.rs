@@ -28,6 +28,7 @@ fn tls_template(m: &MachO) -> TlsTemplate {
 }
 
 pub struct Host {
+    pub onglet: usize,
     pub data_names: HashMap<u64, String>,
     pub stub_by_name: HashMap<String, u64>,
     pub metas: HashMap<u64, u64>,
@@ -100,7 +101,7 @@ pub struct Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], foreach_q: vec![], foreach_done: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], lazy_stack: vec![], gctx: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), environ: HashMap::new(), tls: TlsTemplate::default(), uuid_counter: 0, env_by_type: HashMap::new(), storage_records: Default::default(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { onglet: 0, data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], foreach_q: vec![], foreach_done: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], lazy_stack: vec![], gctx: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), environ: HashMap::new(), tls: TlsTemplate::default(), uuid_counter: 0, env_by_type: HashMap::new(), storage_records: Default::default(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }

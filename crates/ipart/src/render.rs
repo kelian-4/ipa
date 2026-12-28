@@ -741,6 +741,12 @@ impl MaxWith for (f64, f64) {
     }
 }
 
+pub fn zones_onglets(n: usize, w: usize, h: usize) -> Vec<[f64; 4]> {
+    let (hauteur, marge, bas) = (62.0, 21.0, 25.0);
+    let largeur = (w as f64 - 2.0 * marge) / n.max(1) as f64;
+    (0..n).map(|i| [marge + largeur * i as f64, h as f64 - hauteur - bas, largeur, hauteur]).collect()
+}
+
 pub fn render(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<Canvas> {
     render_hits(items, nodes, values, w, h, scale).map(|r| r.0)
 }
@@ -771,15 +777,16 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     let y = if tabs.is_empty() { marges[0] + ((h as f64 - marges[0] - marges[2] - m.1) / 2.0).max(0.0) } else { marges[0] };
     lay.draw(&mut cv, &tree, 0.0, y, w as f64, m.1, &st);
     if !tabs.is_empty() {
-        let (bar_h, inset, bottom) = (62.0, 21.0, 25.0);
-        let (bar_w, top) = (w as f64 - 2.0 * inset, h as f64 - bar_h - bottom);
+        let zones = zones_onglets(tabs.len(), w, h);
+        let [inset, top, slot, bar_h] = zones[0];
+        let bar_w = slot * tabs.len() as f64;
+        let choisi = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "TabBar" => n.value.parse::<usize>().ok(), _ => None }).unwrap_or(0).min(tabs.len() - 1);
         cv.glass(inset, top, bar_w, bar_h, bar_h / 2.0, None);
         let k = cv.scale as f64;
-        let slot = bar_w / tabs.len() as f64;
-        cv.rrect_alpha(inset + 4.0, top + 4.0, slot - 8.0, bar_h - 8.0, (bar_h - 8.0) / 2.0, [120, 120, 128], 0.16);
+        cv.rrect_alpha(zones[choisi][0] + 4.0, top + 4.0, slot - 8.0, bar_h - 8.0, (bar_h - 8.0) / 2.0, [120, 120, 128], 0.16);
         for (i, (title, icon)) in tabs.iter().enumerate() {
             let cx = inset + slot * (i as f64 + 0.5);
-            let c = if i == 0 { [0, 122, 255] } else { [60, 60, 67] };
+            let c = if i == choisi { [0, 122, 255] } else { [60, 60, 67] };
             if let Some(p) = crate::res::symbol(icon, (24.0 * k).ceil() as u32) {
                 let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
                 cv.blit(&p, cx - iw / 2.0, top + 10.0 + (24.0 - ih) / 2.0, Some(c));
@@ -850,6 +857,15 @@ mod tests {
     fn pixel(cv: &Canvas, x: usize, y: usize) -> [u8; 3] {
         let i = (y * cv.w + x) * 4;
         [cv.px[i], cv.px[i + 1], cv.px[i + 2]]
+    }
+
+    #[test]
+    fn les_zones_d_onglets_se_partagent_la_barre_sans_se_chevaucher() {
+        let zones = zones_onglets(5, 414, 896);
+        assert_eq!(zones.len(), 5);
+        assert_eq!(zones[0][0], 21.0);
+        assert!((zones[4][0] + zones[4][2] - 393.0).abs() < 1e-9);
+        assert!(zones.windows(2).all(|z| (z[0][0] + z[0][2] - z[1][0]).abs() < 1e-9));
     }
 
     #[test]

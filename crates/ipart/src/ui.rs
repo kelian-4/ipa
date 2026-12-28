@@ -27,6 +27,7 @@ pub enum UiItem {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    Onglet(usize),
     Tap(usize),
     Type(usize, String),
     Touch(u8, f64, f64),
