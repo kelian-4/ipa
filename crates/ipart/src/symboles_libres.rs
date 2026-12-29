@@ -25,6 +25,8 @@ pub static SYMBOLES: &[(&str, &str)] = &[
     ("folder.fill", include_str!("../assets/symboles/folder.fill.svg")),
     ("folder.fill.badge.plus", include_str!("../assets/symboles/folder.fill.badge.plus.svg")),
     ("forward.end.fill", include_str!("../assets/symboles/forward.end.fill.svg")),
+    ("gamecontroller", include_str!("../assets/symboles/gamecontroller.svg")),
+    ("gamecontroller.fill", include_str!("../assets/symboles/gamecontroller.fill.svg")),
     ("gearshape", include_str!("../assets/symboles/gearshape.svg")),
     ("gearshape.fill", include_str!("../assets/symboles/gearshape.fill.svg")),
     ("hand.thumbsup.fill", include_str!("../assets/symboles/hand.thumbsup.fill.svg")),

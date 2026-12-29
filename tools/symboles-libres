@@ -8,7 +8,7 @@ CARTE = {
     "mic.fill": ("microphone", 1), "mic": ("microphone", 0),
     "square.grid.2x2.fill": ("layout-grid", 1), "square.grid.2x2": ("layout-grid", 0),
     "square.stack.fill": ("stack-2", 1), "square.stack.3d.up": ("stack-2", 0), "square.stack.3d.up.fill": ("stack-2", 1),
-    "wifi": ("wifi", 0), "qrcode.viewfinder": ("qrcode", 0), "qrcode": ("qrcode", 0),
+    "wifi": ("wifi", 0), "gamecontroller": ("device-gamepad-2", 0), "gamecontroller.fill": ("device-gamepad-2", 1), "qrcode.viewfinder": ("qrcode", 0), "qrcode": ("qrcode", 0),
     "arrow.counterclockwise": ("rotate", 0), "arrow.triangle.2.circlepath": ("refresh", 0),
     "arrow.down.circle": ("circle-arrow-down", 0), "arrow.down.circle.fill": ("circle-arrow-down", 1),
     "arrow.down.to.line": ("download", 0), "arrow.up.arrow.down": ("arrows-sort", 0),

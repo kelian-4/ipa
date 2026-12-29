@@ -2504,7 +2504,7 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
         }
         let (size, align) = match n {
             "$s10Foundation3URLVN" | "$s10Foundation4DataVN" => (16, 8), "$s10Foundation4DateVN" => (8, 8), "$s10Foundation4UUIDVN" => (16, 1),
-            "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
+            "$s7SwiftUI14LinearGradientVN" => (40, 8), "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
             _ => continue,
         };
         fill_meta(uc, addr - META_OFFSET, size, align, 0);
