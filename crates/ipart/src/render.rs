@@ -134,10 +134,12 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
             UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
             UiItem::EnvColor => N::Color(Box::new(one(ks))),
             UiItem::Leaf(n) => {
-                let mut leaf = n.clone();
-                let _ = &mut leaf;
                 if n.kind == "Button" && !ks.is_empty() {
                     return (Some(N::Mod("button".into(), Box::new(one(ks)))), j);
+                }
+                if n.kind == "Button" && !n.text.is_empty() {
+                    let titre = crate::ui::Node { kind: "Text".into(), text: n.text.clone(), ..Default::default() };
+                    return (Some(N::Mod("button".into(), Box::new(N::Leaf(titre)))), j);
                 }
                 N::Leaf(n.clone())
             }
@@ -940,6 +942,13 @@ mod tests {
         assert!(gris("quaternary") > gris("tertiary"));
         assert!(gris("tertiary") > gris("secondary"));
         assert!(gris("secondary") > gris("primary"));
+    }
+
+    #[test]
+    fn un_bouton_a_titre_dessine_son_titre() {
+        let bouton = Node { kind: "Button".into(), text: "Valider".into(), ..Default::default() };
+        let arbre = build(&[(0, UiItem::Leaf(bouton))]);
+        assert!(matches!(&arbre, N::Mod(nom, c) if nom == "button" && matches!(&**c, N::Leaf(l) if l.kind == "Text" && l.text == "Valider")));
     }
 
     #[test]

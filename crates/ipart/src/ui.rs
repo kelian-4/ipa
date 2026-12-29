@@ -181,9 +181,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.mods.push("symbole".into()); }
             Action::Ret(p)
         },
-        n if n.contains("13ImageResourceV4name6bundle") => |_| Action::Void,
+        n if n.contains("13ImageResourceV4name6bundle") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            for i in 0..3u32 { wr_u64(uc, out + 8 * i as u64, x(uc, i)); }
+            Action::Void
+        },
         n if n.contains("5ImageV_6bundle") || n.contains("5ImageVyAC21DeveloperToolsSupport0C8ResourceVcfC") => |uc| {
-            let s = swift_string(uc, x(uc, 0), x(uc, 1));
+            let ressource = uc.get_data().cur_name.contains("0C8ResourceVcfC");
+            let s = if ressource { let r = x(uc, 0); swift_string(uc, rd_u64(uc, r), rd_u64(uc, r + 8)) } else { swift_string(uc, x(uc, 0), x(uc, 1)) };
             let p = new_node(uc, "Image", &s, vec![]);
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.mods.push("asset".into()); }
             Action::Ret(p)

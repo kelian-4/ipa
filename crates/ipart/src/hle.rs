@@ -1074,6 +1074,7 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if name.contains("EmptyViewVMn") || name.contains("TextAlignmentOMn") { (1, 1) }
     else if name.contains("RoundedBorderTextFieldStyleVMn") || name.contains("BorderedProminentButtonStyleVMn") { (0, 1) }
     else if name.contains("_FlexFrameLayoutVMn") { (112, 8) }
+    else if name.contains("21DeveloperToolsSupport13ImageResourceVMn") { (24, 8) }
     else if name.contains("_PaddingLayoutVMn") { (48, 8) }
     else if name.contains("_AppearanceActionModifierVMn") { (32, 8) }
     else { (16, 8) }
