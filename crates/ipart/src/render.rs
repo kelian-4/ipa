@@ -4,10 +4,12 @@ use std::collections::HashMap;
 pub enum N {
     Stack(bool, f64, u8, Vec<N>),
     ZStack(Vec<N>),
+    Grid(usize, f64, Vec<N>),
     Group(Vec<N>),
     Pad([f64; 4], Box<N>),
     Frame(Option<f64>, Box<N>),
     Size(Option<f64>, Option<f64>, Box<N>),
+    Ratio(f64, Box<N>),
     Mod(String, Box<N>),
     Font(Node, Box<N>),
     Color(Box<N>),
@@ -86,6 +88,16 @@ fn fontconfig_match(pattern: &str, extra_dirs: &[std::path::PathBuf]) -> Option<
     if out.status.success() && path.is_file() { Some(path) } else { None }
 }
 
+fn largeur_de_cellule(largeur: f64, colonnes: usize, espacement: f64) -> f64 {
+    let n = colonnes.max(1) as f64;
+    ((largeur - espacement * (n - 1.0)) / n).max(0.0)
+}
+
+fn hauteurs_de_rangees(hauteurs: impl Iterator<Item = f64>, colonnes: usize) -> Vec<f64> {
+    let toutes: Vec<f64> = hauteurs.collect();
+    toutes.chunks(colonnes.max(1)).map(|r| r.iter().copied().fold(0.0, f64::max)).collect()
+}
+
 fn is_spacer(n: &N) -> bool { matches!(n, N::Leaf(l) if l.kind == "Spacer") }
 
 pub fn build(items: &[(usize, UiItem)]) -> N {
@@ -108,12 +120,16 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
         let n = match &items[i].1 {
             UiItem::Stack(k, sp) => {
                 let (base, al) = match k.split_once('/') { Some((b, "lead")) => (b, 1u8), Some((b, _)) => (b, 2u8), None => (k.as_str(), 0u8) };
-                if base == "ZStack" { N::ZStack(flatten(ks)) } else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
+                if base == "Grid" {
+                    let colonnes = k.split_once('/').and_then(|(_, n)| n.parse().ok()).unwrap_or(1);
+                    N::Grid(colonnes, *sp, flatten(ks))
+                } else if base == "ZStack" { N::ZStack(flatten(ks)) } else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
             }
             UiItem::Group => N::Group(ks),
             UiItem::Pad(p) => N::Pad(*p, Box::new(one(ks))),
             UiItem::Frame(w) => N::Frame(*w, Box::new(one(ks))),
             UiItem::Size(w, h) => N::Size(*w, *h, Box::new(one(ks))),
+            UiItem::Ratio(r) => N::Ratio(*r, Box::new(one(ks))),
             UiItem::Mod(m) => N::Mod(m.clone(), Box::new(one(ks))),
             UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
             UiItem::EnvColor => N::Color(Box::new(one(ks))),
@@ -541,6 +557,12 @@ impl<'a> Layout<'a> {
     pub fn measure(&self, n: &N, avail: f64, st: &Style) -> (f64, f64) {
         match n {
             N::Group(g) => self.measure(&N::Stack(true, 8.0, 0, vec![]), avail, st).max_with(g.iter().map(|c| self.measure(c, avail, st))),
+            N::Grid(colonnes, sp, ks) => {
+                let cellule = largeur_de_cellule(avail, *colonnes, *sp);
+                let hauteurs = hauteurs_de_rangees(ks.iter().map(|k| self.measure(k, cellule, st).1), *colonnes);
+                if hauteurs.is_empty() { return (0.0, 0.0); }
+                (avail, hauteurs.iter().sum::<f64>() + sp * (hauteurs.len() - 1) as f64)
+            }
             N::ZStack(ks) => ks.iter().map(|k| self.measure(k, avail, st)).fold((0.0, 0.0), |a, m| (f64::max(a.0, m.0), f64::max(a.1, m.1))),
             N::Stack(v, sp, _, ks) => {
                 let spacers = ks.iter().filter(|k| is_spacer(k)).count();
@@ -556,6 +578,7 @@ impl<'a> Layout<'a> {
             N::Pad(p, c) => { let m = self.measure(c, avail - p[1] - p[3], st); (m.0 + p[1] + p[3], m.1 + p[0] + p[2]) }
             N::Frame(w, c) => { let m = self.measure(c, w.map(|w| w.min(avail)).unwrap_or(avail), st); (w.map(|w| w.min(avail)).unwrap_or(m.0), m.1) }
             N::Size(w, h, c) => { let m = self.measure(c, w.unwrap_or(avail), st); (w.unwrap_or(m.0), h.unwrap_or(m.1)) }
+            N::Ratio(r, _) => (avail, avail / r),
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
                 if name == "buttonStyle" { s2.prominent = true; }
@@ -592,6 +615,17 @@ impl<'a> Layout<'a> {
             N::Group(g) if g.len() == 1 => self.draw(cv, &g[0], x, y, w, h, st),
             N::Group(g) => { let mut yy = y; for c in g { let m = self.measure(c, w, st); self.draw(cv, c, x, yy, w, m.1, st); yy += m.1 + 8.0; } }
             N::ZStack(ks) => { for k in ks { self.draw(cv, k, x, y, w, h, st); } }
+            N::Grid(colonnes, sp, ks) => {
+                let cellule = largeur_de_cellule(w, *colonnes, *sp);
+                let hauteurs = hauteurs_de_rangees(ks.iter().map(|k| self.measure(k, cellule, st).1), *colonnes);
+                let mut yy = y;
+                for (rangee, hauteur) in ks.chunks((*colonnes).max(1)).zip(hauteurs) {
+                    for (i, k) in rangee.iter().enumerate() {
+                        self.draw(cv, k, x + i as f64 * (cellule + sp), yy, cellule, hauteur, st);
+                    }
+                    yy += hauteur + sp;
+                }
+            }
             N::Stack(v, sp, al, ks) => {
                 let ms: Vec<(&N, (f64, f64))> = ks.iter().map(|k| (k, self.measure(k, w, st))).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0 || is_spacer(m.0)).collect();
                 let spacers = ms.iter().filter(|m| is_spacer(m.0)).count();
@@ -619,6 +653,10 @@ impl<'a> Layout<'a> {
             N::Frame(fw, c) => {
                 let cw = fw.map(|f| f.min(w)).unwrap_or(w);
                 self.draw(cv, c, x + (w - cw) / 2.0, y, cw, h, st)
+            }
+            N::Ratio(r, c) => {
+                let cw = w.min(h * r);
+                self.draw(cv, c, x + (w - cw) / 2.0, y, cw, cw / r, st)
             }
             N::Size(fw, fh, c) => {
                 let cw = fw.unwrap_or(w);
@@ -682,6 +720,12 @@ impl<'a> Layout<'a> {
                     }
                     "Shape" => {
                         let base = l.text.split('@').next().unwrap_or("");
+                        let voile = match base {
+                            "secondary" => Some(0.6),
+                            "tertiary" => Some(0.3),
+                            "quaternary" => Some(0.18),
+                            _ => None,
+                        };
                         let c = match base {
                             "green" => [52, 199, 89],
                             "red" => [255, 59, 48],
@@ -690,12 +734,14 @@ impl<'a> Layout<'a> {
                             "blue" | "accent" => [0, 122, 255],
                             "black" => [0, 0, 0],
                             "white" => [255, 255, 255],
+                            "primary" => [0, 0, 0],
+                            "secondary" | "tertiary" | "quaternary" => [60, 60, 67],
                             _ => [142, 142, 147],
                         };
                         let radius = l.mods.iter().find_map(|m| m.strip_prefix("radius:").and_then(|v| v.parse::<f64>().ok()));
                         match radius {
-                            Some(r) => cv.rrect(x, y, w, h, r.min(w.min(h) / 2.0), c, true, 1.0),
-                            None => cv.rrect(x, y, 9.0, 9.0, 4.5, c, true, 1.0),
+                            Some(r) => cv.rrect_alpha(x, y, w, h, r.min(w.min(h) / 2.0), c, voile.unwrap_or(1.0)),
+                            None => cv.rrect_alpha(x, y, 9.0, 9.0, 4.5, c, voile.unwrap_or(1.0)),
                         }
                     }
                     "TextField" => {
@@ -866,6 +912,34 @@ mod tests {
         assert_eq!(zones[0][0], 21.0);
         assert!((zones[4][0] + zones[4][2] - 393.0).abs() < 1e-9);
         assert!(zones.windows(2).all(|z| (z[0][0] + z[0][2] - z[1][0]).abs() < 1e-9));
+    }
+
+    #[test]
+    fn une_grille_partage_la_largeur_et_empile_les_rangees() {
+        assert_eq!(largeur_de_cellule(212.0, 2, 12.0), 100.0);
+        assert_eq!(hauteurs_de_rangees([10.0, 30.0, 20.0].into_iter(), 2), vec![30.0, 20.0]);
+        assert!(hauteurs_de_rangees(std::iter::empty(), 2).is_empty());
+    }
+
+    #[test]
+    fn un_ratio_fixe_la_hauteur_d_apres_la_largeur() {
+        let items = vec![(0, UiItem::Ratio(2.0)), (1, shape())];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 100, 200, 1.0).expect("fonts");
+        let filled = (0..cv.h).filter(|y| pixel(&cv, 50, *y) != [255, 255, 255]).count();
+        assert_eq!(filled, 50);
+    }
+
+    #[test]
+    fn un_style_hierarchique_voile_la_forme() {
+        let forme = |style: &str| UiItem::Leaf(Node { kind: "Shape".into(), text: style.into(), mods: vec!["radius:0".into()], ..Default::default() });
+        let gris = |style: &str| {
+            let items = vec![(0, UiItem::Size(Some(40.0), Some(30.0))), (1, forme(style))];
+            let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 100, 100, 1.0).expect("fonts");
+            pixel(&cv, 50, 50)[0]
+        };
+        assert!(gris("quaternary") > gris("tertiary"));
+        assert!(gris("tertiary") > gris("secondary"));
+        assert!(gris("secondary") > gris("primary"));
     }
 
     #[test]

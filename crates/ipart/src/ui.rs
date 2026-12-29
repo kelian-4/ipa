@@ -19,6 +19,7 @@ pub enum UiItem {
     Pad([f64; 4]),
     Frame(Option<f64>),
     Size(Option<f64>, Option<f64>),
+    Ratio(f64),
     Mod(String),
     Leaf(Node),
     EnvFont(Node),
@@ -291,6 +292,15 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("10FocusStateVACySbGycSbRszrlufC") => |_| Action::Ret2(0, 0),
+        n if n.contains("9LazyVGridV7columns9alignment7spacing11pinnedViews7content") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let regs: Vec<u64> = (0..7).map(|i| x(uc, i)).collect();
+            let colonnes = rd_u64(uc, regs[0] + 16).clamp(1, 16);
+            wr_u64(uc, out, colonnes);
+            wr_u64(uc, out + 8, regs[2]);
+            wr_u64(uc, out + 16, regs[3] & 0xff);
+            Action::Call { target: regs[5], args: [0, 0, 0, 0, 0, 0], x8: out + 32, x20: regs[6], then: Some(|_| Action::Void) }
+        },
         n if n.contains("7TabViewV9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let (lf, lc, lm) = (x(uc, 1), x(uc, 2), x(uc, 4));
@@ -320,7 +330,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out, p);
             Action::Void
         },
-        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
+        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("19BorderedButtonStyleVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
@@ -460,7 +470,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |_| Action::Ret(0),
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
-        "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(3),
         n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
         n if n.contains("ViewPAAE14scrollDisabled") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE14contentMargins") => |uc| { pass_self_with(uc, R::X4); Action::Void },
@@ -470,7 +480,8 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out, v);
             Action::Void
         },
-        n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X5); Action::Void },
+        n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X3); Action::Void },
+        n if n.contains("ViewPAAE15navigationTitle") && (n.contains("18LocalizedStringKeyV") || n.contains("yQrAA4TextVF")) => |uc| { pass_self_with(uc, R::X4); Action::Void },
         n if n.contains("ViewPAAE15navigationTitle") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE7toolbar7content") || n.contains("ViewPAAE11refreshable6action") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         n if n.contains("10ScrollViewV_15showsIndicators7content") => |uc| {

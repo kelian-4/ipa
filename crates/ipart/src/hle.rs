@@ -1044,6 +1044,10 @@ pub fn rd_u32(uc: &Uc, a: u64) -> u32 {
     uc.mem_read(a, &mut b).ok();
     u32::from_le_bytes(b)
 }
+fn niveau_hierarchique(niveau: u8) -> &'static str {
+    match niveau { 0 => "primary", 1 => "secondary", 2 => "tertiary", _ => "quaternary" }
+}
+
 pub fn align_up(v: u64, a: u64) -> u64 { (v + a - 1) & !(a - 1) }
 
 pub fn in_app(uc: &mut Uc, a: u64) -> bool {
@@ -1383,6 +1387,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (align_up(17, sa[0].1.max(1)) + sa[0].0, 8)
     } else if name.contains("TupleViewVMn") && sa.len() == 1 {
         (sa[0].0, sa[0].1)
+    } else if name.contains("7SwiftUI9LazyVGridVMn") && sa.len() == 1 {
+        (32 + sa[0].0, sa[0].1.max(8))
     } else if name.contains("QOMQ") && !sa.is_empty() {
         (sa.iter().map(|v| v.0).sum::<u64>() + 64, 8u64.max(sa[0].1))
     } else if (name.contains("11EnvironmentV7ContentOMn") || name.contains("11EnvironmentVMn")) && sa.len() == 1 {
@@ -1403,9 +1409,11 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (0x18, vec![0])
     } else if name.contains("7SwiftUI6VStackVMn") || name.contains("7SwiftUI6HStackVMn") || name.contains("7SwiftUI6ZStackVMn") {
         (0x20, vec![0])
+    } else if name.contains("7SwiftUI9LazyVGridVMn") {
+        (0x20, vec![0])
     } else if name.contains("_ShapeViewVMn") && sa.len() == 2 {
         let style = align_up(sa[0].0, sa[1].1);
-        (0x20, vec![0, style as u32, (style + sa[1].0) as u32])
+        (0x30, vec![0, style as u32, (style + sa[1].0) as u32])
     } else if name.contains("_VariadicViewO4TreeVMn") && sa.len() >= 2 {
         (0x28, vec![0, align_up(sa[0].0, sa[1].1) as u32])
     } else {
@@ -1985,9 +1993,13 @@ fn eval_next(uc: &mut Uc) -> Action {
                 continue;
             }
             if dn.contains("_ShapeViewVMn") && args.len() == 2 {
-                let off = align_up(size_of_meta(uc, args[0]), 8);
+                let off = align_up(size_of_meta(uc, args[0]), meta_size_align(uc, args[1]).1.max(1));
                 let cp = rd_u64(uc, ptr + off);
-                let col = uc.get_data_mut().nodes.get(&cp).map(|n| n.text.clone()).unwrap_or_default();
+                let col = if type_name(uc, args[1]).contains("HierarchicalShapeStyleVMn") {
+                    niveau_hierarchique(byte_at(uc, ptr + off)).to_string()
+                } else {
+                    uc.get_data_mut().nodes.get(&cp).map(|n| n.text.clone()).unwrap_or_default()
+                };
                 let sh = type_name(uc, args[0]);
                 uc.get_data_mut().view_log.push(format!("{pad}Forme {sh} couleur={col}"));
                 let radius = if sh.contains("RoundedRectangle") { Some(f64::from_bits(rd_u64(uc, ptr)).clamp(0.0, 1000.0)) }
@@ -2138,6 +2150,14 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[0], ptr + co, depth + 1));
                 continue;
             }
+            if dn.contains("7SwiftUI9LazyVGridVMn") && args.len() == 1 {
+                let colonnes = rd_u64(uc, ptr).clamp(1, 16);
+                let espacement = if byte_at(uc, ptr + 16) == 0 { f64::from_bits(rd_u64(uc, ptr + 8)) } else { 8.0 };
+                uc.get_data_mut().view_log.push(format!("{pad}LazyVGrid colonnes={colonnes} espacement={espacement}"));
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack(format!("Grid/{colonnes}"), espacement)));
+                uc.get_data_mut().view_stack.push((args[0], ptr + 32, depth + 1));
+                continue;
+            }
             if dn.contains("7SwiftUI10ScrollViewVMn") && args.len() == 1 {
                 uc.get_data_mut().view_log.push(format!("{pad}ScrollView"));
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
@@ -2198,6 +2218,9 @@ fn eval_next(uc: &mut Uc) -> Action {
                         };
                         let (w, h) = (dim(uc, ptr + mo), dim(uc, ptr + mo + 16));
                         crate::ui::UiItem::Size(w, h)
+                    } else if mn.contains("_AspectRatioLayoutVMn") {
+                        let v = f64::from_bits(rd_u64(uc, ptr + mo));
+                        if byte_at(uc, ptr + mo + 8) == 0 && v.is_finite() && v > 0.0 { crate::ui::UiItem::Ratio(v) } else { crate::ui::UiItem::Mod(mn.clone()) }
                     } else if mn.contains("_EnvironmentKeyWritingModifierVMn") {
                         let v = rd_u64(uc, ptr + mo + 8);
                         match uc.get_data_mut().nodes.get(&v).cloned() {

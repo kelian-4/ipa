@@ -242,6 +242,16 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::D0, a.hypot(b).to_bits()).ok();
             Action::Void
         },
+        n if n.contains("OptionSetP8rawValue") => |uc| {
+            let (out, brut, meta) = (uc.reg_read(R::X8).unwrap_or(0), x(uc, 0), x(uc, 1));
+            if out != 0 && brut != 0 {
+                let taille = size_of_meta(uc, meta).min(8) as usize;
+                let mut octets = [0u8; 8];
+                uc.mem_read(brut, &mut octets[..taille]).ok();
+                uc.mem_write(out, &octets[..taille]).ok();
+            }
+            Action::Void
+        },
         "_$ss6HasherV5_hash4seed_S2i_s6UInt64VtFZ" => |uc| Action::Ret(mix(mix(x(uc, 0), x(uc, 1)), 0xf1a1)),
         n if n.starts_with("_$sSh10FoundationE36_unconditionallyBridgeFromObjectiveC") => |uc| {
             let src = x(uc, 0);
