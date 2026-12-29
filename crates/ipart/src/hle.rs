@@ -1073,7 +1073,8 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if let Some(sz) = real_leaf_size(name) { (sz, 8) }
     else if name.contains("EmptyViewVMn") || name.contains("TextAlignmentOMn") { (1, 1) }
     else if name.contains("RoundedBorderTextFieldStyleVMn") || name.contains("BorderedProminentButtonStyleVMn") { (0, 1) }
-    else if name.contains("_FlexFrameLayoutVMn") || name.contains("_PaddingLayoutVMn") { (48, 8) }
+    else if name.contains("_FlexFrameLayoutVMn") { (112, 8) }
+    else if name.contains("_PaddingLayoutVMn") { (48, 8) }
     else if name.contains("_AppearanceActionModifierVMn") { (32, 8) }
     else { (16, 8) }
 }
@@ -2210,7 +2211,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                     } else if mn.contains("_FlexFrameLayoutVMn") {
                         let tag = rd_u64(uc, ptr + mo + 40) & 0xff;
                         let mw = f64::from_bits(rd_u64(uc, ptr + mo + 32));
-                        crate::ui::UiItem::Frame(if tag == 0 && mw.is_finite() { Some(mw) } else { None })
+                        crate::ui::UiItem::Frame(if tag == 0 && !mw.is_nan() { Some(mw) } else { None })
                     } else if mn.contains("_FrameLayoutVMn") {
                         let dim = |uc: &mut Uc, at: u64| {
                             let v = f64::from_bits(rd_u64(uc, at));

@@ -504,7 +504,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("ViewPAAE5sheet") => |uc| { add_mod(uc, "sheet"); Action::Void },
         n if n.contains("16_FlexFrameLayoutV8minWidth") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
-            for i in 0..6u32 { wr_u64(uc, out + 8 * i as u64, x(uc, i)); }
+            let sp = uc.reg_read(R::SP).unwrap();
+            for i in 0..8u32 { wr_u64(uc, out + 8 * i as u64, x(uc, i)); }
+            for i in 0..6u64 { let v = rd_u64(uc, sp + 8 * i); wr_u64(uc, out + 64 + 8 * i, v); }
             Action::Void
         },
         n if n.contains("6ButtonV6action5label") => |uc| {
@@ -590,6 +592,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_cadre_flexible_garde_ses_six_bornes_et_son_alignement() {
+        use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+        use unicorn_engine::RegisterARM64 as R;
+        const BASE: u64 = 0x2_0000_0000;
+        let mut uc = unicorn_engine::Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x1000, Prot::ALL).unwrap();
+        for (i, r) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7].into_iter().enumerate() {
+            uc.reg_write(r, 100 + i as u64).unwrap();
+        }
+        for i in 0..6u64 { uc.mem_write(BASE + 0x800 + 8 * i, &(200 + i).to_le_bytes()).unwrap(); }
+        uc.reg_write(R::SP, BASE + 0x800).unwrap();
+        uc.reg_write(R::X8, BASE).unwrap();
+        let h = super::lookup("_$s7SwiftUI16_FlexFrameLayoutV8minWidth05idealG003maxG00F6Height0hJ00iJ09alignmentAC12CoreGraphics7CGFloatVSg_A5nA9AlignmentVtcfC").unwrap();
+        h(&mut uc);
+        let lu: Vec<u64> = (0..14).map(|i| crate::hle::rd_u64(&uc, BASE + 8 * i)).collect();
+        assert_eq!(lu, [100, 101, 102, 103, 104, 105, 106, 107, 200, 201, 202, 203, 204, 205]);
+    }
 
     #[test]
     fn un_environnement_d_objet_est_rendu_en_registres_sans_ecrire_en_memoire() {
