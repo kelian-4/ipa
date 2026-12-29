@@ -842,7 +842,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
         "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
-        _ => return crate::net::lookup(name).or_else(|| crate::ui::lookup(name)),
+        _ => return crate::net::lookup(name).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
     })
 }
 
@@ -2428,7 +2428,6 @@ pub fn accessor(uc: &mut Uc) -> Action {
         if let Some(d) = desc {
             let args: Vec<u64> = (0..count).map(|i| x(uc, 1 + i)).collect();
             let m = generic_meta(uc, d, args);
-            uc.get_data_mut().gmetas.insert(key, m);
             return Action::Ret2(m, 0);
         }
     }
@@ -2536,6 +2535,32 @@ mod tests {
         assert_eq!(task_priority("_$sScP13userInitiatedScPvgZ"), Some(0x19));
         assert_eq!(task_priority("_$sScP10backgroundScPvgZ"), Some(0x09));
         assert_eq!(task_priority("_$sScP7unknownScPvgZ"), None);
+    }
+
+    #[test]
+    fn un_accesseur_generique_depend_de_ses_arguments() {
+        use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+        const BASE: u64 = 0x2_0000_0000;
+        let mut uc = unicorn_engine::Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x10_0000, Prot::ALL).unwrap();
+        let h = uc.get_data_mut();
+        h.heap_next = BASE + 0x1000;
+        for n in ["__vw_copy", "__vw_destroy", "__vw_enumtag", "__vw_inject", "__vw_getsp", "__vw_storesp"] {
+            h.stub_by_name.insert(n.into(), BASE);
+        }
+        h.data_names.insert(BASE + 0x100, "_$s7SwiftUI15NavigationStackVMn".into());
+        h.cur_name = "_$s7SwiftUI15NavigationStackVMa".into();
+        let petit = make_meta_at(&mut uc, 0, 16, 8, &[], 0x10);
+        let grand = make_meta_at(&mut uc, 0, 800, 8, &[], 0x10);
+        let mut taille = |racine: u64| {
+            uc.reg_write(R::X1, petit).unwrap();
+            uc.reg_write(R::X2, racine).unwrap();
+            let Action::Ret2(m, _) = accessor(&mut uc) else { panic!("l'accesseur ne rend pas de métadonnée") };
+            meta_size_align(&uc, m).0
+        };
+        let premiere = taille(petit);
+        let seconde = taille(grand);
+        assert!(seconde > premiere && seconde >= 800, "{premiere} puis {seconde}");
     }
 
     #[test]

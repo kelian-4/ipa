@@ -389,16 +389,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.get_data_mut().storage_records.insert(record);
             if out != 0 { wr_u64(uc, out, record); Action::Void } else { Action::Ret(record) }
         },
-        n if n.contains("11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC") => |uc| {
-            let (meta, out) = (x(uc, 0), uc.reg_read(R::X8).unwrap_or(0));
-            if out != 0 {
-                wr_u64(uc, out, meta);
-                uc.mem_write(out + 8, &[ENVIRONMENT_OBJECT_TAG as u8]).ok();
-                Action::Void
-            } else {
-                Action::Ret2(meta, ENVIRONMENT_OBJECT_TAG)
-            }
-        },
+        n if n.contains("11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC") => |uc| Action::Ret2(x(uc, 0), ENVIRONMENT_OBJECT_TAG),
         n if n.contains("ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF") => |uc| {
             let (obj, meta) = (x(uc, 0), x(uc, 2));
             if obj != 0 { uc.get_data_mut().env_by_type.insert(meta, obj); }
@@ -472,6 +463,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(3),
         n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
+        n if n.contains("ViewPAAE29navigationBarTitleDisplayMode") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE14scrollDisabled") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE14contentMargins") => |uc| { pass_self_with(uc, R::X4); Action::Void },
         "_$s7SwiftUI8BindableV12wrappedValuexvg" => |uc| {
@@ -481,6 +473,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X3); Action::Void },
+        n if n.contains("ViewPAAE12fileImporter") => |uc| { pass_self_with(uc, R::X6); Action::Void },
         n if n.contains("ViewPAAE15navigationTitle") && (n.contains("18LocalizedStringKeyV") || n.contains("yQrAA4TextVF")) => |uc| { pass_self_with(uc, R::X4); Action::Void },
         n if n.contains("ViewPAAE15navigationTitle") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE7toolbar7content") || n.contains("ViewPAAE11refreshable6action") => |uc| { pass_self_with(uc, R::X2); Action::Void },
@@ -597,6 +590,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_environnement_d_objet_est_rendu_en_registres_sans_ecrire_en_memoire() {
+        use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+        const BASE: u64 = 0x2_0000_0000;
+        let mut uc = unicorn_engine::Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x1000, Prot::ALL).unwrap();
+        uc.reg_write(unicorn_engine::RegisterARM64::X0, 0x1234).unwrap();
+        uc.reg_write(unicorn_engine::RegisterARM64::X8, BASE).unwrap();
+        let h = super::lookup("_$s7SwiftUI11EnvironmentVyACyxGxmcRlzC11Observation10ObservableRzlufC").unwrap();
+        assert!(matches!(h(&mut uc), crate::hle::Action::Ret2(0x1234, super::ENVIRONMENT_OBJECT_TAG)));
+        let mut memoire = [0u8; 16];
+        uc.mem_read(BASE, &mut memoire).unwrap();
+        assert_eq!(memoire, [0u8; 16]);
+    }
 
     #[test]
     fn storage_value_type_is_read_from_the_mangled_initializer() {

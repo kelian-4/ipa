@@ -34,6 +34,9 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 - `+[AVAudioSession sharedInstance]` et `+[MPRemoteCommandCenter sharedCommandCenter]` : messages non gérés, l'app reçoit nil.
 - En mode `run`, `pthread_create` ne lance pas le thread (renvoie 0) : les threads du runtime Kotlin/Native ne s'exécutent pas, l'émulation reste mono-thread.
 - `class_getInstanceMethod` sur les classes hôtes ne connaît que quelques encodages de types (NSObject et `alloc`) ; les autres méthodes hôtes renvoient nil.
+- Sélecteur de fichiers (`fileImporter`) : la vue enveloppée s'affiche, aucun sélecteur n'existe.
+- `JSONDecoder.decode` : lève toujours une erreur, même sur des données valides (décodage non implémenté).
+- `UTType.folder` : valeur nulle. `backtrace` : 0 trame. Une exception C++ que personne n'attrape arrête l'application (code 134).
 
 ## Limites du harnais
 

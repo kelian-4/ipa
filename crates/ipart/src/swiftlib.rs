@@ -133,6 +133,25 @@ fn native_dict(uc: &mut Uc, entries: &[(String, u64)]) -> u64 {
 pub fn lookup(name: &str) -> Option<Handler> {
     Some(match name {
         "_swift_setDeallocating" => |_| Action::Void,
+        "_backtrace" => |_| Action::Ret(0),
+        "_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF" => |uc| {
+            let (cas, a, b) = (crate::hle::x(uc, 0), crate::hle::x(uc, 1), crate::hle::x(uc, 2));
+            let voulu = crate::foundation::swift_string(uc, a, b);
+            let mot = |uc: &Uc, adresse: u64| { let mut v = [0u8; 8]; uc.mem_read(adresse, &mut v).map_or(0, |_| u64::from_le_bytes(v)) };
+            let nombre = mot(uc, cas + 16).min(4096);
+            let trouve = (0..nombre).find(|i| {
+                let entree = cas + 32 + i * 24;
+                let (debut, longueur) = (mot(uc, entree), mot(uc, entree + 8).min(65536));
+                let mut octets = vec![0u8; longueur as usize];
+                uc.mem_read(debut, &mut octets).is_ok() && octets == voulu.as_bytes()
+            });
+            Action::Ret(trouve.unwrap_or(u64::MAX))
+        },
+        "_$s22UniformTypeIdentifiers6UTTypeV6folderACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            uc.mem_write(out, &[0u8; 16]).ok();
+            Action::Void
+        },
         "_swift_initStackObject" => |uc| {
             let (m, o) = (x(uc, 0), x(uc, 1));
             wr_u64(uc, o, m);
@@ -273,6 +292,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
                 f.parent().map_or(true, |d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&f, &bytes).is_ok()
             });
             let err = if ok { 0 } else { new_obj(uc, "NSError", HObj::Service) };
+            uc.reg_write(R::X21, err).ok();
+            Action::Void
+        },
+        "_$s10Foundation11JSONDecoderCACycfc" => |uc| Action::Ret(x(uc, 0)),
+        "_$s10Foundation11JSONDecoderC6decode_4fromxxm_AA4DataVtKSeRzlFTj" => |uc| {
+            let err = new_obj(uc, "NSError", HObj::Service);
             uc.reg_write(R::X21, err).ok();
             Action::Void
         },

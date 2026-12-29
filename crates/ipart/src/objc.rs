@@ -70,6 +70,7 @@ fn method_list(uc: &mut Uc, list: u64) -> Vec<(String, u64)> {
 }
 
 pub const PTR_MASK: u64 = 0x0000_7fff_ffff_fff8;
+pub const ADRESSE_MASK: u64 = 0x0000_7fff_ffff_ffff;
 
 pub fn class_addresses(uc: &mut Uc, list: (u64, u64)) -> Vec<(String, u64)> {
     let mut out = vec![];
@@ -458,7 +459,7 @@ pub fn set_associated_object(uc: &mut Uc) -> Action {
 }
 
 fn canon_protocol(uc: &mut Uc, p: u64) -> u64 {
-    let name = rd_cstr(uc, rd_u64(uc, p + 8) & PTR_MASK);
+    let name = rd_cstr(uc, rd_u64(uc, p + 8) & ADRESSE_MASK);
     if let Some(c) = uc.get_data_mut().objc.protocols.get(&name) { return *c; }
     uc.get_data_mut().objc.protocols.insert(name, p);
     p
@@ -530,7 +531,7 @@ pub fn protocol_copy_protocol_list(uc: &mut Uc) -> Action {
 }
 
 pub fn protocol_get_name(uc: &mut Uc) -> Action {
-    Action::Ret(rd_u64(uc, x(uc, 0) + 8) & PTR_MASK)
+    Action::Ret(rd_u64(uc, x(uc, 0) + 8) & ADRESSE_MASK)
 }
 
 pub fn thread_specific_get(uc: &mut Uc) -> Action {
@@ -592,7 +593,7 @@ pub fn class_get_instance_variable(uc: &mut Uc) -> Action {
             let n = rd_u32(uc, list + 4) as u64;
             for k in 0..n.min(512) {
                 let e = list + 8 + k * 32;
-                if rd_cstr(uc, rd_u64(uc, e + 8) & PTR_MASK) == name {
+                if rd_cstr(uc, rd_u64(uc, e + 8) & ADRESSE_MASK) == name {
                     let cell = crate::hle::alloc(uc, 8, 8);
                     wr_u64(uc, cell, rd_u64(uc, e) & PTR_MASK);
                     return Action::Ret(cell);
@@ -702,5 +703,21 @@ pub fn protocol_get_method_description(uc: &mut Uc) -> Action {
     match protocol_find_method(uc, proto, &sel, required, instance, 0) {
         Some(t) => Action::Ret2(selp, t),
         None => Action::Ret2(0, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests_noms {
+    use super::*;
+
+    #[test]
+    fn un_nom_de_protocole_non_aligne_est_lu_en_entier() {
+        let mut uc = unicorn_engine::Unicorn::new_with_data(unicorn_engine::unicorn_const::Arch::ARM64, unicorn_engine::unicorn_const::Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(0x10000, 0x1000, unicorn_engine::unicorn_const::Prot::ALL).unwrap();
+        uc.mem_write(0x10105, b"Rappel\0").unwrap();
+        wr_u64(&mut uc, 0x10008, 0x10105);
+        uc.reg_write(unicorn_engine::RegisterARM64::X0, 0x10000).unwrap();
+        let Action::Ret(nom) = protocol_get_name(&mut uc) else { panic!() };
+        assert_eq!(rd_cstr(&uc, nom), "Rappel");
     }
 }
