@@ -4,7 +4,7 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | démarre | le parcours va au bout (37 924 appels HLE, 0 import manquant). L'interface de l'app s'affiche : barre d'onglets (Home, New, Podcasts, Library, Search) et, dans Home, le haut du squelette de chargement avec ses pochettes, lignes et pastilles, aux tailles et alignements de l'app ; les icônes d'onglets sont des substituts libres ; la barre d'onglets est une capsule de verre flottante (Liquid Glass : flou du fond, réfraction sur les bords, reflet spéculaire, ombre) ; les étagères du bas affichent leurs cartes (pochette carrée et deux barres de texte) ; la vraie page d'accueil demande un réseau ou des données simulées | - | Amber.png | - |
+| Amber | affiche | 0 import manquant sur les 5 onglets (`o0` à `o4`, 40 458 à 64 364 appels HLE) : titres de navigation (`Home`, `New`, `Podcasts`, `Library`, `Search`), `.buttonStyle` (`bordered`, `prominent`, `plain`), 7 lignes `NavigationLink` et carte `Material.ultraThin` dans `Library`, bannière « Your Replay » (`LinearGradient` + texte blanc + coins arrondis), `Picker` segmenté dans `Search`, barre d'onglets Liquid Glass ; la page d'accueil reste en squelettes faute de réseau et le dessin `Canvas` de `MeshBackdrop` n'est pas encore rendu | - | Amber.png | `symbole music.note.list`, `symbole music.mic`, `symbole square.stack`, `symbole music.note`, `symbole folder`, `symbole clock` |
 | Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
 
 ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
@@ -51,7 +51,7 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 
 ## Liquid Glass
 
-Le moteur dessine le verre avec `Canvas::glass` : flou du fond sous la forme, saturation relevée, teinte, tirage des pixels vers le centre près du bord (réfraction), reflet spéculaire sur le liseré et ombre portée. La barre d'onglets système est dessinée avec, en capsule flottante. Les appels `glassEffect(_:in:)` et les `Material` (`ultraThin`, `thin`, `regular`, `bar`) ne sont pas encore reliés au rendu : Amber ne les appelle pas sur l'écran d'accueil, donc leurs registres d'arguments ne sont pas vérifiés.
+Le moteur dessine le verre avec `Canvas::glass` : flou du fond sous la forme, saturation relevée, teinte, tirage des pixels vers le centre près du bord (réfraction), reflet spéculaire sur le liseré et ombre portée. La barre d'onglets système, `glassEffect(_:in:)` et les `Material` (`ultraThin`, `thin`, `regular`, `bar` via `flou_arriere_plan`) sont désormais reliés au rendu (vérifié sur la carte `Material.ultraThin` de Library dans Amber).
 
 ## Cache partagé dyld
 
@@ -146,13 +146,18 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Non vérifié : l'écran de jeu de Gamepad après connexion (il faut un appairage que le serveur d'essai ne reproduit pas).
 - Restes : un seul `UIViewRepresentable` est créé ; la barre d'onglets surligne toujours le premier onglet, seul parcouru.
 
-## Notes, saisie (iPhone 11)
+## Notes, état au 30 décembre 2026 (iPhone 11)
 
-- La saisie de texte et la reconnaissance d'un hashtag fonctionnent. L'arrêt sur `CharacterSet` venait de l'absence de `CoreEmoji.framework/emoji.bitmap` dans les ressources extraites ; le workflow `apps-systeme` l'inclut désormais.
-- Restes : pas de clavier à l’écran ; un emoji tapé juste après un hashtag ne s’est pas affiché lors d’un essai (cause non vérifiée).
+- **Animations et `CADisplayLink`** : `+[UIView setAnimationsEnabled:NO]` est retiré ; `vues/horloge.rs` interpose `CADisplayLink`, attache un `NSMachPort` sur le `NSRunLoop` du fil appelant, et les syscalls/traps de synchronisation (`__bsdthread_*`, `__psynch_mutex*`, sémaphores Mach `-33/-34/-36/-38`, `MIG 3418/3419`) permettent aux fils secondaires (dont `AnimationKit`) de s'endormir proprement. Les 4 écrans (`bienvenue`, `alerte iCloud`, `liste Notes`, `Folders`) se terminent proprement ; le bouton « nouveau dossier » apparaît à côté de « Edit » sur `Folders`.
+- **Bouton « Continue »** : visible en pilule jaune Notes avec texte blanc sur l'écran de bienvenue grâce au repli générique de `formes_ou_cadre` (`vues/composition.rs`) pour les `CASDFElementLayer` visibles encore sans taille (`match-bounds`).
+- **Boutons de l'éditeur** : vérifié sur capture — seule la coche en haut à droite est jaune ; retour, partage, `…` et la barre d'outils du bas sont en verre neutre.
+- **Chargement dyldcache** : `SlideV5` est mis en cache par mapping et les blocs de 4 Mo sont lus en un seul `read_chunk` (`crates/macho/src/dyldcache.rs`), avec `variant_slots` indexé par `BTreeMap`. Un run complet (4 appuis + saisie) reste autour de 7 min 30 s, dominé par l'émulation CPU Unicorn.
+- **Services absents constatés** :
+  - **Clavier à l'écran (`InputUI.app` / `KeyboardArbiter` via `RemoteTextInput` XPC)** : `+[UIKeyboard usesInputSystemUI]` / `+[UIKeyboard inputUIOOP]` délèguent le clavier hors-processus sur iOS 27 ; `InputUI.app` est absent et les envois XPC renvoient l'échec documenté « connexion invalide ».
+  - **Serveur de rendu CoreAnimation (`CARenderServer`)** : avec les animations activées, la transition push de `UINavigationController` vers `ICTK2NoteEditorViewController` reste bloquée en `state: appearing` (`UIPacingAnimationForAnimators`), ce qui empêche `ICTK2TextView` de devenir premier répondeur et bloque la vérification visuelle de la saisie texte/emoji (`AppleColorEmoji-160px.ttc` et `CoreEmoji.framework/emoji.bitmap` sont bien présents dans le VFS).
 
 ## Amber, onglets (30 décembre 2026)
 
 - Les cinq onglets se parcourent sans import manquant ; New, Home et Search restent sur leurs squelettes.
 - `onAppear` exécute son action une fois.
-- Restes : `.task` n'est pas exécuté (les chargements qu'il lance n'ont pas lieu) ; le `Picker` segmenté met toujours en évidence son premier segment et ne répond pas au toucher ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC ; les animations ne sont pas jouées.
+- Restes : `.task` n'est pas exécuté (les chargements qu'il lance n'ont pas lieu) ; le `Picker` segmenté met toujours en évidence son premier segment et ne répond pas au toucher ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC ; les animations font avancer l'horloge mais aucune image intermédiaire n'est dessinée.
