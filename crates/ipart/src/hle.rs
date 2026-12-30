@@ -480,6 +480,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc" => crate::cxx::string_push_back,
         "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm" => crate::cxx::string_reserve,
         "_swift_getGenericMetadata" => get_generic_metadata,
+        "_swift_checkMetadataState" => |uc| Action::Ret2(x(uc, 1), 0),
         "__ZNSt3__19to_stringEi" => crate::cxx::to_string_i32,
         "__ZNSt3__19to_stringEj" => crate::cxx::to_string_u32,
         "__ZNSt3__19to_stringEl" | "__ZNSt3__19to_stringEx" => crate::cxx::to_string_i64,
@@ -1088,7 +1089,8 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if name.contains("SwiftUI4TextVMn") { (32, 8) }
     else if name.contains("SwiftUI9RectangleVMn") || name.contains("SwiftUI6CircleVMn") || name.contains("SwiftUI7DividerVMn")
         || name.contains("TintShapeStyleVMn") || name.contains("SeparatorShapeStyleVMn")
-        || name.contains("PlainButtonStyleVMn") || name.contains("BorderedButtonStyleVMn") { (0, 1) }
+        || name.contains("PlainButtonStyleVMn") || name.contains("BorderedButtonStyleVMn")
+        || name.contains("SegmentedPickerStyleVMn") { (0, 1) }
     else if name.contains("SwiftUI7CapsuleVMn") || name.contains("SwiftUI8MaterialVMn") { (1, 1) }
     else if name.contains("SwiftUI11StrokeStyleVMn") { (48, 8) }
     else if name.contains("SwiftUI16RoundedRectangleVMn") { (17, 8) }
@@ -1463,7 +1465,7 @@ fn opaque_underlying(uc: &mut Uc, d: u64, args: &[u64], index: u64) -> Option<u6
     let slot = first + 4 * index;
     let name = (slot as i64 + rd_u32(uc, slot) as i32 as i64) as u64;
     let saved = std::mem::replace(&mut uc.get_data_mut().gctx, args.to_vec());
-    let m = meta_from_mangled(uc, name, 0x800);
+    let m = meta_from_mangled(uc, name, 0x4000);
     uc.get_data_mut().gctx = saved;
     Some(m)
 }
@@ -2077,8 +2079,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                     let buf = rd_u64(uc, ptr);
                     let n = if buf == 0 { 0 } else { rd_u64(uc, buf + 16).min(256) };
                     let em = uc.get_data_mut().gargs.get(&args[0]).and_then(|a| a.first().copied()).unwrap_or(0);
-                    let es = if em > 0x2_0000_0000 { size_of_meta(uc, em).max(1) } else { 8 };
-                    let stride = align_up(es, 8);
+                    let stride = if em > 0x2_0000_0000 { meta_stride(uc, em).max(1) } else { 8 };
                     for i in 0..n { elems.push(buf + 32 + i * stride); }
                 } else if ds == 16 {
                     let (lo, hi) = (rd_u64(uc, ptr) as i64, rd_u64(uc, ptr + 8) as i64);
@@ -2295,8 +2296,11 @@ fn eval_next(uc: &mut Uc) -> Action {
                         if rang != choisi { continue; }
                     }
                     uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                } else if nd.kind == "Picker" {
+                    uc.get_data_mut().ui_items.pop();
+                    uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack("Picker".into(), 0.0)));
                 }
-                if (nd.kind == "Button" || nd.kind == "Container") && nd.aux.len() >= 6 && nd.aux[4] > 0x2_0000_0000 {
+                if (nd.kind == "Button" || nd.kind == "Container" || nd.kind == "Picker") && nd.aux.len() >= 6 && nd.aux[4] > 0x2_0000_0000 {
                     uc.get_data_mut().view_stack.push((nd.aux[4], nd.aux[5], depth + 1));
                 }
                 continue;
@@ -2357,10 +2361,10 @@ fn eval_next(uc: &mut Uc) -> Action {
         if uc.get_data_mut().trace { let mut raw = [0u8; 48]; uc.mem_read(assoc, &mut raw).ok(); eprintln!("[assoc] {assoc:#x}: {raw:02x?}"); }
         let view_args = uc.get_data_mut().gargs.get(&meta).cloned().unwrap_or_default();
         let saved_ctx = std::mem::replace(&mut uc.get_data_mut().gctx, view_args);
-        let body_meta = meta_from_mangled(uc, assoc & !1, 0x800);
+        let body_meta = meta_from_mangled(uc, assoc & !1, 0x4000);
         uc.get_data_mut().gctx = saved_ctx;
         let bn = type_name(uc, body_meta);
-        if bn.contains("NeverOMn") || bn == "Never" {
+        if est_never(&bn) {
             if std::env::var("IPART_UIK").is_ok() {
                 let cs: Vec<(u64, String)> = uc.get_data_mut().conformances.iter().filter(|(t, _, _)| *t == desc).map(|(_, c, p)| (*c, p.clone())).collect();
                 for (c, pn) in cs { let wt2 = witness_table(uc, c, meta); let ents = uc.get_data_mut().wtables.get(&wt2).cloned().unwrap_or_default(); eprintln!("[uik] {name} conf={c:#x} proto={pn} wt={wt2:#x} entrées={ents:x?}"); }
@@ -2664,6 +2668,17 @@ mod tests {
         assert_eq!(info_of_import("_$s7SwiftUI7CapsuleVMn"), (1, 1));
         assert_eq!(info_of_import("_$s7SwiftUI8MaterialVMn"), (1, 1));
     }
+
+    #[test]
+    fn est_never_ne_confond_pas_une_liste_avec_body_never() {
+        assert!(est_never("Never"));
+        assert!(est_never("_$ss5NeverOMn"));
+        assert!(!est_never("7SwiftUI4ListVMn<_$ss5NeverOMn, 7SwiftUI4TextVMn>"));
+    }
+}
+
+fn est_never(nom: &str) -> bool {
+    nom == "Never" || nom.ends_with("NeverOMn")
 }
 
 fn nom_modificateur_opaque(dn: &str) -> &str {

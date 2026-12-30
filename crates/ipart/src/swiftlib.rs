@@ -349,6 +349,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, off + 16, ctx);
             Action::Void
         },
+        n if n.starts_with("_$s7SwiftUI7ForEachV") && n.contains("s12Identifiable") && n.contains("_7content") => |uc| {
+            let (data, f, ctx, dm) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
+            let out = uc.reg_read(R::X8).unwrap();
+            let ds = size_of_meta(uc, dm).min(4096);
+            let mut b = vec![0u8; ds as usize];
+            uc.mem_read(data, &mut b).ok();
+            uc.mem_write(out, &b).ok();
+            let off = out + crate::hle::align_up(ds, 8);
+            wr_u64(uc, off, 0);
+            wr_u64(uc, off + 8, f);
+            wr_u64(uc, off + 16, ctx);
+            Action::Void
+        },
         "_$s7SwiftUI7ForEachV7contentyq0_7ElementQzcvs" => |uc| {
             let (f, ctx, selfm, this) = (x(uc, 0), x(uc, 1), x(uc, 2), uc.reg_read(R::X20).unwrap());
             let dm = uc.get_data_mut().gargs.get(&selfm).and_then(|a| a.first().copied()).unwrap_or(0);
@@ -456,6 +469,19 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(index_suivant_chaine(&soi, idx))
         },
         "_$sSSySsSnySS5IndexVGcig" => |_| Action::Void,
+        "_$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
+        },
+        "_$sSy10FoundationE18trimmingCharacters2inSSAA12CharacterSetV_tF" => |uc| {
+            let set_ptr = x(uc, 0);
+            let soi_ptr = uc.reg_read(R::X20).unwrap_or(0);
+            let jeu = if set_ptr > 0x1000 { rd_u64(uc, set_ptr) } else { set_ptr };
+            let s = swift_string(uc, rd_u64(uc, soi_ptr), rd_u64(uc, soi_ptr + 8));
+            let res = rogner_caracteres(&s, jeu);
+            let (a, b) = make_swift_string(uc, res);
+            Action::Ret2(a, b)
+        },
         "_$s7SwiftUI9NamespaceV12wrappedValueAC2IDVvg" => |_| Action::Ret(1),
         "_$sSo20NSNotificationCenterC10FoundationE9publisher3for6objectAbCE9PublisherVSo0A4Namea_yXlSgtF" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -703,9 +729,16 @@ fn index_suivant_chaine(s: &str, brut: u64) -> u64 {
     ((next as u64) << 16) | 0xf
 }
 
+fn rogner_caracteres(s: &str, jeu: u64) -> &str {
+    match jeu {
+        1 => s.trim(),
+        _ => s.trim(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{caractere_a_index, composante_calendrier, index_suivant_chaine};
+    use super::{caractere_a_index, composante_calendrier, index_suivant_chaine, rogner_caracteres};
 
     #[test]
     fn le_calendrier_extrait_les_composantes_utc_d_une_date() {
@@ -729,5 +762,11 @@ mod tests {
         }
         assert_eq!(lus, vec!["a", "é", "!"]);
         assert_eq!(idx >> 16, s.len() as u64);
+    }
+
+    #[test]
+    fn rogner_caracteres_enleve_espaces_et_retours_a_la_ligne() {
+        assert_eq!(rogner_caracteres(" \t\n bonjour \r\n", 1), "bonjour");
+        assert_eq!(rogner_caracteres("   \n\t ", 1), "");
     }
 }

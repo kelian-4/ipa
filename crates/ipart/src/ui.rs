@@ -140,13 +140,15 @@ fn add_mod(uc: &mut Uc, name: &str) {
 fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
     let out = uc.reg_read(R::X8).unwrap();
     let selfp = uc.reg_read(R::X20).unwrap();
-    let mut b = vec![0u8; 4096];
+    let m = self_meta.and_then(|r| uc.reg_read(r).ok()).unwrap_or(0);
+    let sz = if m > 0x2_0000_0000 { size_of_meta(uc, m).clamp(64, 65536) } else { 4096 } as usize;
+    let mut b = vec![0u8; sz];
     uc.mem_read(selfp, &mut b).ok();
-    if std::env::var("IPART_EV").is_ok() { let m = uc.reg_read(R::X1).unwrap_or(0); let tn = if m > 0x2_0000_0000 { crate::hle::type_name(uc, m) } else { String::new() }; eprintln!("[add_mod] {name} self={selfp:#x} x1meta={tn} {:02x?}", &b[..32]); }
-    let buf = alloc(uc, 4112, 16);
+    if std::env::var("IPART_EV").is_ok() { let tn = if m > 0x2_0000_0000 { crate::hle::type_name(uc, m) } else { String::new() }; eprintln!("[add_mod] {name} self={selfp:#x} sz={sz} meta={tn} {:02x?}", &b[..b.len().min(32)]); }
+    let buf = alloc(uc, sz as u64 + 16, 16);
     uc.mem_write(buf, &b).ok();
     let mut aux = vec![buf];
-    if let Some(r) = self_meta { aux.push(uc.reg_read(r).unwrap_or(0)); }
+    if self_meta.is_some() { aux.push(m); }
     let p = new_node(uc, "Mod", name, aux);
     wr_u64(uc, out, p);
     if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
@@ -163,6 +165,17 @@ fn style_de_bouton(uc: &mut Uc, meta: u64) -> &'static str {
     let importe = uc.get_data_mut().gmetas.iter().find(|(k, v)| **v == meta && k.starts_with("acc:")).map(|(k, _)| k.clone());
     let nom = match importe { Some(n) => n, None => crate::hle::type_name(uc, meta) };
     nom_de_style(&nom)
+}
+
+fn nom_de_style_picker(type_du_style: &str) -> &'static str {
+    if type_du_style.contains("SegmentedPickerStyle") { "segmented" }
+    else { "auto" }
+}
+
+fn style_de_picker(uc: &mut Uc, meta: u64) -> &'static str {
+    let importe = uc.get_data_mut().gmetas.iter().find(|(k, v)| **v == meta && k.starts_with("acc:")).map(|(k, _)| k.clone());
+    let nom = match importe { Some(n) => n, None => crate::hle::type_name(uc, meta) };
+    nom_de_style_picker(&nom)
 }
 
 pub fn lookup(name: &str) -> Option<Handler> {
@@ -364,12 +377,100 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out, p);
             Action::Void
         },
-        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("19BorderedButtonStyleVACycfC") || n.contains("16PlainButtonStyleVACycfC") || n.contains("7DividerVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
+        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("19BorderedButtonStyleVACycfC") || n.contains("16PlainButtonStyleVACycfC") || n.contains("20SegmentedPickerStyleVACycfC") || n.contains("7DividerVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
         n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
         n if n.contains("11buttonStyle") => |uc| { let style = style_de_bouton(uc, x(uc, 2)); add_mod(uc, &format!("buttonStyle={style}")); Action::Void },
+        n if n.starts_with("_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7content") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let title = swift_string(uc, x(uc, 0), x(uc, 1));
+            let (lf, lc) = (x(uc, 5), x(uc, 6));
+            let sp = uc.reg_read(R::SP).unwrap();
+            let lm = rd_u64(uc, sp);
+            let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
+            let lb = alloc(uc, sz + 128, 16);
+            let p = new_node(uc, "Picker", &title, vec![0, 0, lf, lc, lm, lb]);
+            wr_u64(uc, out, p);
+            if in_app(uc, lf) {
+                Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
+            } else {
+                Action::Void
+            }
+        },
+        n if n.starts_with("_$s7SwiftUI14NavigationLinkV11destination5label") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap();
+            let (lf, lc, lm) = (x(uc, 1), x(uc, 2), x(uc, 3));
+            let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
+            let lb = alloc(uc, sz + 128, 16);
+            let p = new_node(uc, "Container", "NavigationLink", vec![0, 0, lf, lc, lm, lb]);
+            wr_u64(uc, out, p);
+            if in_app(uc, lf) {
+                Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
+            } else {
+                Action::Void
+            }
+        },
+        n if n.contains("ViewPAAE11pickerStyle") => |uc| {
+            let style = style_de_picker(uc, x(uc, 2));
+            add_mod_typed(uc, &format!("pickerStyle={style}"), Some(R::X1));
+            Action::Void
+        },
+        n if n.contains("ViewPAAE12labelsHidden") => |uc| { pass_self_with(uc, R::X0); Action::Void },
+        n if n.starts_with("_$s7SwiftUI4ViewPAAE8modifieryAA15ModifiedContentVyxqd__Gqd__lF") => |uc| {
+            let (modp, selfm, modm) = (x(uc, 0), x(uc, 1), x(uc, 2));
+            let (selfp, out) = (uc.reg_read(R::X20).unwrap(), uc.reg_read(R::X8).unwrap());
+            let sz_s = if selfm > 0x2_0000_0000 { size_of_meta(uc, selfm).min(65536) } else { 8 };
+            let sz_m = if modm > 0x2_0000_0000 { size_of_meta(uc, modm).min(65536) } else { 8 };
+            let al_m = if modm > 0x2_0000_0000 { crate::hle::align_of_meta(uc, modm).max(1) } else { 8 };
+            let mo = crate::hle::align_up(sz_s, al_m);
+            let mut bs = vec![0u8; sz_s as usize];
+            uc.mem_read(selfp, &mut bs).ok();
+            uc.mem_write(out, &bs).ok();
+            let mut bm = vec![0u8; sz_m as usize];
+            if modp > 0x1000 { uc.mem_read(modp, &mut bm).ok(); }
+            uc.mem_write(out + mo, &bm).ok();
+            Action::Void
+        },
+        n if (n.starts_with("_$s7SwiftUI18_TaskValueModifierV") || n.starts_with("_$s7SwiftUI23_GeometryActionModifierV")) && n.ends_with("cfC") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { uc.mem_write(out, &[0u8; 32]).ok(); }
+            Action::Void
+        },
+        n if n.contains("ViewPAAE21navigationDestination4item11destination") => |uc| {
+            pass_self_with(uc, R::X3);
+            Action::Void
+        },
+        "_$s7SwiftUI19AccessibilityTraitsV8isHeaderACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
+        },
+        n if n.contains("ViewPAAE22accessibilityAddTraits") => |uc| { pass_self_with(uc, R::X1); Action::Void },
+        n if n.contains("10FocusStateV14projectedValue") => |uc| {
+            let (selfp, out) = (uc.reg_read(R::X20).unwrap_or(0), uc.reg_read(R::X8).unwrap_or(0));
+            if out > 0x1000 { wr_u64(uc, out, selfp); Action::Void } else { Action::Ret(selfp) }
+        },
+        n if n.contains("10FocusStateV12wrappedValuexvg") => |uc| {
+            let (meta, out) = (x(uc, 0), uc.reg_read(R::X8).unwrap_or(0));
+            let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta).clamp(1, 256) } else { 1 } as usize;
+            if out > 0x1000 {
+                let b = vec![0u8; sz];
+                uc.mem_write(out, &b).ok();
+                if meta > 0x2_0000_0000 && crate::hle::type_name(uc, meta).starts_with("Optional<") && sz >= 2 {
+                    uc.mem_write(out + (sz as u64 - 1), &[1u8]).ok();
+                }
+            }
+            Action::Void
+        },
+        n if n.contains("ViewPAAE8onAppear7perform") => |uc| { pass_self_with(uc, R::X2); Action::Void },
+        n if n.contains("ViewPAAE11onDisappear7perform") => |uc| { pass_self_with(uc, R::X2); Action::Void },
+        "_$s7SwiftUI16RedactionReasonsV11placeholderACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
+        },
+        n if n.contains("ViewPAAE8redacted6reason") => |uc| { pass_self_with(uc, R::X1); Action::Void },
+        n if n.contains("ViewPAAE12contentShape_6eoFill") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         n if n.contains("18LocalizedStringKeyV0D13InterpolationV15literalCapacity") => |uc| {
             uc.get_data_mut().interp.clear();
             Action::Void
@@ -749,7 +850,7 @@ fn hsb_vers_rvb(teinte: f64, saturation: f64, luminosite: f64) -> (f64, f64, f64
 
 #[cfg(test)]
 mod tests_style {
-    use super::{hsb_vers_rvb, nom_de_style};
+    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker};
 
     #[test]
     fn un_style_de_bouton_est_reconnu_par_son_type() {
@@ -758,6 +859,12 @@ mod tests_style {
         assert_eq!(nom_de_style("acc:_$s7SwiftUI21BorderlessButtonStyleVMa"), "auto");
         assert_eq!(nom_de_style("acc:_$s7SwiftUI16PlainButtonStyleVMa"), "plain");
         assert_eq!(nom_de_style("StyleDeLApp"), "plain");
+    }
+
+    #[test]
+    fn un_style_de_picker_est_reconnu_par_son_type() {
+        assert_eq!(nom_de_style_picker("acc:_$s7SwiftUI20SegmentedPickerStyleVMa"), "segmented");
+        assert_eq!(nom_de_style_picker("AutreStyle"), "auto");
     }
 
     #[test]

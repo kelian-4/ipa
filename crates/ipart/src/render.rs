@@ -5,6 +5,7 @@ pub enum N {
     Stack(bool, f64, u8, Vec<N>),
     ZStack(Vec<N>),
     Grid(usize, f64, Vec<N>),
+    Picker(Vec<N>),
     Group(Vec<N>),
     Pad([f64; 4], Box<N>),
     Frame(Option<f64>, Box<N>),
@@ -123,7 +124,9 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
                 if base == "Grid" {
                     let colonnes = k.split_once('/').and_then(|(_, n)| n.parse().ok()).unwrap_or(1);
                     N::Grid(colonnes, *sp, flatten(ks))
-                } else if base == "ZStack" { N::ZStack(flatten(ks)) } else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
+                } else if base == "ZStack" { N::ZStack(flatten(ks)) }
+                else if base == "Picker" { N::Picker(flatten(ks)) }
+                else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
             }
             UiItem::Group => N::Group(ks),
             UiItem::Pad(p) => N::Pad(*p, Box::new(one(ks))),
@@ -171,6 +174,7 @@ pub struct Style {
     pub lignes: usize,
     pub bordure: bool,
     pub sans_teinte: bool,
+    pub segmente: bool,
     pub size: f32,
     pub bold: bool,
     pub accent: bool,
@@ -569,6 +573,8 @@ fn appliquer_modificateur(nom: &str, st: &mut Style) {
         st.prominent = style == "prominent";
         st.bordure = style == "bordered";
         st.sans_teinte = style == "plain";
+    } else if let Some(style) = nom.strip_prefix("pickerStyle=") {
+        st.segmente = style == "segmented";
     } else if let Some(niveau) = nom.strip_prefix("teinte=") {
         st.teinte = match niveau { "secondary" => 1, "tertiary" => 2, "quaternary" => 3, _ => 0 };
     } else if let Some(v) = nom.strip_prefix("alignement=") {
@@ -645,6 +651,16 @@ impl<'a> Layout<'a> {
                 if hauteurs.is_empty() { return (0.0, 0.0); }
                 (avail, hauteurs.iter().sum::<f64>() + sp * (hauteurs.len() - 1) as f64)
             }
+            N::Picker(ks) => {
+                if ks.is_empty() { return (0.0, 0.0); }
+                if st.segmente { (avail, 32.0) } else {
+                    let s2 = Style { size: 15.0, ..st.clone() };
+                    let ms: Vec<(f64, f64)> = ks.iter().map(|k| self.measure(k, avail, &s2)).collect();
+                    let w: f64 = ms.iter().map(|m| m.0).sum::<f64>() + 12.0 * (ks.len().saturating_sub(1) as f64);
+                    let h = ms.iter().map(|m| m.1).fold(0.0, f64::max);
+                    (w.min(avail), h)
+                }
+            }
             N::ZStack(ks) => ks.iter().map(|k| self.measure(k, avail, st)).fold((0.0, 0.0), |a, m| (f64::max(a.0, m.0), f64::max(a.1, m.1))),
             N::Stack(v, sp, _, ks) => {
                 let spacers = ks.iter().filter(|k| is_spacer(k)).count();
@@ -710,6 +726,29 @@ impl<'a> Layout<'a> {
                         self.draw(cv, k, x + i as f64 * (cellule + sp), yy, cellule, hauteur, st);
                     }
                     yy += hauteur + sp;
+                }
+            }
+            N::Picker(ks) => {
+                if ks.is_empty() { return; }
+                let n = ks.len() as f64;
+                if st.segmente {
+                    cv.rrect(x, y, w, h, 8.0, [233, 233, 235], true, 0.0);
+                    let cell_w = (w - 4.0) / n;
+                    cv.rrect(x + 2.0, y + 2.0, cell_w, (h - 4.0).max(1.0), 6.5, [255, 255, 255], true, 0.0);
+                    for (i, k) in ks.iter().enumerate() {
+                        let s2 = Style { size: 13.0, bold: i == 0, accent: false, ..st.clone() };
+                        let m = self.measure(k, cell_w - 8.0, &s2);
+                        let cx = x + 2.0 + i as f64 * cell_w + ((cell_w - m.0) / 2.0).max(0.0);
+                        let cy = y + ((h - m.1) / 2.0).max(0.0);
+                        self.draw(cv, k, cx, cy, m.0.min(cell_w - 8.0), m.1, &s2);
+                    }
+                } else {
+                    let s2 = Style { size: 15.0, ..st.clone() };
+                    let cell_w = w / n;
+                    for (i, k) in ks.iter().enumerate() {
+                        let m = self.measure(k, cell_w, &s2);
+                        self.draw(cv, k, x + i as f64 * cell_w, y + ((h - m.1) / 2.0).max(0.0), m.0, m.1, &s2);
+                    }
                 }
             }
             N::Stack(v, sp, al, ks) => {
@@ -1178,9 +1217,25 @@ mod tests {
             (1, UiItem::Leaf(Node { kind: "Button".into(), text: "Sign In".into(), ..Default::default() })),
         ];
         let tree = build(&items);
-        let st = Style { size: 17.0, bold: false, accent: false, prominent: false, bordure: false, sans_teinte: false, teinte: 0, alignement: 1, lignes: 0 };
+        let st = Style { size: 17.0, alignement: 1, ..Default::default() };
         let m = lay.measure(&tree, 300.0, &st);
         let bold_w = text_width(&fonts.bold, "Sign In", 17.0);
         assert!(m.0 >= bold_w + 24.0 - 0.1, "largeur={} attendu>={}", m.0, bold_w + 24.0);
+    }
+
+    #[test]
+    fn un_picker_segmente_dispose_ses_segments_en_rangee() {
+        let items = vec![
+            (0, UiItem::Mod("pickerStyle=segmented".into())),
+            (1, UiItem::Stack("Picker".into(), 0.0)),
+            (2, UiItem::Leaf(Node { kind: "Text".into(), text: "Un".into(), ..Default::default() })),
+            (2, UiItem::Leaf(Node { kind: "Text".into(), text: "Deux".into(), ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 240, 80, 1.0).expect("fonts");
+        let y = 40;
+        let fond_inactif = pixel(&cv, 220, y);
+        assert!(fond_inactif[0] < 245 && fond_inactif[0] > 210, "{fond_inactif:?}");
+        let fond_actif = pixel(&cv, 15, y);
+        assert_eq!(fond_actif, [255, 255, 255]);
     }
 }
