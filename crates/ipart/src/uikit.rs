@@ -154,26 +154,55 @@ pub fn draw(uc: &mut Uc, view: u64) -> Action {
 
 pub fn named_color(n: &str) -> [u8; 4] {
     let (base, op) = match n.split_once('@') { Some((b, o)) => (b, o.parse::<f64>().unwrap_or(1.0)), None => (n, 1.0) };
+    let op = op.clamp(0.0, 1.0);
     if let Some(v) = base.strip_prefix("rgb:") {
         let p: Vec<f64> = v.split(',').filter_map(|t| t.parse().ok()).collect();
-        if p.len() == 4 { return [(p[0] * 255.0) as u8, (p[1] * 255.0) as u8, (p[2] * 255.0) as u8, (p[3] * op * 255.0) as u8]; }
+        if p.len() == 4 {
+            let scale = if p[0] > 1.0 || p[1] > 1.0 || p[2] > 1.0 { 1.0 } else { 255.0 };
+            return [
+                (p[0] * scale).clamp(0.0, 255.0).round() as u8,
+                (p[1] * scale).clamp(0.0, 255.0).round() as u8,
+                (p[2] * scale).clamp(0.0, 255.0).round() as u8,
+                (p[3].clamp(0.0, 1.0) * op * 255.0).round() as u8,
+            ];
+        }
     }
-    let c = match base {
-        "green" => [52, 199, 89],
-        "red" => [255, 59, 48],
-        "orange" => [255, 149, 0],
-        "yellow" => [255, 204, 0],
-        "blue" | "accent" => [0, 122, 255],
-        "black" => [0, 0, 0],
-        "white" => [255, 255, 255],
-        "gray" => [142, 142, 147],
-        _ => [128, 128, 128],
+    let (c, base_a) = match base {
+        "green" => ([52, 199, 89], 1.0),
+        "red" => ([255, 59, 48], 1.0),
+        "orange" => ([255, 149, 0], 1.0),
+        "yellow" => ([255, 204, 0], 1.0),
+        "pink" => ([255, 45, 85], 1.0),
+        "purple" => ([175, 82, 222], 1.0),
+        "indigo" => ([88, 86, 214], 1.0),
+        "teal" => ([48, 176, 199], 1.0),
+        "blue" | "accent" => ([0, 122, 255], 1.0),
+        "black" | "primary" => ([0, 0, 0], 1.0),
+        "white" => ([255, 255, 255], 1.0),
+        "clear" => ([0, 0, 0], 0.0),
+        "secondary" => ([60, 60, 67], 0.6),
+        "tertiary" => ([60, 60, 67], 0.3),
+        "quaternary" => ([60, 60, 67], 0.18),
+        "gray" => ([142, 142, 147], 1.0),
+        _ => ([142, 142, 147], 1.0),
     };
-    [c[0], c[1], c[2], (op * 255.0) as u8]
+    [c[0], c[1], c[2], (base_a * op * 255.0).round() as u8]
 }
 
 pub fn color_init_rgb(uc: &mut Uc) -> Action {
     let (r, g, b, a) = (dreg(uc, R::D0), dreg(uc, R::D1), dreg(uc, R::D2), dreg(uc, R::D3));
+    Action::Ret(crate::ui::new_node(uc, "Color", &format!("rgb:{r},{g},{b},{a}"), vec![]))
+}
+
+pub fn color_init_white(uc: &mut Uc) -> Action {
+    let (w, a) = (dreg(uc, R::D0), dreg(uc, R::D1));
+    Action::Ret(crate::ui::new_node(uc, "Color", &format!("rgb:{w},{w},{w},{a}"), vec![]))
+}
+
+pub fn color_from_uicolor(uc: &mut Uc) -> Action {
+    let o = crate::hle::x(uc, 0);
+    let rgba = uc.get_data().objc.uik.colors.get(&o).copied().unwrap_or([142, 142, 147, 255]);
+    let (r, g, b, a) = (rgba[0] as f64 / 255.0, rgba[1] as f64 / 255.0, rgba[2] as f64 / 255.0, rgba[3] as f64 / 255.0);
     Action::Ret(crate::ui::new_node(uc, "Color", &format!("rgb:{r},{g},{b},{a}"), vec![]))
 }
 
@@ -227,15 +256,30 @@ fn draw_msg(uc: &mut Uc, recv: u64, cn: &str, anc: &str, class_side: bool, sel: 
     let c = if cn.is_empty() { anc } else { cn };
     if class_side && (c == "UIColor" || anc == "UIColor") {
         let col = match sel {
-            "blackColor" => [0, 0, 0, 255],
-            "whiteColor" => [255, 255, 255, 255],
+            "blackColor" | "labelColor" => [0, 0, 0, 255],
+            "whiteColor" | "systemBackgroundColor" | "secondarySystemGroupedBackgroundColor" => [255, 255, 255, 255],
+            "secondarySystemBackgroundColor" | "systemGroupedBackgroundColor" => [242, 242, 247, 255],
+            "tertiarySystemBackgroundColor" | "tertiarySystemGroupedBackgroundColor" => [255, 255, 255, 255],
+            "secondaryLabelColor" => [60, 60, 67, 153],
+            "tertiaryLabelColor" => [60, 60, 67, 77],
+            "quaternaryLabelColor" => [60, 60, 67, 46],
+            "separatorColor" => [60, 60, 67, 74],
             "clearColor" => [0, 0, 0, 0],
             "redColor" | "systemRedColor" => [255, 59, 48, 255],
             "greenColor" | "systemGreenColor" => [52, 199, 89, 255],
-            "blueColor" | "systemBlueColor" => [0, 122, 255, 255],
+            "blueColor" | "systemBlueColor" | "tintColor" => [0, 122, 255, 255],
             "orangeColor" | "systemOrangeColor" => [255, 149, 0, 255],
             "yellowColor" | "systemYellowColor" => [255, 204, 0, 255],
+            "systemPinkColor" => [255, 45, 85, 255],
+            "purpleColor" | "systemPurpleColor" => [175, 82, 222, 255],
+            "systemIndigoColor" => [88, 86, 214, 255],
+            "systemTealColor" => [48, 176, 199, 255],
             "grayColor" | "systemGrayColor" => [142, 142, 147, 255],
+            "systemGray2Color" => [174, 174, 178, 255],
+            "systemGray3Color" => [199, 199, 204, 255],
+            "systemGray4Color" => [209, 209, 214, 255],
+            "systemGray5Color" => [229, 229, 234, 255],
+            "systemGray6Color" => [242, 242, 247, 255],
             "lightGrayColor" => [170, 170, 170, 255],
             "darkGrayColor" => [85, 85, 85, 255],
             "colorWithRed:green:blue:alpha:" => { let v: Vec<u8> = (0..4).map(|i| (d(uc, i).clamp(0.0, 1.0) * 255.0) as u8).collect(); [v[0], v[1], v[2], v[3]] }
@@ -412,5 +456,13 @@ mod tests_fond {
         assert_eq!(fond_de_vue(None, false), Some([0, 0, 0, 255]));
         assert_eq!(fond_de_vue(None, true), None);
         assert_eq!(fond_de_vue(Some([1, 2, 3, 255]), false), Some([1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn named_color_resout_couleurs_systeme_et_opacite_rgb() {
+        assert_eq!(named_color("pink"), [255, 45, 85, 255]);
+        assert_eq!(named_color("clear"), [0, 0, 0, 0]);
+        assert_eq!(named_color("white@0.50"), [255, 255, 255, 128]);
+        assert_eq!(named_color("rgb:1,0,0,1@0.50"), [255, 0, 0, 128]);
     }
 }

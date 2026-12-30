@@ -23,7 +23,7 @@ pub enum UiItem {
     Mod(String),
     Leaf(Node),
     EnvFont(Node),
-    EnvColor,
+    EnvColor(String),
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +154,19 @@ fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
     if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
 }
 
+fn tag_self_with(uc: &mut Uc, name: &str, meta_reg: R) {
+    let out = uc.reg_read(R::X8).unwrap();
+    let selfp = uc.reg_read(R::X20).unwrap();
+    let m = uc.reg_read(meta_reg).unwrap_or(0);
+    let sz = if m > 0x2_0000_0000 { size_of_meta(uc, m) } else { 8 }.min(65536) as usize;
+    let mut b = vec![0u8; sz];
+    uc.mem_read(selfp, &mut b).ok();
+    uc.mem_write(out, &b).ok();
+    let off = (sz as u64 + 7) & !7;
+    let p = new_node(uc, "ModTag", name, vec![]);
+    wr_u64(uc, out + off, p);
+}
+
 fn nom_de_style(type_du_style: &str) -> &'static str {
     if type_du_style.contains("Prominent") { "prominent" }
     else if type_du_style.contains("BorderlessButtonStyle") || type_du_style.contains("DefaultButtonStyle") { "auto" }
@@ -246,8 +259,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(found.unwrap_or(0))
         },
         n if n.contains("4TextV15foregroundStyle") => |uc| {
-            let regs = [x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4)];
-            for (r, v) in [R::X0, R::X1, R::X2, R::X3].into_iter().zip(regs) { uc.reg_write(r, v).ok(); }
+            let (style_ptr, t, b, c, d, style_meta) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4), x(uc, 5));
+            let sname = if style_meta > 0x1_0000_0000 { crate::hle::type_name(uc, style_meta) } else { String::new() };
+            let mod_str = if sname.contains("HierarchicalShapeStyle") {
+                let mut byte = [0u8; 1];
+                if style_ptr > 0x1000 { uc.mem_read(style_ptr, &mut byte).ok(); }
+                let niv = match byte[0] { 1 => "secondary", 2 => "tertiary", 3 => "quaternary", _ => "primary" };
+                Some(format!("teinte:{niv}"))
+            } else if sname.contains("TintShapeStyle") {
+                Some("couleur:accent".into())
+            } else if style_ptr > 0x1000 {
+                let id = rd_u64(uc, style_ptr);
+                uc.get_data().nodes.get(&id).filter(|n| n.kind == "Color" && !n.text.is_empty()).map(|n| format!("couleur:{}", n.text))
+            } else {
+                None
+            };
+            if let (Some(m), Some(nd)) = (mod_str, uc.get_data_mut().nodes.get_mut(&t)) {
+                nd.mods.push(m);
+            }
+            for (r, v) in [(R::X0, t), (R::X1, b), (R::X2, c), (R::X3, d)] { uc.reg_write(r, v).ok(); }
             Action::Void
         },
         n if n.contains("4FontV4bold") => |uc| {
@@ -255,6 +285,27 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
             Action::Ret(p)
         },
+        "_$s7SwiftUI5GlassV7regularACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
+        },
+        n if n.contains("ViewPAAE11glassEffect_2in") => |uc| {
+            let (shape_ptr, shape_meta) = (x(uc, 1), x(uc, 3));
+            let sname = if shape_meta > 0x1_0000_0000 { crate::hle::type_name(uc, shape_meta) } else { String::new() };
+            let r = if sname.contains("RoundedRectangle") && shape_ptr > 0x1000 {
+                f64::from_bits(rd_u64(uc, shape_ptr)).clamp(0.0, 1000.0)
+            } else if sname.contains("Capsule") || sname.contains("Circle") {
+                1000.0
+            } else if sname.contains("Rectangle") {
+                0.0
+            } else {
+                16.0
+            };
+            tag_self_with(uc, &format!("glassEffect={r:.2}"), R::X2);
+            Action::Void
+        },
+        "_$s7SwiftUI5ColorV_5white7opacityA2C13RGBColorSpaceO_S2dtcfC" => crate::uikit::color_init_white,
+        "_$s7SwiftUI5ColorV02uiC0ACSo7UIColorC_tcfC" => crate::uikit::color_from_uicolor,
         "_$s7SwiftUI5ColorV3hue10saturation10brightness7opacityACSd_S3dtcfC" => |uc| {
             let d = |uc: &Uc, r| f64::from_bits(uc.reg_read(r).unwrap_or(0));
             let (r, g, b) = hsb_vers_rvb(d(uc, R::D0), d(uc, R::D1), d(uc, R::D2));
@@ -269,6 +320,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI5ColorV5clearACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "clear", vec![])),
         "_$s7SwiftUI5ColorV3redACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "red", vec![])),
         "_$s7SwiftUI5ColorV5greenACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "green", vec![])),
+        "_$s7SwiftUI5ColorV4pinkACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "pink", vec![])),
+        "_$s7SwiftUI5ColorV6purpleACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "purple", vec![])),
+        "_$s7SwiftUI5ColorV6indigoACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "indigo", vec![])),
+        "_$s7SwiftUI5ColorV4tealACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "teal", vec![])),
         "_$s7SwiftUI5ColorV4grayACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "gray", vec![])),
         "_$s7SwiftUI5ColorV7primaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "primary", vec![])),
         "_$s7SwiftUI5ColorV9secondaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "secondary", vec![])),
@@ -381,7 +436,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
-        n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
+        n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "textInputAutocapitalization"); Action::Void },
         n if n.contains("11buttonStyle") => |uc| { let style = style_de_bouton(uc, x(uc, 2)); add_mod(uc, &format!("buttonStyle={style}")); Action::Void },
         n if n.starts_with("_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -627,9 +682,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
                     then: Some(|uc| {
                         if let Some(Some(a)) = uc.get_data_mut().pile_animations.pop() {
                             if !a.repete && a.duree.is_finite() && a.duree > 0.0 {
-                                let ns = (a.duree * 1_000_000_000.0) as u64;
+                                let avance = a.duree * a.evaluer(a.duree);
+                                let ns = (avance * 1_000_000_000.0) as u64;
                                 let h = uc.get_data_mut();
-                                h.horloge_anim += a.duree;
+                                h.horloge_anim += avance;
                                 h.now_ns = h.now_ns.saturating_add(ns);
                             }
                         }
@@ -709,8 +765,23 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X3); Action::Void },
         n if n.contains("ViewPAAE12fileImporter") => |uc| { pass_self_with(uc, R::X6); Action::Void },
-        n if n.contains("ViewPAAE15navigationTitle") && (n.contains("18LocalizedStringKeyV") || n.contains("yQrAA4TextVF")) => |uc| { pass_self_with(uc, R::X4); Action::Void },
-        n if n.contains("ViewPAAE15navigationTitle") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE15navigationTitle") && n.contains("18LocalizedStringKeyV") => |uc| {
+            let titre = swift_string(uc, x(uc, 0), x(uc, 1));
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X4);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE15navigationTitle") && n.contains("yQrAA4TextVF") => |uc| {
+            let t = x(uc, 0);
+            let titre = uc.get_data().nodes.get(&t).map(|n| n.text.clone()).unwrap_or_default();
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X4);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE15navigationTitle") => |uc| {
+            let p = x(uc, 0);
+            let titre = if p > 0x1000 { swift_string(uc, rd_u64(uc, p), rd_u64(uc, p + 8)) } else { String::new() };
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X1);
+            Action::Void
+        },
         n if n.contains("ViewPAAE7toolbar7content") || n.contains("ViewPAAE11refreshable6action") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         n if n.contains("10ScrollViewV_15showsIndicators7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -806,8 +877,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("5ColorV7opacity") => |uc| {
-            let selfp = uc.reg_read(R::X20).unwrap();
-            let base = uc.get_data_mut().nodes.get(&selfp).map(|n| n.text.clone()).unwrap_or_default();
+            let selfp = uc.reg_read(R::X20).unwrap_or(0);
+            let x0 = x(uc, 0);
+            let base = uc.get_data().nodes.get(&selfp).or_else(|| uc.get_data().nodes.get(&x0)).map(|n| n.text.clone()).unwrap_or_default();
             let d0 = uc.reg_read(R::D0).unwrap_or(0);
             let o = f64::from_bits(d0);
             Action::Ret(new_node(uc, "Color", &format!("{base}@{o:.2}"), vec![]))

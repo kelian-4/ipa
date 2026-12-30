@@ -320,7 +320,7 @@ pub fn installer(uc: &mut Nu<'_>) {
     }
 }
 
-pub fn preparer_source(pont: &super::Pont, uc: &mut Nu<'static>) {
+pub(super) fn preparer_source(pont: &super::Pont, uc: &mut Nu<'static>) {
     let classe = pont.classe(uc, "NSMachPort");
     let port = pont.envoyer(uc, classe, "port", &[]);
     if port != 0 {
@@ -334,7 +334,7 @@ pub fn preparer_source(pont: &super::Pont, uc: &mut Nu<'static>) {
     h.message = pont.message;
 }
 
-pub fn battre(pont: &super::Pont, uc: &mut Nu<'static>) {
+pub(super) fn battre(pont: &super::Pont, uc: &mut Nu<'static>) {
     let maintenant = temps_courant(uc);
     let appels = uc.get_data_mut().horloge.avancer(maintenant);
     for (objet, cible, selecteur) in appels {

@@ -13,7 +13,7 @@ pub enum N {
     Ratio(f64, Box<N>),
     Mod(String, Box<N>),
     Font(Node, Box<N>),
-    Color(Box<N>),
+    Color(String, Box<N>),
     Leaf(Node),
 }
 
@@ -135,7 +135,7 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
             UiItem::Ratio(r) => N::Ratio(*r, Box::new(one(ks))),
             UiItem::Mod(m) => N::Mod(m.clone(), Box::new(one(ks))),
             UiItem::EnvFont(f) => N::Font(f.clone(), Box::new(one(ks))),
-            UiItem::EnvColor => N::Color(Box::new(one(ks))),
+            UiItem::EnvColor(c) => N::Color(c.clone(), Box::new(one(ks))),
             UiItem::Leaf(n) => {
                 if n.kind == "Button" && !ks.is_empty() {
                     return (Some(N::Mod("button".into(), Box::new(one(ks)))), j);
@@ -179,6 +179,8 @@ pub struct Style {
     pub bold: bool,
     pub accent: bool,
     pub prominent: bool,
+    pub couleur: Option<[u8; 4]>,
+    pub rayon_clip: f64,
 }
 
 pub type MatriceCouleur = [f32; 20];
@@ -508,6 +510,11 @@ impl Canvas {
         }
     }
     pub fn text(&mut self, f: &fontdue::Font, s: &str, x: f64, baseline: f64, size: f32, c: [u8; 3]) {
+        self.text_alpha(f, s, x, baseline, size, c, 1.0);
+    }
+
+    pub fn text_alpha(&mut self, f: &fontdue::Font, s: &str, x: f64, baseline: f64, size: f32, c: [u8; 3], alpha: f32) {
+        if alpha <= 0.0 { return; }
         let sc = self.scale;
         let mut pen = x as f32 * sc;
         for ch in s.chars() {
@@ -516,11 +523,43 @@ impl Canvas {
             let gy = (baseline as f32 * sc) as i64 - m.height as i64 - m.ymin as i64;
             for yy in 0..m.height {
                 for xx in 0..m.width {
-                    let a = bm[yy * m.width + xx] as f32 / 255.0;
+                    let a = bm[yy * m.width + xx] as f32 / 255.0 * alpha;
                     self.blend(gx + xx as i64, gy + yy as i64, c, a);
                 }
             }
             pen += m.advance_width;
+        }
+    }
+
+    pub fn linear_gradient(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64, stops: &[[u8; 4]], sx: f64, sy: f64, ex: f64, ey: f64) {
+        if w <= 0.0 || h <= 0.0 || stops.is_empty() { return; }
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r = (r * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let (dx, dy) = (ex - sx, ey - sy);
+        let l2 = dx * dx + dy * dy;
+        let last = stops.len() - 1;
+        for py in (y0.floor() as i64 - 1)..(y1.ceil() as i64 + 1) {
+            for px in (x0.floor() as i64 - 1)..(x1.ceil() as i64 + 1) {
+                let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                let d = Self::sdf_rrect(fx, fy, x0, y0, x1, y1, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0) as f32;
+                if cov <= 0.0 { continue; }
+                let u = ((fx - x0) / (x1 - x0).max(1e-6)).clamp(0.0, 1.0);
+                let v = ((fy - y0) / (y1 - y0).max(1e-6)).clamp(0.0, 1.0);
+                let t = if l2 > 1e-9 { (((u - sx) * dx + (v - sy) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let (rgb, a) = if last == 0 {
+                    ([stops[0][0], stops[0][1], stops[0][2]], stops[0][3] as f32 / 255.0)
+                } else {
+                    let pos = t * last as f64;
+                    let idx = (pos.floor() as usize).min(last - 1);
+                    let f = (pos - idx as f64) as f32;
+                    let (a0, a1) = (stops[idx], stops[idx + 1]);
+                    let mix = |k: usize| (a0[k] as f32 * (1.0 - f) + a1[k] as f32 * f).round() as u8;
+                    ([mix(0), mix(1), mix(2)], (a0[3] as f32 * (1.0 - f) + a1[3] as f32 * f) / 255.0)
+                };
+                if a > 0.0 { self.blend(px, py, rgb, cov * a); }
+            }
         }
     }
 }
@@ -679,6 +718,10 @@ impl<'a> Layout<'a> {
             N::Size(w, h, c) => { let m = self.measure(c, w.unwrap_or(avail), st); (w.unwrap_or(m.0), h.unwrap_or(m.1)) }
             N::Ratio(r, _) => (avail, avail / r),
             N::Mod(name, c) => {
+                if let Some(titre) = name.strip_prefix("navigationTitle=") {
+                    let m = self.measure(c, avail, st);
+                    return if titre.is_empty() { m } else { (avail, m.1 + 52.0) };
+                }
                 let mut s2 = st.clone();
                 appliquer_modificateur(name, &mut s2);
                 if name == "button" && s2.prominent { s2.bold = true; }
@@ -686,7 +729,7 @@ impl<'a> Layout<'a> {
                 if name == "button" && (s2.prominent || s2.bordure) { (m.0 + 24.0, m.1 + 16.0) } else { m }
             }
             N::Font(f, c) => { let s2 = font_style(self.nodes, st, f); self.measure(c, avail, &s2) }
-            N::Color(c) => self.measure(c, avail, st),
+            N::Color(_, c) => self.measure(c, avail, st),
             N::Leaf(l) => {
                 let s2 = self.leaf_style(l, st);
                 match l.kind.as_str() {
@@ -792,12 +835,54 @@ impl<'a> Layout<'a> {
                 let cx = if cw > w { x } else { x + (w - cw) / 2.0 };
                 self.draw(cv, c, cx, y + (h - ch) / 2.0, cw, ch, st)
             }
-            N::Mod(name, c) if name.contains("_ClipEffect") => {
-                let s = cv.scale as f64;
-                let r = [(x * s).floor() as i64, (y * s).floor() as i64, ((x + w) * s).ceil() as i64, ((y + h) * s).ceil() as i64];
-                let prev = cv.clip;
-                cv.clip = Some(match prev { Some(p) => [p[0].max(r[0]), p[1].max(r[1]), p[2].min(r[2]), p[3].min(r[3])], None => r });
+            N::Mod(name, c) if name.starts_with("navigationTitle=") => {
+                let titre = name.strip_prefix("navigationTitle=").unwrap_or("");
+                if titre.is_empty() {
+                    self.draw(cv, c, x, y, w, h, st);
+                } else {
+                    cv.text(&self.fonts.bold, titre, x + 16.0, y + 36.0, 34.0, [0, 0, 0]);
+                    self.draw(cv, c, x, y + 52.0, w, (h - 52.0).max(0.0), st);
+                }
+            }
+            N::Mod(name, c) if name.starts_with("bgColor=") => {
+                let spec = name.strip_prefix("bgColor=").unwrap_or("");
+                let (cn, r_str) = spec.split_once('|').unwrap_or((spec, "0"));
+                let r = r_str.parse::<f64>().unwrap_or(0.0);
+                let r_eff = if r > 0.0 { r } else { st.rayon_clip };
+                if let Some(rgba) = resoudre_couleur(cn) {
+                    cv.rrect_alpha(x, y, w, h, r_eff.min(w.min(h) / 2.0), [rgba[0], rgba[1], rgba[2]], rgba[3] as f32 / 255.0);
+                }
                 self.draw(cv, c, x, y, w, h, st);
+            }
+            N::Mod(name, c) if name.starts_with("bgMat=") => {
+                let spec = name.strip_prefix("bgMat=").unwrap_or("");
+                let (mat, r_str) = spec.split_once('|').unwrap_or((spec, "0"));
+                let r = r_str.parse::<f64>().unwrap_or(0.0);
+                let r_eff = (if r > 0.0 { r } else { st.rayon_clip }).min(w.min(h) / 2.0);
+                let (flou, alpha) = match mat {
+                    "ultraThin" => (10.0, 0.55),
+                    "thin" => (14.0, 0.68),
+                    "bar" => (18.0, 0.80),
+                    _ => (16.0, 0.75),
+                };
+                cv.flou_arriere_plan(x, y, w, h, r_eff, flou, Some(1.15), Some(([242, 242, 247], alpha)), None);
+                self.draw(cv, c, x, y, w, h, st);
+            }
+            N::Mod(name, c) if name.starts_with("glassEffect=") => {
+                let r = name.strip_prefix("glassEffect=").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0);
+                let r_eff = r.min(w.min(h) / 2.0);
+                cv.glass(x, y, w, h, r_eff, None);
+                self.draw(cv, c, x, y, w, h, st);
+            }
+            N::Mod(name, c) if name.starts_with("clip=") || name.contains("_ClipEffect") => {
+                let r_clip = name.strip_prefix("clip=").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let s = cv.scale as f64;
+                let rect = [(x * s).floor() as i64, (y * s).floor() as i64, ((x + w) * s).ceil() as i64, ((y + h) * s).ceil() as i64];
+                let prev = cv.clip;
+                cv.clip = Some(match prev { Some(p) => [p[0].max(rect[0]), p[1].max(rect[1]), p[2].min(rect[2]), p[3].min(rect[3])], None => rect });
+                let mut s2 = st.clone();
+                if r_clip > 0.0 { s2.rayon_clip = r_clip; }
+                self.draw(cv, c, x, y, w, h, &s2);
                 cv.clip = prev;
             }
             N::Mod(name, c) => {
@@ -818,11 +903,20 @@ impl<'a> Layout<'a> {
                 } else { self.draw(cv, c, x, y, w, h, &s2) }
             }
             N::Font(f, c) => { let s2 = font_style(self.nodes, st, f); self.draw(cv, c, x, y, w, h, &s2) }
-            N::Color(c) => self.draw(cv, c, x, y, w, h, st),
+            N::Color(nom, c) => {
+                let mut s2 = st.clone();
+                if let Some(rgba) = resoudre_couleur(nom) {
+                    s2.couleur = Some(rgba);
+                    s2.accent = false;
+                }
+                self.draw(cv, c, x, y, w, h, &s2);
+            }
             N::Leaf(l) => {
                 let s2 = self.leaf_style(l, st);
                 let f = if s2.bold { &self.fonts.bold } else { &self.fonts.regular };
-                let col = if s2.prominent && st.prominent && !s2.accent { [255, 255, 255] } else if s2.accent { [0, 122, 255] } else { [[0, 0, 0], [138, 138, 142], [197, 197, 199], [220, 220, 221]][s2.teinte.min(3) as usize] };
+                let col_feuille = couleur_de_feuille(l, &s2, st);
+                let col = [col_feuille[0], col_feuille[1], col_feuille[2]];
+                let alpha_feuille = col_feuille[3] as f32 / 255.0;
                 match l.kind.as_str() {
                     "Text" => {
                         let lignes = self.lignes_de_texte(&l.text, w, &s2);
@@ -831,14 +925,15 @@ impl<'a> Layout<'a> {
                         let gauche = x + ((w - bloc) / 2.0).max(0.0);
                         for (i, (ligne, large)) in lignes.iter().zip(larges).enumerate() {
                             let tx = gauche + match s2.alignement { 1 => (bloc - large) / 2.0, 2 => bloc - large, _ => 0.0 };
-                            cv.text(f, ligne, tx, y + s2.size as f64 * (1.0 + 1.25 * i as f64), s2.size, col);
+                            cv.text_alpha(f, ligne, tx, y + s2.size as f64 * (1.0 + 1.25 * i as f64), s2.size, col, alpha_feuille);
                         }
                     }
                     "Image" if l.mods.iter().any(|m| m == "asset") => {
                         let k = cv.scale as f64;
                         if let Some(p) = crate::res::asset(&l.text, (w.max(h) * k).ceil() as u32) {
                             let (iw, ih) = (p.width as f64 / k, p.height as f64 / k);
-                            cv.blit(&p, x + (w - iw) / 2.0, y + (h - ih) / 2.0, None);
+                            let teinte = if s2.couleur.is_some() || s2.teinte > 0 { Some(col) } else { None };
+                            cv.blit(&p, x + (w - iw) / 2.0, y + (h - ih) / 2.0, teinte);
                         }
                     }
                     "Image" => {
@@ -850,39 +945,24 @@ impl<'a> Layout<'a> {
                         }
                     }
                     "Shape" => {
-                        let (base, alpha_str) = match l.text.split_once('@') { Some((b, a)) => (b, Some(a)), None => (l.text.as_str(), None) };
-                        let (c, mut alpha) = if base.starts_with("rgb:") {
-                            let rgba = crate::uikit::named_color(&l.text);
-                            ([rgba[0], rgba[1], rgba[2]], rgba[3] as f32 / 255.0)
+                        let rgba = if l.text.is_empty() {
+                            s2.couleur.unwrap_or([142, 142, 147, 255])
                         } else {
-                            let voile = match base {
-                                "secondary" => 0.6,
-                                "tertiary" => 0.3,
-                                "quaternary" => 0.18,
-                                "clear" => 0.0,
-                                _ => 1.0,
-                            };
-                            let c = match base {
-                                "green" => [52, 199, 89],
-                                "red" => [255, 59, 48],
-                                "orange" => [255, 149, 0],
-                                "yellow" => [255, 204, 0],
-                                "blue" | "accent" => [0, 122, 255],
-                                "black" | "primary" => [0, 0, 0],
-                                "white" => [255, 255, 255],
-                                "secondary" | "tertiary" | "quaternary" => [60, 60, 67],
-                                _ => [142, 142, 147],
-                            };
-                            (c, voile)
+                            crate::uikit::named_color(&l.text)
                         };
-                        if let Some(a) = alpha_str.and_then(|v| v.parse::<f32>().ok()) {
-                            if !base.starts_with("rgb:") { alpha *= a.clamp(0.0, 1.0); }
-                        }
+                        let c = [rgba[0], rgba[1], rgba[2]];
+                        let alpha = rgba[3] as f32 / 255.0;
                         let radius = l.mods.iter().find_map(|m| m.strip_prefix("radius:").and_then(|v| v.parse::<f64>().ok()));
                         match radius {
                             Some(r) => cv.rrect_alpha(x, y, w, h, r.min(w.min(h) / 2.0), c, alpha),
                             None => cv.rrect_alpha(x, y, 9.0, 9.0, 4.5, c, alpha),
                         }
+                    }
+                    "LinearGradient" => {
+                        let stops: Vec<[u8; 4]> = l.text.split('|').filter(|s| !s.is_empty()).filter_map(resoudre_couleur).collect();
+                        let pts: Vec<f64> = l.mods.iter().find_map(|m| m.strip_prefix("pts:")).map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
+                        let (sx, sy, ex, ey) = if pts.len() == 4 { (pts[0], pts[1], pts[2], pts[3]) } else { (0.0, 0.0, 1.0, 1.0) };
+                        cv.linear_gradient(x, y, w, h, st.rayon_clip, &stops, sx, sy, ex, ey);
                     }
                     "Divider" => {
                         cv.rrect_alpha(x, y, w, 1.0, 0.0, [60, 60, 67], 0.22);
@@ -896,7 +976,7 @@ impl<'a> Layout<'a> {
                     }
                     "Label" => {
                         let is = s2.size as f64 * 1.3;
-                        let c2 = if s2.prominent && st.prominent { [255, 255, 255] } else { [0, 122, 255] };
+                        let c2 = if s2.couleur.is_some() { col } else if s2.prominent && st.prominent { [255, 255, 255] } else { [0, 122, 255] };
                         if let Some(name) = l.mods.iter().find_map(|m| m.strip_prefix("icone:")) {
                             let k = cv.scale as f64;
                             if let Some(p) = crate::res::symbol(name, (is * k).ceil() as u32) {
@@ -904,7 +984,7 @@ impl<'a> Layout<'a> {
                                 cv.blit(&p, x + (is - iw) / 2.0, y + (s2.size as f64 * 1.3 - ih) / 2.0, Some(c2));
                             }
                         }
-                        cv.text(f, &l.text, x + is + 8.0, y + s2.size as f64 * 1.0, s2.size, c2);
+                        cv.text_alpha(f, &l.text, x + is + 8.0, y + s2.size as f64 * 1.0, s2.size, c2, alpha_feuille);
                     }
                     _ => {}
                 }
@@ -912,6 +992,28 @@ impl<'a> Layout<'a> {
             }
         }
     }
+}
+
+fn resoudre_couleur(nom: &str) -> Option<[u8; 4]> {
+    if nom.is_empty() { return None; }
+    Some(crate::uikit::named_color(nom))
+}
+
+fn couleur_de_feuille(l: &Node, s2: &Style, st: &Style) -> [u8; 4] {
+    for m in l.mods.iter().rev() {
+        if let Some(cn) = m.strip_prefix("couleur:") {
+            if let Some(rgba) = resoudre_couleur(cn) { return rgba; }
+        }
+        if let Some(niv) = m.strip_prefix("teinte:") {
+            let rgb = match niv { "secondary" => [138, 138, 142], "tertiary" => [197, 197, 199], "quaternary" => [220, 220, 221], _ => [0, 0, 0] };
+            return [rgb[0], rgb[1], rgb[2], 255];
+        }
+    }
+    if let Some(rgba) = s2.couleur { return rgba; }
+    if s2.prominent && st.prominent && !s2.accent { return [255, 255, 255, 255]; }
+    if s2.accent { return [0, 122, 255, 255]; }
+    let rgb = [[0, 0, 0], [138, 138, 142], [197, 197, 199], [220, 220, 221]][s2.teinte.min(3) as usize];
+    [rgb[0], rgb[1], rgb[2], 255]
 }
 
 fn n_key(l: &Node) -> u64 {
@@ -1237,5 +1339,58 @@ mod tests {
         assert!(fond_inactif[0] < 245 && fond_inactif[0] > 210, "{fond_inactif:?}");
         let fond_actif = pixel(&cv, 15, y);
         assert_eq!(fond_actif, [255, 255, 255]);
+    }
+
+    #[test]
+    fn un_titre_de_navigation_se_place_au_dessus_du_contenu() {
+        let items = vec![
+            (0, UiItem::Mod("navigationTitle=Library".into())),
+            (1, UiItem::Leaf(Node { kind: "Shape".into(), text: "red".into(), mods: vec!["radius:0".into()], ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 240, 140, 1.0).expect("fonts");
+        let titre_present = (0..65).any(|y| (16..180).any(|x| pixel(&cv, x, y)[0] < 100));
+        assert!(titre_present);
+        let forme_dessous = (60..140).any(|y| pixel(&cv, 120, y) == [255, 59, 48]);
+        assert!(forme_dessous);
+    }
+
+    #[test]
+    fn une_couleur_explicite_colore_le_texte() {
+        let items = vec![
+            (0, UiItem::Mod("bgColor=black|0".into())),
+            (1, UiItem::Leaf(Node { kind: "Text".into(), text: "HHH".into(), mods: vec!["couleur:white".into()], ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 120, 60, 1.0).expect("fonts");
+        let blanc = (0..60).any(|y| (0..120).any(|x| { let p = pixel(&cv, x, y); p[0] > 200 && p[1] > 200 && p[2] > 200 }));
+        let noir = (0..60).any(|y| (0..120).any(|x| { let p = pixel(&cv, x, y); p[0] < 20 && p[1] < 20 && p[2] < 20 }));
+        assert!(blanc && noir);
+    }
+
+    #[test]
+    fn un_degrade_lineaire_interpole_ses_couleurs() {
+        let items = vec![
+            (0, UiItem::Size(Some(100.0), Some(40.0))),
+            (1, UiItem::Leaf(Node { kind: "LinearGradient".into(), text: "red|blue".into(), mods: vec!["pts:0,0.5,1,0.5".into()], ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 100, 40, 1.0).expect("fonts");
+        let gauche = pixel(&cv, 5, 20);
+        let droite = pixel(&cv, 95, 20);
+        assert!(gauche[0] > 200 && gauche[2] < 80, "{gauche:?}");
+        assert!(droite[2] > 200 && droite[0] < 80, "{droite:?}");
+    }
+
+    #[test]
+    fn les_fonds_materiau_et_verre_teintent_leur_zone() {
+        let items = vec![
+            (0, UiItem::Mod("bgMat=thin|8".into())),
+            (1, UiItem::Size(Some(80.0), Some(40.0))),
+            (2, UiItem::Mod("glassEffect=8".into())),
+            (3, UiItem::Leaf(Node { kind: "Text".into(), text: "Ok".into(), ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 120, 80, 1.0).expect("fonts");
+        let bord = pixel(&cv, 2, 2);
+        let zone = pixel(&cv, 25, 40);
+        assert_eq!(bord, [255, 255, 255]);
+        assert!(zone != bord, "{zone:?}");
     }
 }
