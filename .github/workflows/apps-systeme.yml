@@ -160,6 +160,57 @@ jobs:
             printf '%s\t%s\t%s\n' "$(basename "$a")" "$exe" "$(lipo -archs "$a/$exe" 2>&1)"
           done | tee apps-systeme/liste.tsv >> "$GITHUB_STEP_SUMMARY"
 
+      - name: cryptex des apps et du système
+        if: env.DYLD == 'oui'
+        run: |
+          cd work
+          for volume in app sys; do
+            mkdir -p "cryptex-$volume/dmg" "cryptex-$volume/clair" "cryptex-$volume/monte"
+            ipsw extract --remote --dmg "$volume" "$URL" --output "cryptex-$volume/dmg"
+            DMG=$(find "cryptex-$volume/dmg" -name '*.dmg.aea' | head -n 1)
+            if [ -n "$DMG" ]; then
+              PEM=$(find keys -name "$(basename "$DMG").pem" | head -n 1)
+              if test -n "$PEM"; then
+                ipsw fw aea --pem "$PEM" "$DMG" --output "cryptex-$volume/clair"
+              else
+                ipsw fw aea "$DMG" --output "cryptex-$volume/clair"
+              fi
+              DMG=$(find "cryptex-$volume/clair" -name '*.dmg' | head -n 1)
+            else
+              DMG=$(find "cryptex-$volume/dmg" -name '*.dmg' | head -n 1)
+            fi
+            test -n "$DMG"
+            racine="$PWD/cryptex-$volume/monte"
+            hdiutil attach -readonly -nobrowse -mountpoint "$racine" "$DMG"
+            sudo find "$racine" \( -name '*.app' -o -name '*.xpc' -o -name '*.appex' -o -name '*.framework' \) -prune | sed "s|^$racine/|$volume:|" | sort >> ../services-trouves.txt
+            for base in System/Library/Frameworks System/Library/PrivateFrameworks; do
+              test -d "$racine/$base" || continue
+              sudo mkdir -p "../apps-systeme/os/$base"
+              sudo rsync -a --prune-empty-dirs \
+                --include='*/' \
+                --include='*.momd/***' --include='*.mom' --include='*.omo' \
+                --include='*.plist' --include='*.strings' --include='*.stringsdict' --include='*.loctable' \
+                --include='*.nib/***' --include='*.storyboardc/***' --include='*.car' --include='*.artwork' \
+                --include='*.json' --include='*.ttf' --include='*.otf' --include='*.ttc' \
+                --include='*.js' --include='*.css' --include='*.html' \
+                --include='*.xpc/***' --include='*.appex/***' \
+                --exclude='*' "$racine/$base/" "../apps-systeme/os/$base/"
+            done
+            if [ -d "$racine/System/Library/ExtensionKit" ]; then
+              sudo mkdir -p ../apps-systeme/os/System/Library/ExtensionKit
+              sudo rsync -a "$racine/System/Library/ExtensionKit/" ../apps-systeme/os/System/Library/ExtensionKit/
+            fi
+            for nom in $APPS; do
+              a=$(sudo find "$racine" -maxdepth 5 -type d -name "$nom" | head -n 1)
+              if test -n "$a"; then sudo ditto "$a" "../apps-systeme/$nom"; fi
+            done
+            hdiutil detach "$racine"
+          done
+          sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
+          cp ../services-trouves.txt ../apps-systeme/
+          cp ../services-trouves.txt apps-services.txt
+          du -sh ../apps-systeme/os | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: cache partagé dyld
         if: env.DYLD == 'oui'
         run: |
