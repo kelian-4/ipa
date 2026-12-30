@@ -468,7 +468,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let soi = swift_string(uc, x(uc, 1), x(uc, 2));
             Action::Ret(index_suivant_chaine(&soi, idx))
         },
-        "_$sSSySsSnySS5IndexVGcig" => |_| Action::Void,
+        "_$sSSySsSnySS5IndexVGcig" => |uc| {
+            let (debut, fin, a, b) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
+            uc.reg_write(R::X2, a).ok();
+            uc.reg_write(R::X3, b).ok();
+            Action::Ret2(debut, fin)
+        },
         "_$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ" => |uc| {
             let out = uc.reg_read(R::X8).unwrap_or(0);
             if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
@@ -731,10 +736,12 @@ fn index_suivant_chaine(s: &str, brut: u64) -> u64 {
 
 fn rogner_caracteres(s: &str, jeu: u64) -> &str {
     match jeu {
-        1 => s.trim(),
-        _ => s.trim(),
+        ESPACES_ET_RETOURS => s.trim(),
+        _ => s,
     }
 }
+
+const ESPACES_ET_RETOURS: u64 = 1;
 
 #[cfg(test)]
 mod tests {

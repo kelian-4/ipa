@@ -463,7 +463,15 @@ pub fn lookup(name: &str) -> Option<Handler> {
             }
             Action::Void
         },
-        n if n.contains("ViewPAAE8onAppear7perform") => |uc| { pass_self_with(uc, R::X2); Action::Void },
+        n if n.contains("ViewPAAE8onAppear7perform") => |uc| {
+            let (f, c) = (x(uc, 0), x(uc, 1));
+            pass_self_with(uc, R::X2);
+            if in_app(uc, f) && uc.get_data_mut().appeared.insert((f, c)) {
+                Action::Call { target: f, args: [0; 6], x8: 0, x20: c, then: Some(|_| Action::Void) }
+            } else {
+                Action::Void
+            }
+        },
         n if n.contains("ViewPAAE11onDisappear7perform") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         "_$s7SwiftUI16RedactionReasonsV11placeholderACvgZ" => |uc| {
             let out = uc.reg_read(R::X8).unwrap_or(0);

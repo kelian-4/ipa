@@ -150,3 +150,9 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 
 - La saisie de texte et la reconnaissance d'un hashtag fonctionnent. L'arrêt sur `CharacterSet` venait de l'absence de `CoreEmoji.framework/emoji.bitmap` dans les ressources extraites ; le workflow `apps-systeme` l'inclut désormais.
 - Restes : pas de clavier à l’écran ; un emoji tapé juste après un hashtag ne s’est pas affiché lors d’un essai (cause non vérifiée).
+
+## Amber, onglets (30 décembre 2026)
+
+- Les cinq onglets se parcourent sans import manquant ; New, Home et Search restent sur leurs squelettes.
+- `onAppear` exécute son action une fois.
+- Restes : `.task` n'est pas exécuté (les chargements qu'il lance n'ont pas lieu) ; le `Picker` segmenté met toujours en évidence son premier segment et ne répond pas au toucher ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC ; les animations ne sont pas jouées.
