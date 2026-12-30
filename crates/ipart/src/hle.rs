@@ -2110,9 +2110,7 @@ fn eval_next(uc: &mut Uc) -> Action {
                         off += 8;
                     }
                 }
-                let short = dn.trim_start_matches("_$s7SwiftUI4ViewPAAE");
-                let short = short.split("yQr").next().unwrap_or(short);
-                let short = short.split('1').next().unwrap_or(short);
+                let short = nom_modificateur_opaque(&dn);
                 let w0 = rd_u64(uc, ptr);
                 if std::env::var("IPART_EV").is_ok() { let isn = uc.get_data_mut().nodes.get(&w0).map(|n| format!("{} {}", n.kind, n.text)); let mut d = [0u8; 24]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[qomq] {short} ptr={ptr:#x} w0={w0:#x} node={isn:?} {d:02x?}"); }
                 let inner = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0]));
@@ -2185,12 +2183,6 @@ fn eval_next(uc: &mut Uc) -> Action {
                     if obj != 0 && rd_u64(uc, obj) != 0 { uc.get_data_mut().env_objs.push(obj); }
                 }
                 uc.get_data_mut().view_log.push(format!("{pad}ModifiedContent (modificateur : {mn})"));
-                let w0 = rd_u64(uc, ptr);
-                let held = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| n.aux[0]);
-                if let Some(inner) = held {
-                    uc.get_data_mut().view_stack.push((args[0], inner, depth));
-                    continue;
-                }
                 if mn.contains("_AppearanceActionModifierVMn") {
                     let mo = rd_u32(uc, meta + 0x24) as u64;
                     let (f, c) = (rd_u64(uc, ptr + mo), rd_u64(uc, ptr + mo + 8));
@@ -2590,4 +2582,64 @@ mod tests {
         assert_eq!(opaque_arity_from_name("_$s7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___Sbyqd___qd__tctSQRd__lFQOMQ"), Some(2));
         assert_eq!(opaque_arity_from_name("_$s7SwiftUI4TextVMn"), None);
     }
+
+    #[test]
+    fn le_nom_d_un_modificateur_opaque_lit_son_identifiant_swift() {
+        assert_eq!(nom_modificateur_opaque("_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA015PrimitiveButtonE0Rd__lFQOMQ"), "buttonStyle");
+        assert_eq!(nom_modificateur_opaque("_$s7SwiftUI4ViewPAAE15navigationTitleyQrAA18LocalizedStringKeyVFQOMQ"), "navigationTitle");
+        assert_eq!(nom_modificateur_opaque("_$s7SwiftUI4ViewPAAE5sheet11isPresented9onDismiss7contentQrAA7BindingVySbG_yycSgqd__yctAaBRd__lFQOMQ"), "sheet");
+    }
+
+    #[test]
+    fn modified_content_conserve_le_noeud_mod_d_un_enfant_opaque() {
+        use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+        const BASE: u64 = 0x2_0000_0000;
+        let mut uc = unicorn_engine::Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x20_0000, Prot::ALL).unwrap();
+        let h = uc.get_data_mut();
+        h.heap_next = BASE + 0x1000;
+        for n in ["__vw_copy", "__vw_destroy", "__vw_enumtag", "__vw_inject", "__vw_getsp", "__vw_storesp"] {
+            h.stub_by_name.insert(n.into(), BASE);
+        }
+        let d_mod = BASE + 0x100;
+        let d_qomq = BASE + 0x120;
+        let d_pad = BASE + 0x140;
+        let d_btn = BASE + 0x160;
+        let d_sty = BASE + 0x180;
+        h.data_names.insert(d_mod, "_$s7SwiftUI15ModifiedContentVMn".into());
+        h.data_names.insert(d_qomq, "_$s7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA015PrimitiveButtonE0Rd__lFQOMQ".into());
+        h.data_names.insert(d_pad, "_$s7SwiftUI14_PaddingLayoutVMn".into());
+        h.data_names.insert(d_btn, "_$s7SwiftUI6ButtonVMn".into());
+        h.data_names.insert(d_sty, "_$s7SwiftUI19BorderedButtonStyleVMn".into());
+        let m_btn = make_meta_at(&mut uc, d_btn, 16, 8, &[], 0x10);
+        let m_sty = make_meta_at(&mut uc, d_sty, 1, 1, &[], 0x10);
+        let m_pad = make_meta_at(&mut uc, d_pad, 48, 8, &[], 0x10);
+        let m_qomq = generic_meta(&mut uc, d_qomq, vec![m_btn, m_sty]);
+        let m_outer = generic_meta(&mut uc, d_mod, vec![m_qomq, m_pad]);
+        let btn_node = crate::ui::new_node(&mut uc, "Button", "Sign In", vec![]);
+        let inner_buf = alloc(&mut uc, 64, 16);
+        wr_u64(&mut uc, inner_buf, btn_node);
+        let mod_node = crate::ui::new_node(&mut uc, "Mod", "buttonStyle=bordered", vec![inner_buf]);
+        let outer_buf = alloc(&mut uc, 256, 16);
+        wr_u64(&mut uc, outer_buf, mod_node);
+        uc.get_data_mut().view_stack.push((m_outer, outer_buf, 0));
+        eval_next(&mut uc);
+        let items = &uc.get_data().ui_items;
+        assert!(items.iter().any(|(_, it)| matches!(it, crate::ui::UiItem::Mod(m) if m == "buttonStyle=bordered")), "{items:?}");
+        assert!(items.iter().any(|(_, it)| matches!(it, crate::ui::UiItem::Leaf(n) if n.kind == "Button" && n.text == "Sign In")), "{items:?}");
+    }
+}
+
+fn nom_modificateur_opaque(dn: &str) -> &str {
+    let reste = dn.strip_prefix("_$s7SwiftUI4ViewPAAE").unwrap_or(dn);
+    let chiffres: usize = reste.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if chiffres > 0 {
+        if let Ok(len) = reste[..chiffres].parse::<usize>() {
+            let debut = chiffres;
+            if debut + len <= reste.len() {
+                return &reste[debut..debut + len];
+            }
+        }
+    }
+    reste.split("yQr").next().unwrap_or(reste)
 }

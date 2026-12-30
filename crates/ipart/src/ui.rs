@@ -513,7 +513,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("ViewPAAE9statusBar") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE24persistentSystemOverlays") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE15fullScreenCover") => |uc| { add_mod(uc, "fullScreenCover"); Action::Void },
-        n if n.contains("ViewPAAE19accessibilityHidden") => |uc| { add_mod(uc, "accessibilityHidden"); Action::Void },
+        n if n.contains("ViewPAAE19accessibilityHidden") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE9menuOrder") => |uc| { add_mod(uc, "menuOrder"); Action::Void },
         n if n.contains("ViewPAAE20preferredColorScheme") => |uc| { add_mod(uc, "preferredColorScheme"); Action::Void },
         n if n.contains("ViewPAAE11environmentyQrs15WritableKeyPath") => |uc| { add_mod_typed(uc, "environment", Some(R::X2)); Action::Void },

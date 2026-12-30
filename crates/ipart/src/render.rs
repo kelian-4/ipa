@@ -665,6 +665,7 @@ impl<'a> Layout<'a> {
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
                 appliquer_modificateur(name, &mut s2);
+                if name == "button" && s2.prominent { s2.bold = true; }
                 let m = self.measure(c, avail, &s2);
                 if name == "button" && (s2.prominent || s2.bordure) { (m.0 + 24.0, m.1 + 16.0) } else { m }
             }
@@ -1130,5 +1131,22 @@ mod tests {
         let bord = pixel(&fond, 13, 20);
         assert!(bord[0] < 250 && bord[0] > 50, "{bord:?}");
         assert_eq!(pixel(&fond, 0, 0), [255, 255, 255]);
+    }
+
+    #[test]
+    fn un_bouton_prominent_mesure_son_libelle_en_gras() {
+        let fonts = Fonts::load().expect("fonts");
+        let nodes = HashMap::new();
+        let values = HashMap::new();
+        let lay = Layout { fonts: &fonts, nodes: &nodes, values: &values, hits: Default::default() };
+        let items = vec![
+            (0, UiItem::Mod("buttonStyle=prominent".into())),
+            (1, UiItem::Leaf(Node { kind: "Button".into(), text: "Sign In".into(), ..Default::default() })),
+        ];
+        let tree = build(&items);
+        let st = Style { size: 17.0, bold: false, accent: false, prominent: false, bordure: false, sans_teinte: false, teinte: 0, alignement: 1, lignes: 0 };
+        let m = lay.measure(&tree, 300.0, &st);
+        let bold_w = text_width(&fonts.bold, "Sign In", 17.0);
+        assert!(m.0 >= bold_w + 24.0 - 0.1, "largeur={} attendu>={}", m.0, bold_w + 24.0);
     }
 }
