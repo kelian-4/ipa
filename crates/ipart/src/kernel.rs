@@ -241,6 +241,11 @@ pub fn svc(uc: &mut Nu<'_>) {
             -27 => done(uc, crate::native::port_du_fil_courant(uc).unwrap_or(PORT_THREAD)),
             -28 => done(uc, PORT_TASK),
             -29 => done(uc, PORT_HOST),
+            -33 => crate::native::semaphore_signal(uc, false),
+            -34 => crate::native::semaphore_signal(uc, true),
+            -36 => crate::native::semaphore_wait(uc, false),
+            -38 => crate::native::semaphore_wait(uc, true),
+            -59 | -61 => crate::native::ceder_fil(uc),
             _ => {
                 if log { eprintln!("[mach] trap {n} x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} pc={pc:#x}", arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4), arg(uc, 5)); }
                 uc.get_data_mut().unknown.push((n, pc));
@@ -263,9 +268,21 @@ pub fn svc(uc: &mut Nu<'_>) {
             done(uc, 0)
         }
         327 => done(uc, 0),
-        366 => done(uc, 0x4000_007f),
+        360 => {
+            let (f, a, p, pt, fl) = (arg(uc, 0), arg(uc, 1), arg(uc, 2), arg(uc, 3), arg(uc, 4));
+            match crate::native::creer_fil_bsd(uc, f, a, p, pt, fl) {
+                Some(res) => done(uc, res),
+                None => fail(uc, 35),
+            }
+        }
+        361 => crate::native::terminer_fil_bsd(uc),
+        366 => {
+            crate::native::enregistrer_demarrage_fil(uc, arg(uc, 0));
+            done(uc, 0x4000_007f)
+        }
         362 => done(uc, 0x3f0),
         363 | 369 | 374 => done(uc, 0),
+        372 => done(uc, crate::native::identifiant_fil_courant(uc)),
         375 => {
             let (boucle, changements, nombre) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
             done(uc, 0);
@@ -282,7 +299,10 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         515 | 544 if crate::native::ulock_wait(uc) => {}
         516 if crate::native::ulock_wake(uc) => {}
-        303 | 304 => done(uc, 0),
+        301 => crate::native::psynch_mutexwait(uc),
+        302 => crate::native::psynch_mutexdrop(uc),
+        303 => crate::native::psynch_cvwake(uc, true),
+        304 => crate::native::psynch_cvwake(uc, false),
         305 => crate::native::psynch_cvwait(uc),
         500 => {
             let (addr, len) = (arg(uc, 0), arg(uc, 1));

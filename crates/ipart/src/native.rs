@@ -26,6 +26,7 @@ pub struct NativeHost {
     pub mmap_next: u64,
     pub next_port: u64,
     pub ports: crate::ports::Ports,
+    pub semaphores: HashMap<u32, u32>,
     pub au_repos: bool,
     pub entrees_memoire: HashMap<u32, (u64, u64)>,
     pub zones_libres: Vec<(u64, u64)>,
@@ -33,6 +34,7 @@ pub struct NativeHost {
     pub poignee_processus: u64,
     pub identite_processus: u64,
     pub ecran: crate::ecran::Ecran,
+    pub horloge: crate::vues::horloge::Horloge,
     pub appareil: crate::appareil::Appareil,
     pub ticks: u64,
     pub mig_unknown: Vec<u32>,
@@ -60,6 +62,7 @@ pub struct NativeHost {
     pub courant: usize,
     pub reprise_stub: u64,
     pub travailleur: u64,
+    pub demarrage_fil: u64,
     pub plages_images: Vec<(u64, u64, usize)>,
     pub imp_next: u64,
     pub exception_en_attente: u64,
@@ -209,7 +212,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], prochain_fil: 1, courant: 0, reprise_stub: 0, travailleur: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), semaphores: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), horloge: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], prochain_fil: 1, courant: 0, reprise_stub: 0, travailleur: 0, demarrage_fil: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -1727,6 +1730,53 @@ fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
     true
 }
 
+const PTHREAD_START_CUSTOM: u64 = 0x0100_0000;
+const PTHREAD_START_NOYAU: u64 = 1 << 28;
+const PTHREAD_START_INTERDIT: u64 = 1 << 29;
+
+fn drapeaux_demarrage_fil(drapeaux: u64) -> u64 {
+    (drapeaux | PTHREAD_START_NOYAU) & !PTHREAD_START_INTERDIT
+}
+
+pub fn enregistrer_demarrage_fil(uc: &mut Nu<'_>, adresse: u64) {
+    if adresse != 0 {
+        uc.get_data_mut().demarrage_fil = adresse;
+    }
+}
+
+pub fn creer_fil_bsd(uc: &mut Nu<'_>, fonction: u64, argument: u64, pile_ou_taille: u64, pthread_arg: u64, drapeaux: u64) -> Option<u64> {
+    initialiser_fils(uc);
+    let demarrage = uc.get_data().demarrage_fil;
+    let stub = uc.get_data().reprise_stub;
+    if drapeaux & PTHREAD_START_CUSTOM != 0 && pthread_arg != 0 && pile_ou_taille != 0 && demarrage != 0 {
+        let numero = uc.get_data().prochain_fil;
+        uc.get_data_mut().prochain_fil += 1;
+        let port = mot(uc, TSD_BASE + TSD_MACH_THREAD_SELF * 8, 8).wrapping_add(0x100 * numero);
+        let tsd = pthread_arg + PTHREAD_TSD;
+        uc.mem_write(tsd + TSD_MACH_THREAD_SELF * 8, &port.to_le_bytes()).ok();
+        let mut regs = [0u64; 31];
+        regs[..6].copy_from_slice(&[pthread_arg, port, fonction, argument, 0, drapeaux_demarrage_fil(drapeaux)]);
+        regs[30] = stub;
+        let f = Fil { regs, flottants: [0; 8], sp: (pile_ou_taille - 0x40) & !0xf, pc: demarrage, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: None };
+        placer_fil(&mut uc.get_data_mut().fils, f);
+        return Some(pthread_arg);
+    }
+    let mut f = creer_fil(uc, 0)?;
+    let pthread = f.tsd - PTHREAD_TSD;
+    f.pc = fonction;
+    f.regs[0] = argument;
+    placer_fil(&mut uc.get_data_mut().fils, f);
+    Some(pthread)
+}
+
+pub fn terminer_fil_bsd(uc: &mut Nu<'_>) {
+    fin_de_fil(uc);
+}
+
+pub fn identifiant_fil_courant(uc: &Nu<'_>) -> u64 {
+    0x1000 + uc.get_data().courant as u64
+}
+
 fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
     let h = uc.get_data();
     if let Some(i) = fil_suivant_pret(&h.fils, h.courant) {
@@ -1884,22 +1934,123 @@ fn issue_d_une_attente_de_condition(un_autre_fil: bool, a_un_delai: bool) -> u64
 }
 
 pub fn psynch_cvwait(uc: &mut Nu<'_>) {
+    let cond = uc.reg_read(R::X0).unwrap_or(0);
     let a_un_delai = uc.reg_read(R::X6).unwrap_or(0) != 0 || uc.reg_read(R::X7).unwrap_or(0) != 0;
     initialiser_fils(uc);
     let suivant = choisir_suivant(uc);
     let issue = issue_d_une_attente_de_condition(suivant.is_some(), a_un_delai);
     crate::kernel::fail(uc, issue);
     if let Some(vers) = suivant {
-        basculer(uc, vers, None, false);
+        let attente = if a_un_delai { None } else { Some(ATTENTE_COND | cond) };
+        basculer(uc, vers, attente, false);
     } else if !a_un_delai {
         eprintln!("[fil] interblocage : attente de condition sans autre fil exécutable");
         uc.emu_stop().ok();
     }
 }
 
+fn reveiller_sur_condition(fils: &mut [Fil], cond: u64, tous: bool) -> usize {
+    let cible = Some(ATTENTE_COND | cond);
+    let mut n = 0;
+    for f in fils.iter_mut() {
+        if !f.fini && f.bloque == cible {
+            f.bloque = None;
+            n += 1;
+            if !tous {
+                break;
+            }
+        }
+    }
+    n
+}
+
+pub fn psynch_cvwake(uc: &mut Nu<'_>, tous: bool) {
+    let cond = uc.reg_read(R::X0).unwrap_or(0);
+    let n = reveiller_sur_condition(&mut uc.get_data_mut().fils, cond, tous);
+    crate::kernel::done(uc, 0);
+    if n > 0 && uc.get_data().courant != 0 && uc.get_data().fils.first().is_some_and(|f| !f.fini && f.bloque.is_none()) {
+        basculer(uc, 0, None, false);
+    }
+}
+
+pub fn psynch_mutexwait(uc: &mut Nu<'_>) {
+    initialiser_fils(uc);
+    let suivant = choisir_suivant(uc);
+    crate::kernel::done(uc, 0);
+    if let Some(vers) = suivant {
+        basculer(uc, vers, None, false);
+    } else {
+        eprintln!("[fil] interblocage : attente de verrou sans autre fil exécutable");
+        uc.emu_stop().ok();
+    }
+}
+
+pub fn psynch_mutexdrop(uc: &mut Nu<'_>) {
+    let mutex = uc.reg_read(R::X0).unwrap_or(0);
+    reveiller_sur_condition(&mut uc.get_data_mut().fils, mutex, false);
+    crate::kernel::done(uc, 0);
+}
+
+fn reveiller_sur_semaphore(fils: &mut [Fil], port: u32, tous: bool) -> Option<usize> {
+    let cible = Some(ATTENTE_SEM | u64::from(port));
+    let mut premier = None;
+    for (i, f) in fils.iter_mut().enumerate() {
+        if !f.fini && f.bloque == cible {
+            f.bloque = None;
+            if premier.is_none() {
+                premier = Some(i);
+            }
+            if !tous {
+                break;
+            }
+        }
+    }
+    premier
+}
+
+pub fn semaphore_wait(uc: &mut Nu<'_>, borne: bool) {
+    let port = uc.reg_read(R::X0).unwrap_or(0) as u32;
+    if let Some(n) = uc.get_data_mut().semaphores.get_mut(&port) {
+        if *n > 0 {
+            *n -= 1;
+            crate::kernel::done(uc, 0);
+            return;
+        }
+    }
+    initialiser_fils(uc);
+    let Some(vers) = choisir_suivant(uc) else {
+        crate::kernel::done(uc, if borne { 49 } else { 0 });
+        return;
+    };
+    crate::kernel::done(uc, 0);
+    basculer(uc, vers, Some(ATTENTE_SEM | u64::from(port)), false);
+}
+
+pub fn semaphore_signal(uc: &mut Nu<'_>, tous: bool) {
+    let port = uc.reg_read(R::X0).unwrap_or(0) as u32;
+    let reveille = reveiller_sur_semaphore(&mut uc.get_data_mut().fils, port, tous);
+    if reveille.is_none() {
+        *uc.get_data_mut().semaphores.entry(port).or_insert(0) += 1;
+    }
+    crate::kernel::done(uc, 0);
+    if let Some(cible) = reveille {
+        if uc.get_data().courant != 0 {
+            basculer(uc, cible, None, false);
+        }
+    }
+}
+
+pub fn ceder_fil(uc: &mut Nu<'_>) {
+    initialiser_fils(uc);
+    crate::kernel::done(uc, 0);
+    if let Some(vers) = choisir_suivant(uc) {
+        basculer(uc, vers, None, false);
+    }
+}
+
 #[cfg(test)]
 mod tests_condition {
-    use super::{issue_d_une_attente_de_condition, DELAI_DEPASSE, EINTR};
+    use super::{fil_vide, issue_d_une_attente_de_condition, reveiller_sur_condition, reveiller_sur_semaphore, ATTENTE_COND, ATTENTE_SEM, DELAI_DEPASSE, EINTR};
 
     #[test]
     fn une_attente_de_condition_se_reveille_ou_expire() {
@@ -1907,10 +2058,43 @@ mod tests_condition {
         assert_eq!(issue_d_une_attente_de_condition(true, false), EINTR);
         assert_eq!(issue_d_une_attente_de_condition(false, true), DELAI_DEPASSE);
     }
+
+    #[test]
+    fn signal_et_diffusion_reveillent_les_fils_sur_leur_condition() {
+        let mut a = fil_vide(0x1000, false);
+        a.bloque = Some(ATTENTE_COND | 0x55);
+        let mut b = fil_vide(0x2000, false);
+        b.bloque = Some(ATTENTE_COND | 0x55);
+        let mut c = fil_vide(0x3000, false);
+        c.bloque = Some(ATTENTE_COND | 0x99);
+        let mut fils = vec![a, b, c];
+        assert_eq!(reveiller_sur_condition(&mut fils, 0x55, false), 1);
+        assert_eq!(fils[0].bloque, None);
+        assert_eq!(fils[1].bloque, Some(ATTENTE_COND | 0x55));
+        assert_eq!(reveiller_sur_condition(&mut fils, 0x55, true), 1);
+        assert_eq!(fils[1].bloque, None);
+        assert_eq!(fils[2].bloque, Some(ATTENTE_COND | 0x99));
+    }
+
+    #[test]
+    fn un_signal_de_semaphore_reveille_le_fil_en_attente() {
+        let mut a = fil_vide(0x1000, false);
+        a.bloque = Some(ATTENTE_SEM | 0x703);
+        let mut b = fil_vide(0x2000, false);
+        b.bloque = Some(ATTENTE_SEM | 0x703);
+        let mut fils = vec![a, b];
+        assert_eq!(reveiller_sur_semaphore(&mut fils, 0x703, false), Some(0));
+        assert_eq!(fils[0].bloque, None);
+        assert_eq!(fils[1].bloque, Some(ATTENTE_SEM | 0x703));
+        assert_eq!(reveiller_sur_semaphore(&mut fils, 0x703, true), Some(1));
+        assert_eq!(fils[1].bloque, None);
+    }
 }
 
 const ATTENTE_MACH: u64 = 1 << 63;
 const ATTENTE_SYNC: u64 = 1 << 62;
+const ATTENTE_COND: u64 = 1 << 61;
+const ATTENTE_SEM: u64 = 1 << 60;
 
 fn mot(uc: &Nu<'_>, adresse: u64, taille: usize) -> u64 {
     let mut b = [0u8; 8];
@@ -1926,8 +2110,15 @@ pub fn sonner_les_minuteries(uc: &mut Nu<'_>) {
 }
 
 fn reveiller_les_receptions(uc: &mut Nu<'_>) {
-    for f in uc.get_data_mut().fils.iter_mut() {
-        if f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0) {
+    let ports = &uc.get_data().ports;
+    let prets: Vec<bool> = uc
+        .get_data()
+        .fils
+        .iter()
+        .map(|f| f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0 && ports.a_un_message((a & 0xffff_ffff) as u32)))
+        .collect();
+    for (f, pret) in uc.get_data_mut().fils.iter_mut().zip(prets) {
+        if pret {
             f.bloque = None;
         }
     }
@@ -1997,7 +2188,9 @@ pub fn mach_msg2(uc: &mut Nu<'_>) {
         crate::kernel::done(uc, r);
         return;
     }
-    if options & MACH_DELAI != 0 {
+    let a_delai = options & MACH_DELAI != 0;
+    let delai_ms = arguments[7] as u32;
+    if a_delai && delai_ms == 0 {
         crate::kernel::done(uc, MACH_RCV_DELAI);
         initialiser_fils(uc);
         if let Some(vers) = choisir_suivant(uc) {
@@ -2006,15 +2199,19 @@ pub fn mach_msg2(uc: &mut Nu<'_>) {
         return;
     }
     initialiser_fils(uc);
-    let pc = uc.reg_read(R::PC).unwrap_or(0);
-    uc.reg_write(R::PC, pc - 4).ok();
     let Some(vers) = choisir_suivant(uc) else {
+        if a_delai {
+            crate::kernel::done(uc, MACH_RCV_DELAI);
+            return;
+        }
         let minuteries = uc.get_data().ports.minuteries_armees();
         println!("[repos] tous les fils attendent (port {nom:#x}, {minuteries} minuterie(s) armée(s))");
         uc.get_data_mut().au_repos = true;
         uc.emu_stop().ok();
         return;
     };
+    let pc = uc.reg_read(R::PC).unwrap_or(0);
+    uc.reg_write(R::PC, pc - 4).ok();
     basculer(uc, vers, Some(ATTENTE_MACH | u64::from(nom)), false);
 }
 
@@ -2035,6 +2232,9 @@ pub fn ulock_wake(uc: &mut Nu<'_>) -> bool {
         eprintln!("[ulock] fil {} réveille {adresse:#x} : {reveilles}", uc.get_data().courant);
     }
     crate::kernel::done(uc, if reveilles > 0 { 0 } else { (-2i64) as u64 });
+    if reveilles > 0 && uc.get_data().courant != 0 && uc.get_data().fils.first().is_some_and(|f| !f.fini && f.bloque.is_none()) {
+        basculer(uc, 0, None, false);
+    }
     true
 }
 
@@ -2511,6 +2711,14 @@ mod tests_fils {
         let fils = vec![fil_vide(TSD_BASE, false), fil_vide(0x2000, true), attente, fil_vide(0x3000, false)];
         assert_eq!(fil_suivant_pret(&fils, 0), Some(3));
         assert_eq!(fil_suivant_pret(&fils, 3), Some(0));
+    }
+
+    #[test]
+    fn les_drapeaux_de_demarrage_bsd_activent_le_bit_noyau_et_retirent_le_bit_interdit() {
+        let fl = drapeaux_demarrage_fil(PTHREAD_START_CUSTOM | PTHREAD_START_INTERDIT);
+        assert_ne!(fl & PTHREAD_START_NOYAU, 0);
+        assert_eq!(fl & PTHREAD_START_INTERDIT, 0);
+        assert_ne!(fl & PTHREAD_START_CUSTOM, 0);
     }
 }
 

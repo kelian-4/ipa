@@ -588,11 +588,36 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI9UnitPointV6bottomACvgZ" => |uc| { set_point(uc, 0.5, 1.0); Action::Void },
         "_$s7SwiftUI9UnitPointV10topLeadingACvgZ" => |uc| { set_point(uc, 0.0, 0.0); Action::Void },
         "_$s7SwiftUI9UnitPointV14bottomTrailingACvgZ" => |uc| { set_point(uc, 1.0, 1.0); Action::Void },
-        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |uc| Action::Ret(new_node(uc, "Animation", "linear", vec![uc.reg_read(R::D0).unwrap_or(0)])),
-        "_$s7SwiftUI9AnimationV11timingCurve____8durationACSd_S4dtFZ" => |uc| Action::Ret(new_node(uc, "Animation", "timingCurve", vec![uc.reg_read(R::D4).unwrap_or(0)])),
+        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::Lineaire, d)))
+        },
+        "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseInOut, d)))
+        },
+        "_$s7SwiftUI9AnimationV6easeIn8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseIn, d)))
+        },
+        "_$s7SwiftUI9AnimationV7easeOut8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseOut, d)))
+        },
+        "_$s7SwiftUI9AnimationV11timingCurve____8durationACSd_S4dtFZ" => |uc| {
+            let c1x = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let c1y = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            let c2x = f64::from_bits(uc.reg_read(R::D2).unwrap_or(0));
+            let c2y = f64::from_bits(uc.reg_read(R::D3).unwrap_or(0));
+            let d = f64::from_bits(uc.reg_read(R::D4).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::Cubique(c1x, c1y, c2x, c2y), d)))
+        },
+        "_$s7SwiftUI9AnimationV7defaultACvgZ" => |uc| Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35))),
         "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => |uc| {
-            let (corps, ctx) = (x(uc, 1), x(uc, 2));
+            let (anim_id, corps, ctx) = (x(uc, 0), x(uc, 1), x(uc, 2));
             let out = uc.reg_read(R::X8).unwrap_or(0);
+            let spec = uc.get_data().animations.get(&anim_id).copied();
+            uc.get_data_mut().pile_animations.push(spec);
             if in_app(uc, corps) {
                 Action::Call {
                     target: corps,
@@ -600,11 +625,20 @@ pub fn lookup(name: &str) -> Option<Handler> {
                     x8: out,
                     x20: ctx,
                     then: Some(|uc| {
+                        if let Some(Some(a)) = uc.get_data_mut().pile_animations.pop() {
+                            if !a.repete && a.duree.is_finite() && a.duree > 0.0 {
+                                let ns = (a.duree * 1_000_000_000.0) as u64;
+                                let h = uc.get_data_mut();
+                                h.horloge_anim += a.duree;
+                                h.now_ns = h.now_ns.saturating_add(ns);
+                            }
+                        }
                         uc.reg_write(R::X21, 0).ok();
                         Action::Void
                     }),
                 }
             } else {
+                uc.get_data_mut().pile_animations.pop();
                 uc.reg_write(R::X21, 0).ok();
                 Action::Void
             }
@@ -653,7 +687,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
             }
             Action::Void
         },
-        "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |_| Action::Ret(0),
+        "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |uc| {
+            let base_id = uc.reg_read(R::X20).unwrap_or(0);
+            let aller_retour = (x(uc, 0) & 1) != 0;
+            let mut spec = uc.get_data().animations.get(&base_id).copied().unwrap_or_else(|| AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35));
+            spec.repete = true;
+            spec.aller_retour = aller_retour;
+            Action::Ret(enregistrer_animation(uc, spec))
+        },
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(3),
         n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
@@ -848,9 +889,74 @@ fn hsb_vers_rvb(teinte: f64, saturation: f64, luminosite: f64) -> (f64, f64, f64
     ((r + m).clamp(0.0, 1.0), (g + m).clamp(0.0, 1.0), (b + m).clamp(0.0, 1.0))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Courbe {
+    Lineaire,
+    EaseInOut,
+    EaseIn,
+    EaseOut,
+    Cubique(f64, f64, f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimationSpec {
+    pub courbe: Courbe,
+    pub duree: f64,
+    pub repete: bool,
+    pub aller_retour: bool,
+}
+
+impl AnimationSpec {
+    pub fn nouvelle(courbe: Courbe, duree: f64) -> Self {
+        let d = if duree.is_finite() && duree >= 0.0 { duree } else { 0.35 };
+        Self { courbe, duree: d, repete: false, aller_retour: false }
+    }
+
+    pub fn evaluer(&self, temps_ecoule: f64) -> f64 {
+        if self.duree <= 0.0 || !temps_ecoule.is_finite() {
+            return 1.0;
+        }
+        let u = if self.repete {
+            let rapport = (temps_ecoule.max(0.0)) / self.duree;
+            let cycle = rapport.floor() as u64;
+            let f = rapport.fract();
+            if self.aller_retour && cycle % 2 == 1 { 1.0 - f } else { f }
+        } else {
+            (temps_ecoule / self.duree).clamp(0.0, 1.0)
+        };
+        match self.courbe {
+            Courbe::Lineaire => u,
+            Courbe::EaseInOut => bezier_cubique(0.42, 0.0, 0.58, 1.0, u),
+            Courbe::EaseIn => bezier_cubique(0.42, 0.0, 1.0, 1.0, u),
+            Courbe::EaseOut => bezier_cubique(0.0, 0.0, 0.58, 1.0, u),
+            Courbe::Cubique(x1, y1, x2, y2) => bezier_cubique(x1, y1, x2, y2, u),
+        }
+    }
+}
+
+fn bezier_cubique(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    let mut t = x;
+    for _ in 0..8 {
+        let u = 1.0 - t;
+        let bx = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t;
+        let dbx = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if dbx.abs() < 1e-9 { break; }
+        t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
+    }
+    let u = 1.0 - t;
+    3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t
+}
+
+fn enregistrer_animation(uc: &mut Uc, spec: AnimationSpec) -> u64 {
+    let id = new_node(uc, "Animation", "", vec![spec.duree.to_bits()]);
+    uc.get_data_mut().animations.insert(id, spec);
+    id
+}
+
 #[cfg(test)]
 mod tests_style {
-    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker};
+    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
 
     #[test]
     fn un_style_de_bouton_est_reconnu_par_son_type() {
@@ -875,5 +981,20 @@ mod tests_style {
         assert!(r.abs() < 1e-6 && (g - 1.0).abs() < 1e-6 && b.abs() < 1e-6);
         let (r, g, b) = hsb_vers_rvb(2.0 / 3.0, 1.0, 0.5);
         assert!(r.abs() < 1e-6 && g.abs() < 1e-6 && (b - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn les_courbes_d_animation_interpolent_et_inversent_en_boucle() {
+        let lin = AnimationSpec::nouvelle(Courbe::Lineaire, 2.0);
+        assert!((lin.evaluer(0.5) - 0.25).abs() < 1e-6);
+        assert!((lin.evaluer(5.0) - 1.0).abs() < 1e-6);
+        let ease = AnimationSpec::nouvelle(Courbe::EaseInOut, 1.0);
+        assert!(ease.evaluer(0.25) < 0.25);
+        assert!((ease.evaluer(0.5) - 0.5).abs() < 1e-4);
+        assert!(ease.evaluer(0.75) > 0.75);
+        let mut boucle = AnimationSpec::nouvelle(Courbe::Lineaire, 1.0);
+        boucle.repete = true;
+        boucle.aller_retour = true;
+        assert!((boucle.evaluer(1.25) - 0.75).abs() < 1e-6);
     }
 }

@@ -72,6 +72,17 @@ pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
     if id == CREER_UNE_ENTREE_MEMOIRE {
         return creer_une_entree(uc, req);
     }
+    if id == 3418 {
+        let hote = uc.get_data_mut();
+        let port = hote.next_port as u32;
+        hote.next_port += 0x100;
+        hote.semaphores.insert(port, rd32(req, 36));
+        return reply_port(req, port);
+    }
+    if id == 3419 {
+        uc.get_data_mut().semaphores.remove(&rd32(req, 28));
+        return reply(req, 0, &[]);
+    }
     if id != 4800 && id != 4811 { return pure(req); }
     let (off, size_off, flags_off) = if id == 4811 { (48usize, 56usize, 72usize) } else { (32, 40, 48) };
     let rd64 = |o: usize| req.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
@@ -107,7 +118,7 @@ pub fn pure(req: &[u8]) -> Vec<u8> {
                 _ => reply(req, 4, &[]),
             }
         }
-        8000 | 8001 | 3410 => reply(req, 0, &[]),
+        8000 | 8001 | 3410 | 3419 => reply(req, 0, &[]),
         3207 => reply(req, 0, &1u32.to_le_bytes()),
         3218 => reply(req, if rd32(req, 36) == LIMITES_DE_PORT { 0 } else { ARGUMENT_INVALIDE }, &[]),
         3405 => match rd32(req, 32) {
@@ -132,7 +143,7 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
     let mut req = vec![0u8; size.clamp(24, 4096)];
     uc.mem_read(data, &mut req).ok();
     let id = rd32(&req, 20);
-    if !matches!(id, 200 | 206 | 3207 | 3218 | 3405 | 3409 | 3410 | 3418 | 4800 | 4811 | 4817 | 8000 | 8001) {
+    if !matches!(id, 200 | 206 | 3207 | 3218 | 3405 | 3409 | 3410 | 3418 | 3419 | 4800 | 4811 | 4817 | 8000 | 8001) {
         if uc.get_data().log { eprintln!("[mig] id {id} taille={size} : service absent, destination invalide"); }
         uc.get_data_mut().mig_unknown.push(id);
         return 0x1000_0003;
@@ -243,5 +254,14 @@ mod tests {
         let rep = pure(&r);
         assert_eq!(rd32(&rep, 32) as i32, -303);
         assert_eq!(rd32(&rep, 20), 10099);
+    }
+
+    #[test]
+    fn destruction_de_semaphore_reussit() {
+        let mut r = vec![0u8; 40];
+        r[20..24].copy_from_slice(&3419u32.to_le_bytes());
+        let rep = pure(&r);
+        assert_eq!(rd32(&rep, 20), 3519);
+        assert_eq!(rd32(&rep, 32), 0);
     }
 }

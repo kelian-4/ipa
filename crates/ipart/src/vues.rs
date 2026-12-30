@@ -1,4 +1,5 @@
 mod composition;
+pub mod horloge;
 
 use crate::native::Nu;
 use unicorn_engine::RegisterARM64 as R;
@@ -33,6 +34,8 @@ impl Pont {
 
     fn appeler(&self, uc: &mut Nu<'static>, fonction: u64, arguments: &[u64]) -> u64 {
         crate::native::revenir_au_principal(uc);
+        let sp_avant = uc.reg_read(R::SP).unwrap_or(0);
+        let fp_avant = uc.reg_read(R::X29).unwrap_or(0);
         for (registre, valeur) in [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7].into_iter().zip(arguments) {
             uc.reg_write(registre, *valeur).ok();
         }
@@ -48,6 +51,9 @@ impl Pont {
             } else {
                 crate::native::print_stack(uc);
             }
+            crate::native::revenir_au_principal(uc);
+            uc.reg_write(R::SP, sp_avant).ok();
+            uc.reg_write(R::X29, fp_avant).ok();
             return 0;
         }
         uc.reg_read(R::X0).unwrap_or(0)
@@ -826,7 +832,8 @@ const PHASE_DEBUT: u64 = 0;
 const PHASE_DEPLACEMENT: u64 = 1;
 const PHASE_FIN: u64 = 3;
 const TOURS_ENTRE_PHASES: usize = 2;
-const TOURS_APRES_APPUI: usize = 60;
+const TOURS_APRES_APPUI: usize = 12;
+const IMAGES_PAR_TOUR: u64 = 5;
 const TICS_PAR_IMAGE: u64 = 400_000;
 
 fn lire_points(texte: &str) -> Vec<(f64, f64)> {
@@ -867,8 +874,9 @@ fn laisser_tourner_n(pont: &Pont, uc: &mut Nu<'static>, fenetres: &[u64], tours:
     let mode = crate::native::lire_mot(uc, mode);
     let transaction = pont.classe(uc, "CATransaction");
     for _ in 0..tours {
-        uc.get_data_mut().ticks += TICS_PAR_IMAGE;
+        uc.get_data_mut().ticks += TICS_PAR_IMAGE * IMAGES_PAR_TOUR;
         crate::native::sonner_les_minuteries(uc);
+        horloge::battre(pont, uc);
         pont.envoyer(uc, transaction, "flush", &[]);
         uc.reg_write(R::D0, 0f64.to_bits()).ok();
         pont.appeler(uc, lancer, &[mode, 0]);
@@ -1076,8 +1084,7 @@ pub fn inspecter(uc: &mut Nu<'static>) {
     }
     declarer_processus(&pont, uc);
     decrire_appareil(&pont, uc);
-    let classe = pont.classe(uc, "UIView");
-    pont.envoyer(uc, classe, "setAnimationsEnabled:", &[0]);
+    horloge::preparer_source(&pont, uc);
     connecter_scene(&pont, uc, application);
     let ouvertes = toutes_les_fenetres(&pont, uc, application);
     laisser_tourner(&pont, uc, &ouvertes);

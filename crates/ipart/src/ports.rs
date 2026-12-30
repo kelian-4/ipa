@@ -53,6 +53,13 @@ impl Ports {
         true
     }
 
+    pub fn a_un_message(&self, nom: u32) -> bool {
+        match self.ensembles.get(&nom) {
+            Some(membres) => membres.iter().any(|port| self.files.get(port).is_some_and(|f| !f.is_empty())),
+            None => self.files.get(&nom).is_some_and(|f| !f.is_empty()),
+        }
+    }
+
     pub fn prendre(&mut self, nom: u32) -> Option<(u32, Vec<u8>)> {
         let candidats = match self.ensembles.get(&nom) {
             Some(membres) => membres.clone(),
@@ -151,5 +158,22 @@ mod tests {
         let e = entete_recu(0x0013, 24, 0, 0x1603, 0, 7);
         assert_eq!(u32::from_le_bytes(e[0..4].try_into().unwrap()), 0x1300);
         assert_eq!(u32::from_le_bytes(e[12..16].try_into().unwrap()), 0x1603);
+    }
+
+    #[test]
+    fn un_port_ou_ensemble_signale_ses_messages_en_attente() {
+        let mut p = Ports::default();
+        p.allouer(1);
+        p.allouer(2);
+        p.inserer(2, 9);
+        assert!(!p.a_un_message(1));
+        assert!(!p.a_un_message(9));
+        p.poster(1, vec![1]);
+        assert!(p.a_un_message(1));
+        assert!(!p.a_un_message(9));
+        p.poster(2, vec![2]);
+        assert!(p.a_un_message(9));
+        assert!(p.prendre(9).is_some());
+        assert!(!p.a_un_message(9));
     }
 }
