@@ -23,7 +23,7 @@ pub enum UiItem {
     Mod(String),
     Leaf(Node),
     EnvFont(Node),
-    EnvColor,
+    EnvColor(String),
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +154,19 @@ fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
     if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
 }
 
+fn tag_self_with(uc: &mut Uc, name: &str, meta_reg: R) {
+    let out = uc.reg_read(R::X8).unwrap();
+    let selfp = uc.reg_read(R::X20).unwrap();
+    let m = uc.reg_read(meta_reg).unwrap_or(0);
+    let sz = if m > 0x2_0000_0000 { size_of_meta(uc, m) } else { 8 }.min(65536) as usize;
+    let mut b = vec![0u8; sz];
+    uc.mem_read(selfp, &mut b).ok();
+    uc.mem_write(out, &b).ok();
+    let off = (sz as u64 + 7) & !7;
+    let p = new_node(uc, "ModTag", name, vec![]);
+    wr_u64(uc, out + off, p);
+}
+
 fn nom_de_style(type_du_style: &str) -> &'static str {
     if type_du_style.contains("Prominent") { "prominent" }
     else if type_du_style.contains("BorderlessButtonStyle") || type_du_style.contains("DefaultButtonStyle") { "auto" }
@@ -246,8 +259,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(found.unwrap_or(0))
         },
         n if n.contains("4TextV15foregroundStyle") => |uc| {
-            let regs = [x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4)];
-            for (r, v) in [R::X0, R::X1, R::X2, R::X3].into_iter().zip(regs) { uc.reg_write(r, v).ok(); }
+            let (style_ptr, t, b, c, d, style_meta) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4), x(uc, 5));
+            let sname = if style_meta > 0x1_0000_0000 { crate::hle::type_name(uc, style_meta) } else { String::new() };
+            let mod_str = if sname.contains("HierarchicalShapeStyle") {
+                let mut byte = [0u8; 1];
+                if style_ptr > 0x1000 { uc.mem_read(style_ptr, &mut byte).ok(); }
+                let niv = match byte[0] { 1 => "secondary", 2 => "tertiary", 3 => "quaternary", _ => "primary" };
+                Some(format!("teinte:{niv}"))
+            } else if sname.contains("TintShapeStyle") {
+                Some("couleur:accent".into())
+            } else if style_ptr > 0x1000 {
+                let id = rd_u64(uc, style_ptr);
+                uc.get_data().nodes.get(&id).filter(|n| n.kind == "Color" && !n.text.is_empty()).map(|n| format!("couleur:{}", n.text))
+            } else {
+                None
+            };
+            if let (Some(m), Some(nd)) = (mod_str, uc.get_data_mut().nodes.get_mut(&t)) {
+                nd.mods.push(m);
+            }
+            for (r, v) in [(R::X0, t), (R::X1, b), (R::X2, c), (R::X3, d)] { uc.reg_write(r, v).ok(); }
             Action::Void
         },
         n if n.contains("4FontV4bold") => |uc| {
@@ -255,6 +285,27 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
             Action::Ret(p)
         },
+        "_$s7SwiftUI5GlassV7regularACvgZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, 1); Action::Void } else { Action::Ret(1) }
+        },
+        n if n.contains("ViewPAAE11glassEffect_2in") => |uc| {
+            let (shape_ptr, shape_meta) = (x(uc, 1), x(uc, 3));
+            let sname = if shape_meta > 0x1_0000_0000 { crate::hle::type_name(uc, shape_meta) } else { String::new() };
+            let r = if sname.contains("RoundedRectangle") && shape_ptr > 0x1000 {
+                f64::from_bits(rd_u64(uc, shape_ptr)).clamp(0.0, 1000.0)
+            } else if sname.contains("Capsule") || sname.contains("Circle") {
+                1000.0
+            } else if sname.contains("Rectangle") {
+                0.0
+            } else {
+                16.0
+            };
+            tag_self_with(uc, &format!("glassEffect={r:.2}"), R::X2);
+            Action::Void
+        },
+        "_$s7SwiftUI5ColorV_5white7opacityA2C13RGBColorSpaceO_S2dtcfC" => crate::uikit::color_init_white,
+        "_$s7SwiftUI5ColorV02uiC0ACSo7UIColorC_tcfC" => crate::uikit::color_from_uicolor,
         "_$s7SwiftUI5ColorV3hue10saturation10brightness7opacityACSd_S3dtcfC" => |uc| {
             let d = |uc: &Uc, r| f64::from_bits(uc.reg_read(r).unwrap_or(0));
             let (r, g, b) = hsb_vers_rvb(d(uc, R::D0), d(uc, R::D1), d(uc, R::D2));
@@ -269,6 +320,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI5ColorV5clearACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "clear", vec![])),
         "_$s7SwiftUI5ColorV3redACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "red", vec![])),
         "_$s7SwiftUI5ColorV5greenACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "green", vec![])),
+        "_$s7SwiftUI5ColorV4pinkACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "pink", vec![])),
+        "_$s7SwiftUI5ColorV6purpleACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "purple", vec![])),
+        "_$s7SwiftUI5ColorV6indigoACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "indigo", vec![])),
+        "_$s7SwiftUI5ColorV4tealACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "teal", vec![])),
         "_$s7SwiftUI5ColorV4grayACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "gray", vec![])),
         "_$s7SwiftUI5ColorV7primaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "primary", vec![])),
         "_$s7SwiftUI5ColorV9secondaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "secondary", vec![])),
@@ -381,7 +436,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
-        n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
+        n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "textInputAutocapitalization"); Action::Void },
         n if n.contains("11buttonStyle") => |uc| { let style = style_de_bouton(uc, x(uc, 2)); add_mod(uc, &format!("buttonStyle={style}")); Action::Void },
         n if n.starts_with("_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -596,11 +651,36 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI9UnitPointV6bottomACvgZ" => |uc| { set_point(uc, 0.5, 1.0); Action::Void },
         "_$s7SwiftUI9UnitPointV10topLeadingACvgZ" => |uc| { set_point(uc, 0.0, 0.0); Action::Void },
         "_$s7SwiftUI9UnitPointV14bottomTrailingACvgZ" => |uc| { set_point(uc, 1.0, 1.0); Action::Void },
-        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |uc| Action::Ret(new_node(uc, "Animation", "linear", vec![uc.reg_read(R::D0).unwrap_or(0)])),
-        "_$s7SwiftUI9AnimationV11timingCurve____8durationACSd_S4dtFZ" => |uc| Action::Ret(new_node(uc, "Animation", "timingCurve", vec![uc.reg_read(R::D4).unwrap_or(0)])),
+        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::Lineaire, d)))
+        },
+        "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseInOut, d)))
+        },
+        "_$s7SwiftUI9AnimationV6easeIn8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseIn, d)))
+        },
+        "_$s7SwiftUI9AnimationV7easeOut8durationACSd_tFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseOut, d)))
+        },
+        "_$s7SwiftUI9AnimationV11timingCurve____8durationACSd_S4dtFZ" => |uc| {
+            let c1x = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let c1y = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            let c2x = f64::from_bits(uc.reg_read(R::D2).unwrap_or(0));
+            let c2y = f64::from_bits(uc.reg_read(R::D3).unwrap_or(0));
+            let d = f64::from_bits(uc.reg_read(R::D4).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::Cubique(c1x, c1y, c2x, c2y), d)))
+        },
+        "_$s7SwiftUI9AnimationV7defaultACvgZ" => |uc| Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35))),
         "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => |uc| {
-            let (corps, ctx) = (x(uc, 1), x(uc, 2));
+            let (anim_id, corps, ctx) = (x(uc, 0), x(uc, 1), x(uc, 2));
             let out = uc.reg_read(R::X8).unwrap_or(0);
+            let spec = uc.get_data().animations.get(&anim_id).copied();
+            uc.get_data_mut().pile_animations.push(spec);
             if in_app(uc, corps) {
                 Action::Call {
                     target: corps,
@@ -608,11 +688,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
                     x8: out,
                     x20: ctx,
                     then: Some(|uc| {
+                        if let Some(Some(a)) = uc.get_data_mut().pile_animations.pop() {
+                            if !a.repete && a.duree.is_finite() && a.duree > 0.0 {
+                                let avance = a.duree * a.evaluer(a.duree);
+                                let ns = (avance * 1_000_000_000.0) as u64;
+                                let h = uc.get_data_mut();
+                                h.horloge_anim += avance;
+                                h.now_ns = h.now_ns.saturating_add(ns);
+                            }
+                        }
                         uc.reg_write(R::X21, 0).ok();
                         Action::Void
                     }),
                 }
             } else {
+                uc.get_data_mut().pile_animations.pop();
                 uc.reg_write(R::X21, 0).ok();
                 Action::Void
             }
@@ -661,7 +751,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
             }
             Action::Void
         },
-        "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |_| Action::Ret(0),
+        "_$s7SwiftUI9AnimationV13repeatForever12autoreversesACSb_tF" => |uc| {
+            let base_id = uc.reg_read(R::X20).unwrap_or(0);
+            let aller_retour = (x(uc, 0) & 1) != 0;
+            let mut spec = uc.get_data().animations.get(&base_id).copied().unwrap_or_else(|| AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35));
+            spec.repete = true;
+            spec.aller_retour = aller_retour;
+            Action::Ret(enregistrer_animation(uc, spec))
+        },
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(3),
         n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
@@ -676,8 +773,23 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("ViewPAAE21navigationDestination3for") => |uc| { pass_self_with(uc, R::X3); Action::Void },
         n if n.contains("ViewPAAE12fileImporter") => |uc| { pass_self_with(uc, R::X6); Action::Void },
-        n if n.contains("ViewPAAE15navigationTitle") && (n.contains("18LocalizedStringKeyV") || n.contains("yQrAA4TextVF")) => |uc| { pass_self_with(uc, R::X4); Action::Void },
-        n if n.contains("ViewPAAE15navigationTitle") => |uc| { pass_self(uc); Action::Void },
+        n if n.contains("ViewPAAE15navigationTitle") && n.contains("18LocalizedStringKeyV") => |uc| {
+            let titre = swift_string(uc, x(uc, 0), x(uc, 1));
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X4);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE15navigationTitle") && n.contains("yQrAA4TextVF") => |uc| {
+            let t = x(uc, 0);
+            let titre = uc.get_data().nodes.get(&t).map(|n| n.text.clone()).unwrap_or_default();
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X4);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE15navigationTitle") => |uc| {
+            let p = x(uc, 0);
+            let titre = if p > 0x1000 { swift_string(uc, rd_u64(uc, p), rd_u64(uc, p + 8)) } else { String::new() };
+            tag_self_with(uc, &format!("navigationTitle={titre}"), R::X1);
+            Action::Void
+        },
         n if n.contains("ViewPAAE7toolbar7content") || n.contains("ViewPAAE11refreshable6action") => |uc| { pass_self_with(uc, R::X2); Action::Void },
         n if n.contains("10ScrollViewV_15showsIndicators7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -773,8 +885,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         n if n.contains("5ColorV7opacity") => |uc| {
-            let selfp = uc.reg_read(R::X20).unwrap();
-            let base = uc.get_data_mut().nodes.get(&selfp).map(|n| n.text.clone()).unwrap_or_default();
+            let selfp = uc.reg_read(R::X20).unwrap_or(0);
+            let x0 = x(uc, 0);
+            let base = uc.get_data().nodes.get(&selfp).or_else(|| uc.get_data().nodes.get(&x0)).map(|n| n.text.clone()).unwrap_or_default();
             let d0 = uc.reg_read(R::D0).unwrap_or(0);
             let o = f64::from_bits(d0);
             Action::Ret(new_node(uc, "Color", &format!("{base}@{o:.2}"), vec![]))
@@ -856,9 +969,74 @@ fn hsb_vers_rvb(teinte: f64, saturation: f64, luminosite: f64) -> (f64, f64, f64
     ((r + m).clamp(0.0, 1.0), (g + m).clamp(0.0, 1.0), (b + m).clamp(0.0, 1.0))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Courbe {
+    Lineaire,
+    EaseInOut,
+    EaseIn,
+    EaseOut,
+    Cubique(f64, f64, f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimationSpec {
+    pub courbe: Courbe,
+    pub duree: f64,
+    pub repete: bool,
+    pub aller_retour: bool,
+}
+
+impl AnimationSpec {
+    pub fn nouvelle(courbe: Courbe, duree: f64) -> Self {
+        let d = if duree.is_finite() && duree >= 0.0 { duree } else { 0.35 };
+        Self { courbe, duree: d, repete: false, aller_retour: false }
+    }
+
+    pub fn evaluer(&self, temps_ecoule: f64) -> f64 {
+        if self.duree <= 0.0 || !temps_ecoule.is_finite() {
+            return 1.0;
+        }
+        let u = if self.repete {
+            let rapport = (temps_ecoule.max(0.0)) / self.duree;
+            let cycle = rapport.floor() as u64;
+            let f = rapport.fract();
+            if self.aller_retour && cycle % 2 == 1 { 1.0 - f } else { f }
+        } else {
+            (temps_ecoule / self.duree).clamp(0.0, 1.0)
+        };
+        match self.courbe {
+            Courbe::Lineaire => u,
+            Courbe::EaseInOut => bezier_cubique(0.42, 0.0, 0.58, 1.0, u),
+            Courbe::EaseIn => bezier_cubique(0.42, 0.0, 1.0, 1.0, u),
+            Courbe::EaseOut => bezier_cubique(0.0, 0.0, 0.58, 1.0, u),
+            Courbe::Cubique(x1, y1, x2, y2) => bezier_cubique(x1, y1, x2, y2, u),
+        }
+    }
+}
+
+fn bezier_cubique(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    let mut t = x;
+    for _ in 0..8 {
+        let u = 1.0 - t;
+        let bx = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t;
+        let dbx = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+        if dbx.abs() < 1e-9 { break; }
+        t = (t - (bx - x) / dbx).clamp(0.0, 1.0);
+    }
+    let u = 1.0 - t;
+    3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t
+}
+
+fn enregistrer_animation(uc: &mut Uc, spec: AnimationSpec) -> u64 {
+    let id = new_node(uc, "Animation", "", vec![spec.duree.to_bits()]);
+    uc.get_data_mut().animations.insert(id, spec);
+    id
+}
+
 #[cfg(test)]
 mod tests_style {
-    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker};
+    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
 
     #[test]
     fn un_style_de_bouton_est_reconnu_par_son_type() {
@@ -883,5 +1061,20 @@ mod tests_style {
         assert!(r.abs() < 1e-6 && (g - 1.0).abs() < 1e-6 && b.abs() < 1e-6);
         let (r, g, b) = hsb_vers_rvb(2.0 / 3.0, 1.0, 0.5);
         assert!(r.abs() < 1e-6 && g.abs() < 1e-6 && (b - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn les_courbes_d_animation_interpolent_et_inversent_en_boucle() {
+        let lin = AnimationSpec::nouvelle(Courbe::Lineaire, 2.0);
+        assert!((lin.evaluer(0.5) - 0.25).abs() < 1e-6);
+        assert!((lin.evaluer(5.0) - 1.0).abs() < 1e-6);
+        let ease = AnimationSpec::nouvelle(Courbe::EaseInOut, 1.0);
+        assert!(ease.evaluer(0.25) < 0.25);
+        assert!((ease.evaluer(0.5) - 0.5).abs() < 1e-4);
+        assert!(ease.evaluer(0.75) > 0.75);
+        let mut boucle = AnimationSpec::nouvelle(Courbe::Lineaire, 1.0);
+        boucle.repete = true;
+        boucle.aller_retour = true;
+        assert!((boucle.evaluer(1.25) - 0.75).abs() < 1e-6);
     }
 }

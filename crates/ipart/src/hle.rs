@@ -860,7 +860,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC" => |uc| { uc.reg_write(R::X21, 0).ok(); Action::Ret2(0, 0xc000_0000_0000_0000) },
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
-        "_$s7SwiftUI9AnimationV9easeInOut8durationACSd_tFZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
         "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
         _ => return crate::net::lookup(name).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
     })
@@ -1092,6 +1091,8 @@ fn info_of_import(name: &str) -> (u64, u64) {
         || name.contains("PlainButtonStyleVMn") || name.contains("BorderedButtonStyleVMn")
         || name.contains("SegmentedPickerStyleVMn") { (0, 1) }
     else if name.contains("SwiftUI7CapsuleVMn") || name.contains("SwiftUI8MaterialVMn") { (1, 1) }
+    else if name.contains("SwiftUI14LinearGradientVMn") { (40, 8) }
+    else if name.contains("SwiftUI5GlassVMn") { (8, 8) }
     else if name.contains("SwiftUI11StrokeStyleVMn") { (48, 8) }
     else if name.contains("SwiftUI16RoundedRectangleVMn") { (17, 8) }
     else if let Some(sz) = real_leaf_size(name) { (sz, 8) }
@@ -1271,7 +1272,6 @@ fn real_leaf_size(name: &str) -> Option<u64> {
         ("18LocalizedStringKeyVMn", 32),
         ("HierarchicalShapeStyleVMn", 1),
         ("_FrameLayoutVMn", 48),
-        ("_ClipEffectVMn", 2),
         ("_SafeAreaRegionsIgnoringLayoutVMn", 5),
         ("_OverlayStyleModifierVMn", 17),
         ("_OpacityEffectVMn", 8),
@@ -1395,13 +1395,19 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         l
     } else if name.contains("_ForegroundStyleModifierVMn") && sa.len() == 1 {
         sa[0]
+    } else if name.contains("_ClipEffectVMn") && sa.len() == 1 {
+        (sa[0].0 + 2, sa[0].1.max(1))
+    } else if name.contains("_BackgroundStyleModifierVMn") && sa.len() == 1 {
+        (sa[0].0 + 1, sa[0].1.max(1))
+    } else if name.contains("_InsettableBackgroundShapeModifierVMn") && sa.len() == 2 {
+        (align_up(sa[0].0, sa[1].1) + sa[1].0 + 1, sa[0].1.max(sa[1].1))
     } else if name.contains("7SwiftUI7ForEachVMn") && sa.len() == 3 {
         (align_up(sa[0].0, 8) + 24, 8u64)
     } else if name.contains("7SwiftUI10ScrollViewVMn") && sa.len() == 1 {
         (sa[0].0 + 2, sa[0].1.max(1))
     } else if name.contains("Combine9PublishedVMn") {
         (16u64, 8u64)
-    } else if name.contains("GeometryReaderVMn") {
+    } else if name.contains("GeometryReaderVMn") || name.contains("7SwiftUI6CanvasVMn") {
         (16u64, 8u64)
     } else if name.contains("_ShapeViewVMn") && sa.len() == 2 {
         (align_up(sa[0].0, sa[1].1) + sa[1].0 + 2, sa[0].1.max(sa[1].1))
@@ -2136,7 +2142,10 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let short = nom_modificateur_opaque(&dn);
                 let w0 = rd_u64(uc, ptr);
                 if std::env::var("IPART_EV").is_ok() { let isn = uc.get_data_mut().nodes.get(&w0).map(|n| format!("{} {}", n.kind, n.text)); let mut d = [0u8; 24]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[qomq] {short} ptr={ptr:#x} w0={w0:#x} node={isn:?} {d:02x?}"); }
-                let inner = uc.get_data_mut().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0]));
+                let tail = align_up(size_of_meta(uc, args[0]), 8);
+                let wt = rd_u64(uc, ptr + tail);
+                let tagged = uc.get_data().nodes.get(&wt).filter(|n| n.kind == "ModTag").map(|n| (n.text.clone(), ptr));
+                let inner = tagged.or_else(|| uc.get_data().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0])));
                 let (mname, inner_ptr) = inner.unwrap_or((short.to_string(), ptr));
                 uc.get_data_mut().view_log.push(format!("{pad}modificateur {mname}"));
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Mod(mname.clone())));
@@ -2193,6 +2202,15 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((args[1], ptr, depth + 1));
                 continue;
             }
+            if dn.contains("14NavigationLinkVMn") && args.len() == 2 {
+                let w0 = rd_u64(uc, ptr);
+                if let Some(nd) = uc.get_data().nodes.get(&w0).cloned().filter(|n| n.kind == "Container" && n.aux.len() >= 6) {
+                    uc.get_data_mut().view_log.push(format!("{pad}NavigationLink"));
+                    uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
+                    uc.get_data_mut().view_stack.push((args[0], nd.aux[5], depth + 1));
+                    continue;
+                }
+            }
             if dn.contains("ModifiedContentVMn") && args.len() == 1 {
                 uc.get_data_mut().view_stack.push((args[0], ptr, depth));
                 continue;
@@ -2217,38 +2235,88 @@ fn eval_next(uc: &mut Uc) -> Action {
                 }
                 {
                     let mo = rd_u32(uc, meta + 0x24) as u64;
-                    let item = if mn.contains("_PaddingLayoutVMn") {
+                    let base_mn = mn.split('<').next().unwrap_or(&mn);
+                    let margs = uc.get_data().gargs.get(&args[1]).cloned().unwrap_or_default();
+                    let rayon_de_forme = |uc: &mut Uc, sm: u64, sp: u64| -> f64 {
+                        let sh = type_name(uc, sm);
+                        if sh.contains("RoundedRectangle") { f64::from_bits(rd_u64(uc, sp)).clamp(0.0, 1000.0) }
+                        else if sh.contains("Capsule") || sh.contains("Circle") { 1000.0 }
+                        else { 0.0 }
+                    };
+                    let nom_mat = |b: u8| match b { 0 => "ultraThin", 1 => "thin", 2 => "regular", 3 => "bar", _ => "regular" };
+                    let item = if base_mn.contains("_PaddingLayoutVMn") {
                         if uc.get_data_mut().trace { let r: Vec<String> = (0..7).map(|i| format!("{:x}", rd_u64(uc, ptr + mo + 8 * i))).collect(); let r2: Vec<String> = (0..40).map(|i| format!("{:x}", rd_u64(uc, ptr + 8 * i))).collect(); eprintln!("[padding] mo={mo} {r:?} brut={r2:?}"); }
                         let edges = rd_u64(uc, ptr + mo) & 0xf;
                         let present = rd_u64(uc, ptr + mo + 40) & 1 == 0;
                         let ins: Vec<f64> = (0..4).map(|i| if present { f64::from_bits(rd_u64(uc, ptr + mo + 8 + 8 * i)) } else { 16.0 }).collect();
                         let pick = |bit: u64, v: f64| if edges & bit != 0 && v.is_finite() && v >= 0.0 && v < 500.0 { v } else { 0.0 };
                         crate::ui::UiItem::Pad([pick(1, ins[0]), pick(2, ins[1]), pick(4, ins[2]), pick(8, ins[3])])
-                    } else if mn.contains("_FlexFrameLayoutVMn") {
+                    } else if base_mn.contains("_FlexFrameLayoutVMn") {
                         let tag = rd_u64(uc, ptr + mo + 40) & 0xff;
                         let mw = f64::from_bits(rd_u64(uc, ptr + mo + 32));
                         crate::ui::UiItem::Frame(if tag == 0 && !mw.is_nan() { Some(mw) } else { None })
-                    } else if mn.contains("_FrameLayoutVMn") {
+                    } else if base_mn.contains("_FrameLayoutVMn") {
                         let dim = |uc: &mut Uc, at: u64| {
                             let v = f64::from_bits(rd_u64(uc, at));
                             if rd_u64(uc, at + 8) & 0xff == 0 && v.is_finite() && (0.0..5000.0).contains(&v) { Some(v) } else { None }
                         };
                         let (w, h) = (dim(uc, ptr + mo), dim(uc, ptr + mo + 16));
                         crate::ui::UiItem::Size(w, h)
-                    } else if mn.contains("_AspectRatioLayoutVMn") {
+                    } else if base_mn.contains("_AspectRatioLayoutVMn") {
                         let v = f64::from_bits(rd_u64(uc, ptr + mo));
                         if byte_at(uc, ptr + mo + 8) == 0 && v.is_finite() && v > 0.0 { crate::ui::UiItem::Ratio(v) } else { crate::ui::UiItem::Mod(mn.clone()) }
-                    } else if mn.contains("_ForegroundStyleModifierVMn") && mn.contains("HierarchicalShapeStyleVMn") {
+                    } else if base_mn.contains("_ForegroundStyleModifierVMn") && mn.contains("HierarchicalShapeStyleVMn") {
                         crate::ui::UiItem::Mod(format!("teinte={}", niveau_hierarchique(byte_at(uc, ptr + mo))))
-                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("13TextAlignmentOMn") {
+                    } else if base_mn.contains("_ForegroundStyleModifierVMn") && mn.contains("14TintShapeStyleVMn") {
+                        crate::ui::UiItem::EnvColor("accent".into())
+                    } else if base_mn.contains("_ForegroundStyleModifierVMn") && mn.contains("5ColorVMn") {
+                        let v = rd_u64(uc, ptr + mo);
+                        match uc.get_data().nodes.get(&v).filter(|n| n.kind == "Color" && !n.text.is_empty()) {
+                            Some(n) => crate::ui::UiItem::EnvColor(n.text.clone()),
+                            None => crate::ui::UiItem::Mod(mn.clone()),
+                        }
+                    } else if base_mn.contains("_BackgroundStyleModifierVMn") && margs.len() == 1 {
+                        let sn = type_name(uc, margs[0]);
+                        if sn.contains("5ColorVMn") {
+                            let v = rd_u64(uc, ptr + mo);
+                            match uc.get_data().nodes.get(&v).filter(|n| n.kind == "Color" && !n.text.is_empty()) {
+                                Some(n) => crate::ui::UiItem::Mod(format!("bgColor={}|0", n.text)),
+                                None => crate::ui::UiItem::Mod(mn.clone()),
+                            }
+                        } else if sn.contains("8MaterialVMn") {
+                            crate::ui::UiItem::Mod(format!("bgMat={}|0", nom_mat(byte_at(uc, ptr + mo))))
+                        } else {
+                            crate::ui::UiItem::Mod(mn.clone())
+                        }
+                    } else if base_mn.contains("_InsettableBackgroundShapeModifierVMn") && margs.len() == 2 {
+                        let (sz_s, _) = meta_size_align(uc, margs[0]);
+                        let (_, al_f) = meta_size_align(uc, margs[1]);
+                        let shape_off = align_up(sz_s, al_f.max(1));
+                        let r = rayon_de_forme(uc, margs[1], ptr + mo + shape_off);
+                        let sn = type_name(uc, margs[0]);
+                        if sn.contains("5ColorVMn") {
+                            let v = rd_u64(uc, ptr + mo);
+                            match uc.get_data().nodes.get(&v).filter(|n| n.kind == "Color" && !n.text.is_empty()) {
+                                Some(n) => crate::ui::UiItem::Mod(format!("bgColor={}|{r:.2}", n.text)),
+                                None => crate::ui::UiItem::Mod(mn.clone()),
+                            }
+                        } else if sn.contains("8MaterialVMn") {
+                            crate::ui::UiItem::Mod(format!("bgMat={}|{r:.2}", nom_mat(byte_at(uc, ptr + mo))))
+                        } else {
+                            crate::ui::UiItem::Mod(mn.clone())
+                        }
+                    } else if base_mn.contains("_ClipEffectVMn") && margs.len() == 1 {
+                        let r = rayon_de_forme(uc, margs[0], ptr + mo);
+                        crate::ui::UiItem::Mod(format!("clip={r:.2}"))
+                    } else if base_mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("13TextAlignmentOMn") {
                         crate::ui::UiItem::Mod(format!("alignement={}", byte_at(uc, ptr + mo + 8)))
-                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("Optional<") && mn.contains("SiVMn") && byte_at(uc, ptr + mo + 16) == 0 {
+                    } else if base_mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("Optional<") && mn.contains("SiVMn") && byte_at(uc, ptr + mo + 16) == 0 {
                         crate::ui::UiItem::Mod(format!("lignes={}", rd_u64(uc, ptr + mo + 8)))
-                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") {
+                    } else if base_mn.contains("_EnvironmentKeyWritingModifierVMn") {
                         let v = rd_u64(uc, ptr + mo + 8);
                         match uc.get_data_mut().nodes.get(&v).cloned() {
                             Some(n) if n.kind == "Font" => crate::ui::UiItem::EnvFont(n),
-                            Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor,
+                            Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor(n.text),
                             _ => crate::ui::UiItem::Mod(mn.clone()),
                         }
                     } else { crate::ui::UiItem::Mod(mn.clone()) };
@@ -2314,6 +2382,26 @@ fn eval_next(uc: &mut Uc) -> Action {
             if name == "7SwiftUI7DividerVMn" {
                 uc.get_data_mut().view_log.push(format!("{pad}Divider"));
                 let leaf = crate::ui::Node { kind: "Divider".into(), ..Default::default() };
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
+                continue;
+            }
+            if name == "7SwiftUI14LinearGradientVMn" {
+                let arr = rd_u64(uc, ptr);
+                let n = if arr > 0x1000 { rd_u64(uc, arr + 16).min(32) } else { 0 };
+                let mut cols = Vec::new();
+                for i in 0..n {
+                    let cid = rd_u64(uc, arr + 32 + 8 * i);
+                    if let Some(c) = uc.get_data().nodes.get(&cid).filter(|x| x.kind == "Color" && !x.text.is_empty()) {
+                        cols.push(c.text.clone());
+                    }
+                }
+                let sx = f64::from_bits(rd_u64(uc, ptr + 8));
+                let sy = f64::from_bits(rd_u64(uc, ptr + 16));
+                let ex = f64::from_bits(rd_u64(uc, ptr + 24));
+                let ey = f64::from_bits(rd_u64(uc, ptr + 32));
+                let (sx, sy, ex, ey) = if [sx, sy, ex, ey].iter().all(|v| v.is_finite() && (-2.0..=2.0).contains(v)) { (sx, sy, ex, ey) } else { (0.0, 0.0, 1.0, 1.0) };
+                uc.get_data_mut().view_log.push(format!("{pad}LinearGradient couleurs={cols:?} ({sx},{sy})->({ex},{ey})"));
+                let leaf = crate::ui::Node { kind: "LinearGradient".into(), text: cols.join("|"), mods: vec![format!("pts:{sx},{sy},{ex},{ey}")], ..Default::default() };
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 continue;
             }
@@ -2667,6 +2755,8 @@ mod tests {
         assert_eq!(info_of_import("_$s7SwiftUI7DividerVMn"), (0, 1));
         assert_eq!(info_of_import("_$s7SwiftUI7CapsuleVMn"), (1, 1));
         assert_eq!(info_of_import("_$s7SwiftUI8MaterialVMn"), (1, 1));
+        assert_eq!(info_of_import("_$s7SwiftUI14LinearGradientVMn"), (40, 8));
+        assert_eq!(info_of_import("_$s7SwiftUI5GlassVMn"), (8, 8));
     }
 
     #[test]
