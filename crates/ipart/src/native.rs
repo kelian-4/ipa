@@ -509,6 +509,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     }
     installer_planificateur(&mut uc);
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libsystem_sandbox.dylib", "_sandbox_container_path_for_pid", conteneur_du_processus);
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_create_or_lookup_app_group_path_by_app_group_identifier", |uc| chemin_conteneur(uc, "/private/var/mobile/Containers/Shared/AppGroup"));
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_system_group_path_for_identifier", |uc| chemin_conteneur(uc, "/private/var/containers/Shared/SystemGroup"));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
@@ -1237,6 +1238,27 @@ fn xpc_connexion_invalide(uc: &mut Nu<'_>) -> Option<u64> {
 fn chemin_groupe(racine: &str, identifiant: &str) -> String {
     let empreinte = identifiant.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     format!("{racine}/{:08X}-0000-4000-8000-{:012X}", (empreinte >> 32) as u32, empreinte & 0xffff_ffff_ffff)
+}
+
+const CONTENEUR_DE_L_APP: &str = "/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001";
+
+fn reponse_conteneur(pid: u64, taille: u64) -> Option<Vec<u8>> {
+    if pid != crate::kernel::PID_DE_L_APP || taille <= CONTENEUR_DE_L_APP.len() as u64 {
+        return None;
+    }
+    Some([CONTENEUR_DE_L_APP.as_bytes(), &[0]].concat())
+}
+
+fn conteneur_du_processus(uc: &mut Nu<'_>) -> Option<u64> {
+    let pid = uc.reg_read(R::X0).unwrap_or(0);
+    let tampon = uc.reg_read(R::X1).unwrap_or(0);
+    let taille = uc.reg_read(R::X2).unwrap_or(0);
+    let echec = u64::from(u32::MAX);
+    let resultat = match reponse_conteneur(pid, taille) {
+        Some(octets) if uc.mem_write(tampon, &octets).is_ok() => 0,
+        _ => echec,
+    };
+    ret_const(uc, resultat)
 }
 
 fn chemin_conteneur(uc: &mut Nu<'_>, racine: &str) -> Option<u64> {
@@ -2740,5 +2762,20 @@ mod tests_sdk {
             e[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         assert_eq!(version_de_construction(&e), Some((2, 0x001b_0000)));
+    }
+}
+
+#[cfg(test)]
+mod tests_conteneur {
+    use super::{reponse_conteneur, CONTENEUR_DE_L_APP};
+    use crate::kernel::PID_DE_L_APP;
+
+    #[test]
+    fn seul_le_processus_de_l_app_a_un_conteneur() {
+        let reponse = reponse_conteneur(PID_DE_L_APP, 1024).expect("conteneur");
+        assert_eq!(reponse.len(), CONTENEUR_DE_L_APP.len() + 1);
+        assert_eq!(reponse.last(), Some(&0));
+        assert!(reponse_conteneur(PID_DE_L_APP + 1, 1024).is_none());
+        assert!(reponse_conteneur(PID_DE_L_APP, 8).is_none());
     }
 }
