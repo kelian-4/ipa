@@ -19,14 +19,15 @@ Lancer des apps iOS sur PC comme Wine le fait pour Windows et Darling pour macOS
 
 ## Branche
 
-Travaille sur `gemini`, créée depuis `dev` :
+Travaille sur `gemini`, repartie de `dev`. N'utilise pas un clone complet : il pèse environ 2 Go à cause de la branche des données. `--filter=blob:none` évite de les télécharger.
 
-```fish
-git clone https://github.com/kelian-4/ipa; cd ipa
-git switch -c gemini origin/dev
+```bash
+git clone --filter=blob:none -b dev https://github.com/kelian-4/ipa && cd ipa
+git switch -c gemini
+git push -u origin gemini
 ```
 
-Petits commits, `git push -u origin gemini` souvent. Ne pousse ni sur `dev` ni sur `main`. En fin de journée, écris `docs/journal-gemini.md` : ce qui marche (avec la commande qui le montre), ce qui ne marche pas, les pistes écartées.
+Petits commits, pousse souvent. Ne pousse ni sur `dev` ni sur `main`. Ne nettoie pas l'historique : Kelian le demandera lui-même. En fin de journée, écris `docs/journal-gemini.md` : ce qui marche (avec la commande qui le montre), ce qui ne marche pas, les pistes écartées.
 
 ## Architecture
 
@@ -115,28 +116,30 @@ IPART_APPAREIL=iPhone12,1 IPART_VFS_ROOT=$x/os IPART_VFS_DATA=$(mktemp -d) IPART
 | `ipart native-sym <cache> locals <image>` | tous les symboles d'une image |
 | `IPART_DYLD_CACHE=… python3 tools/analyse/cache.py 0x… 0x200` | appels, messages ObjC et branchements d'une fonction du cache |
 
-## Où on en est
+## Où on en est (30 décembre 2026, au matin)
 
-- Notes (mode natif, iPhone 11) : bienvenue, alerte iCloud, liste et écran « Folders » s'affichent.
-- Gamepad : 563 appels HLE, 0 import manquant. Amber : 37 917 appels, 0 import manquant (37 924 auparavant, écart non expliqué).
+- **Gamepad** : 563 appels HLE, 0 import manquant. Le passage à l'écran manette (paysage) n'est pas vérifié, faute d'appairage.
+- **Amber** (`run --session --events "o<n>" --png x.png`) :
 
-## Tâche n° 1 : le bouton « nouveau dossier » à côté de « Edit »
+| Onglet | n | État |
+|---|---|---|
+| Home | 0 | squelettes de chargement, 0 import manquant |
+| New | 1 | grille de squelettes, 0 import manquant |
+| Podcasts | 2 | écran vide avec icône, titre, texte, « Sign In » ; 0 import manquant |
+| Library | 3 | s'affiche, 22 imports manquants |
+| Search | 4 | non traité |
 
-Sur un vrai iPhone 11, l'écran « Folders » a un bouton à côté de « Edit ». Chez nous il manque.
+- **Notes** (mode natif, iPhone 11) : bienvenue, alerte iCloud, « Folders », liste et éditeur de note s'affichent ; on peut écrire du texte. `tools/lancer-notes.fish` ouvre une fenêtre cliquable, très lente (environ 9 minutes au démarrage, plusieurs minutes par clic).
 
-Établi :
-- L'app ne crée ce bouton que si `[folderDataSource countOfModernAccounts] != 0`.
-- `-[ICFolderCoreDataIndexer countOfModernAccounts]` (NotesUI, `0x20048a7b8`) renvoie `modernAccountManagedObjectIDs.count` : **1** au premier appel, **0** après le retour sur « Folders ».
-- Le compte « On My iPhone » est bien créé et persisté dans `NoteStore.sqlite`.
-- L'index est reconstruit une seconde fois : `willIndex` (`0x200435040`) remplace l'ensemble par un ensemble vide, puis le bloc de `indexObjectsInSection:` (`0x20043a808`) doit le remplir. L'ajout se fait à `0x20043ac54`, après les filtres `isVisible` (retour `0x20043ac18`), corbeille et dossier par défaut.
-- Dernière mesure : à `0x20043aa40` (retour de `countByEnumeratingWithState:`) `x0` vaut 0 ou 1 ; au second passage de l'indexeur interrogé, des blocs reçoivent 1 objet mais `0x20043ac18` n'est pas atteint.
+Le code source d'Amber n'est pas dans ce dépôt ; tu n'en as pas besoin, l'IPA fait foi.
 
-Pas établi : pourquoi. Pistes : quel chemin prend cet objet entre `0x20043aa40` et `0x20043ac18` (test de classe puis branche `0x20043afa0`, arrêt d'indexation `0x20043aad8`), et pourquoi le premier passage remplit l'ensemble. La cause est probablement dans notre émulation (CoreData, files dispatch, fils, notifications), pas dans Notes. Ces adresses valent pour ce firmware uniquement.
+## Tâches, dans l'ordre
 
-## Ensuite, dans l'ordre
+Une correction n'est finie que vérifiée sur une capture, avec Gamepad et les onglets 0 à 2 inchangés.
 
-1. Vrais événements tactiles à la place de l'activation directe des boutons et cellules (`vues.rs`).
-2. Fenêtre interactive (`IPART_NATIVE_FENETRE=1`) essayée avec de vrais clics, puis saisie de texte et clavier dans une note.
-3. Barre d'état, flou et Liquid Glass.
-4. Amber : autres onglets, dégradés, `glassEffect` et `Material`, mise en page.
-5. Mode `run`/`gui` : retirer les décisions de mise en page prises à la place de l'app (paysage forcé, fond noir des vues UIKit, onglet surligné fixe, centrage).
+1. **`.buttonStyle` sans effet (Amber).** `buttonStyle(.bordered)` sur « Sign In » et `.plain` sur la bannière « Your Replay » ne changent rien : le texte reste bleu, sans fond. Établi : le nœud `buttonStyle=bordered` est bien créé dans le registre de sortie `x8` (`IPART_EV=1`, lignes `[add_mod-node]`), mais le parcours lit ensuite une valeur dont le premier mot est encore le nœud `Button` (`[qomq]`). Exemple d'appel à `0x1001103c0`, suivi à `0x1001103ec` d'un padding de 6. Pas établi : pourquoi la sortie n'arrive pas dans la valeur lue. Piste : la taille de la métadonnée du type opaque dans notre émulation, qui décide de ce que l'app copie. La même cause peut toucher d'autres modificateurs.
+2. **Library** : les 22 imports manquants (`IPART_UNIMPL=1`, lignes `NON IMPLÉMENTÉ`), dont `Divider`, `Material.thin`, `Canvas`, `StrokeStyle`, `Color(hue:…)`, `ScaledMetric`, `Calendar`, `Date.timeIntervalSince`, `asyncAfter`, `withAnimation`. Le bandeau gris avec un carré au-dessus du titre est une icône ou une image mal rendue, à identifier.
+3. **Search** : `trimmingCharacters`, `CharacterSet.whitespacesAndNewlines`, `Picker` segmenté, puis ce qui suit.
+4. **Animations**, pour toutes les apps. En mode HLE, `withAnimation` et `Animation.*` sont acceptés et ne font rien. En mode natif, `vues.rs` appelle `setAnimationsEnabled:NO` : c'est une entorse au comportement de l'app, à retirer en faisant avancer l'horloge d'affichage (`vues/horloge.rs`). Vérifie que Notes finit toujours ses écrans.
+5. **Mise en page Amber** : titres de navigation non dessinés, `foregroundStyle(.white)` et autres couleurs explicites ignorées sur le texte, dégradés et fonds (bannière Replay), Liquid Glass.
+6. **Notes** : bouton « Continue » invisible sur l'écran de bienvenue (cliquable en bas au centre), clavier à l'écran absent, emoji non affichés, lenteur. Sur iOS, seule la coche de l'éditeur est jaune : vérifie les autres boutons.
