@@ -2223,6 +2223,12 @@ fn eval_next(uc: &mut Uc) -> Action {
                     } else if mn.contains("_AspectRatioLayoutVMn") {
                         let v = f64::from_bits(rd_u64(uc, ptr + mo));
                         if byte_at(uc, ptr + mo + 8) == 0 && v.is_finite() && v > 0.0 { crate::ui::UiItem::Ratio(v) } else { crate::ui::UiItem::Mod(mn.clone()) }
+                    } else if mn.contains("_ForegroundStyleModifierVMn") && mn.contains("HierarchicalShapeStyleVMn") {
+                        crate::ui::UiItem::Mod(format!("teinte={}", niveau_hierarchique(byte_at(uc, ptr + mo))))
+                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("13TextAlignmentOMn") {
+                        crate::ui::UiItem::Mod(format!("alignement={}", byte_at(uc, ptr + mo + 8)))
+                    } else if mn.contains("_EnvironmentKeyWritingModifierVMn") && mn.contains("Optional<") && mn.contains("SiVMn") && byte_at(uc, ptr + mo + 16) == 0 {
+                        crate::ui::UiItem::Mod(format!("lignes={}", rd_u64(uc, ptr + mo + 8)))
                     } else if mn.contains("_EnvironmentKeyWritingModifierVMn") {
                         let v = rd_u64(uc, ptr + mo + 8);
                         match uc.get_data_mut().nodes.get(&v).cloned() {

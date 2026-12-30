@@ -152,6 +152,19 @@ fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
     if std::env::var("IPART_EV").is_ok() { eprintln!("[add_mod-node] {name} node={p:#x} out={out:#x}"); }
 }
 
+fn nom_de_style(type_du_style: &str) -> &'static str {
+    if type_du_style.contains("Prominent") { "prominent" }
+    else if type_du_style.contains("BorderlessButtonStyle") || type_du_style.contains("DefaultButtonStyle") { "auto" }
+    else if type_du_style.contains("BorderedButtonStyle") || type_du_style.contains("GlassButtonStyle") { "bordered" }
+    else { "plain" }
+}
+
+fn style_de_bouton(uc: &mut Uc, meta: u64) -> &'static str {
+    let importe = uc.get_data_mut().gmetas.iter().find(|(k, v)| **v == meta && k.starts_with("acc:")).map(|(k, _)| k.clone());
+    let nom = match importe { Some(n) => n, None => crate::hle::type_name(uc, meta) };
+    nom_de_style(&nom)
+}
+
 pub fn lookup(name: &str) -> Option<Handler> {
     if !name.starts_with("_$s7SwiftUI") && !name.starts_with("_swift_getOpaque") && !name.starts_with("_$s21DeveloperToolsSupport13ImageResourceV4name6bundle") { return None; }
     Some(match name {
@@ -340,7 +353,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
         n if n.contains("27textInputAutocapitalization") => |uc| { add_mod(uc, "autocapitalization"); Action::Void },
-        n if n.contains("11buttonStyle") => |uc| { add_mod(uc, "buttonStyle"); Action::Void },
+        n if n.contains("11buttonStyle") => |uc| { let style = style_de_bouton(uc, x(uc, 2)); add_mod(uc, &format!("buttonStyle={style}")); Action::Void },
         n if n.contains("18LocalizedStringKeyV0D13InterpolationV15literalCapacity") => |uc| {
             uc.get_data_mut().interp.clear();
             Action::Void
@@ -638,5 +651,19 @@ mod tests {
         assert_eq!(storage_value_kind("_$s7SwiftUI12SceneStorageV12wrappedValue_ACySiGSi_SStcSiRszlufC"), Some(StorageKind::Int));
         assert_eq!(storage_value_kind("_$s7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufC"), Some(StorageKind::Double));
         assert_eq!(storage_value_kind("_$s7SwiftUI10AppStorageV12wrappedValue_5storeACyxGxSS"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests_style {
+    use super::nom_de_style;
+
+    #[test]
+    fn un_style_de_bouton_est_reconnu_par_son_type() {
+        assert_eq!(nom_de_style("acc:_$s7SwiftUI28BorderedProminentButtonStyleVMa"), "prominent");
+        assert_eq!(nom_de_style("acc:_$s7SwiftUI19BorderedButtonStyleVMa"), "bordered");
+        assert_eq!(nom_de_style("acc:_$s7SwiftUI21BorderlessButtonStyleVMa"), "auto");
+        assert_eq!(nom_de_style("acc:_$s7SwiftUI16PlainButtonStyleVMa"), "plain");
+        assert_eq!(nom_de_style("StyleDeLApp"), "plain");
     }
 }

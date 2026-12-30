@@ -164,8 +164,13 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
     one(flatten(roots))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Style {
+    pub teinte: u8,
+    pub alignement: u8,
+    pub lignes: usize,
+    pub bordure: bool,
+    pub sans_teinte: bool,
     pub size: f32,
     pub bold: bool,
     pub accent: bool,
@@ -516,6 +521,63 @@ impl Canvas {
     }
 }
 
+pub fn couper_en_lignes(s: &str, largeur: f64, mesure: impl Fn(&str) -> f64) -> Vec<String> {
+    let mut lignes = Vec::new();
+    for paragraphe in s.split('\n') {
+        let mut ligne = String::new();
+        for mot in paragraphe.split(' ') {
+            let essai = if ligne.is_empty() { mot.to_string() } else { format!("{ligne} {mot}") };
+            if mesure(&essai) <= largeur + 0.5 { ligne = essai; continue; }
+            if !ligne.is_empty() { lignes.push(std::mem::take(&mut ligne)); }
+            for c in mot.chars() {
+                ligne.push(c);
+                if mesure(&ligne) > largeur + 0.5 && ligne.chars().count() > 1 {
+                    ligne.pop();
+                    lignes.push(std::mem::replace(&mut ligne, c.to_string()));
+                }
+            }
+        }
+        lignes.push(ligne);
+    }
+    lignes
+}
+
+fn limiter_les_lignes(mut lignes: Vec<String>, maximum: usize, largeur: f64, mesure: impl Fn(&str) -> f64) -> Vec<String> {
+    if maximum == 0 || lignes.len() <= maximum { return lignes; }
+    lignes.truncate(maximum);
+    if let Some(derniere) = lignes.last_mut() {
+        while !derniere.is_empty() && mesure(&format!("{derniere}…")) > largeur + 0.5 { derniere.pop(); }
+        derniere.push('…');
+    }
+    lignes
+}
+
+pub fn partager_la_largeur(voulues: &[f64], disponible: f64) -> Vec<f64> {
+    let mut ordre: Vec<usize> = (0..voulues.len()).collect();
+    ordre.sort_by(|a, b| voulues[*a].total_cmp(&voulues[*b]));
+    let mut reste = disponible.max(0.0);
+    let mut accordees = vec![0.0; voulues.len()];
+    for (rang, i) in ordre.into_iter().enumerate() {
+        accordees[i] = voulues[i].min(reste / (voulues.len() - rang) as f64);
+        reste -= accordees[i];
+    }
+    accordees
+}
+
+fn appliquer_modificateur(nom: &str, st: &mut Style) {
+    if let Some(style) = nom.strip_prefix("buttonStyle=") {
+        st.prominent = style == "prominent";
+        st.bordure = style == "bordered";
+        st.sans_teinte = style == "plain";
+    } else if let Some(niveau) = nom.strip_prefix("teinte=") {
+        st.teinte = match niveau { "secondary" => 1, "tertiary" => 2, "quaternary" => 3, _ => 0 };
+    } else if let Some(v) = nom.strip_prefix("alignement=") {
+        st.alignement = v.parse().unwrap_or(0);
+    } else if let Some(v) = nom.strip_prefix("lignes=") {
+        st.lignes = v.parse().unwrap_or(0);
+    }
+}
+
 pub fn text_width(f: &fontdue::Font, s: &str, size: f32) -> f64 {
     s.chars().map(|c| f.metrics(c, size).advance_width as f64).sum()
 }
@@ -556,6 +618,24 @@ impl<'a> Layout<'a> {
         match self.nodes.get(&n.font) { Some(f) if n.font != 0 => font_style(self.nodes, st, f), _ => st.clone() }
     }
 
+    fn lignes_de_texte(&self, texte: &str, largeur: f64, st: &Style) -> Vec<String> {
+        let f = if st.bold { &self.fonts.bold } else { &self.fonts.regular };
+        let mesure = |s: &str| text_width(f, s, st.size);
+        limiter_les_lignes(couper_en_lignes(texte, largeur, mesure), st.lignes, largeur, mesure)
+    }
+
+    fn mesurer_une_rangee(&self, enfants: &[&N], largeur: f64, espace: f64, st: &Style) -> Vec<(f64, f64)> {
+        let mut tailles: Vec<(f64, f64)> = enfants.iter().map(|k| self.measure(k, largeur, st)).collect();
+        let presents = enfants.iter().zip(&tailles).filter(|(k, m)| m.0 > 0.0 || m.1 > 0.0 || is_spacer(k)).count();
+        let disponible = largeur - espace * presents.saturating_sub(1) as f64;
+        if tailles.iter().map(|m| m.0).sum::<f64>() <= disponible + 0.5 { return tailles; }
+        let parts = partager_la_largeur(&tailles.iter().map(|m| m.0).collect::<Vec<_>>(), disponible);
+        for ((k, taille), part) in enfants.iter().zip(tailles.iter_mut()).zip(parts) {
+            if part + 0.5 < taille.0 { *taille = (part, self.measure(k, part, st).1); }
+        }
+        tailles
+    }
+
     pub fn measure(&self, n: &N, avail: f64, st: &Style) -> (f64, f64) {
         match n {
             N::Group(g) => self.measure(&N::Stack(true, 8.0, 0, vec![]), avail, st).max_with(g.iter().map(|c| self.measure(c, avail, st))),
@@ -568,7 +648,8 @@ impl<'a> Layout<'a> {
             N::ZStack(ks) => ks.iter().map(|k| self.measure(k, avail, st)).fold((0.0, 0.0), |a, m| (f64::max(a.0, m.0), f64::max(a.1, m.1))),
             N::Stack(v, sp, _, ks) => {
                 let spacers = ks.iter().filter(|k| is_spacer(k)).count();
-                let ms: Vec<(f64, f64)> = ks.iter().map(|k| self.measure(k, avail, st)).filter(|m| m.0 > 0.0 || m.1 > 0.0).collect();
+                let bruts = if *v { ks.iter().map(|k| self.measure(k, avail, st)).collect() } else { self.mesurer_une_rangee(&ks.iter().collect::<Vec<_>>(), avail, *sp, st) };
+                let ms: Vec<(f64, f64)> = bruts.into_iter().filter(|m| m.0 > 0.0 || m.1 > 0.0).collect();
                 if ms.is_empty() && spacers == 0 { return (0.0, 0.0); }
                 let gap = sp * ((ms.len() + spacers) as f64 - 1.0).max(0.0);
                 if *v { (ms.iter().map(|m| m.0).fold(0.0, f64::max), ms.iter().map(|m| m.1).sum::<f64>() + gap) }
@@ -583,9 +664,9 @@ impl<'a> Layout<'a> {
             N::Ratio(r, _) => (avail, avail / r),
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
-                if name == "buttonStyle" { s2.prominent = true; }
+                appliquer_modificateur(name, &mut s2);
                 let m = self.measure(c, avail, &s2);
-                if name == "button" && s2.prominent { (m.0 + 24.0, m.1 + 16.0) } else { m }
+                if name == "button" && (s2.prominent || s2.bordure) { (m.0 + 24.0, m.1 + 16.0) } else { m }
             }
             N::Font(f, c) => { let s2 = font_style(self.nodes, st, f); self.measure(c, avail, &s2) }
             N::Color(c) => self.measure(c, avail, st),
@@ -594,8 +675,9 @@ impl<'a> Layout<'a> {
                 match l.kind.as_str() {
                     "Text" => {
                         let f = if s2.bold { &self.fonts.bold } else { &self.fonts.regular };
-                        let w = text_width(f, &l.text, s2.size);
-                        if w <= avail { (w, s2.size as f64 * 1.25) } else { (avail, s2.size as f64 * 1.25 * (w / avail).ceil()) }
+                        let lignes = self.lignes_de_texte(&l.text, avail, &s2);
+                        let large = lignes.iter().map(|x| text_width(f, x, s2.size)).fold(0.0, f64::max);
+                        (large.min(avail), s2.size as f64 * 1.25 * lignes.len() as f64)
                     }
                     "Image" if l.mods.iter().any(|m| m == "asset") => crate::res::asset_size(&l.text).map(|(w, h)| (w as f64, h as f64)).unwrap_or((0.0, 0.0)),
                     "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
@@ -629,7 +711,8 @@ impl<'a> Layout<'a> {
                 }
             }
             N::Stack(v, sp, al, ks) => {
-                let ms: Vec<(&N, (f64, f64))> = ks.iter().map(|k| (k, self.measure(k, w, st))).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0 || is_spacer(m.0)).collect();
+                let bruts = if *v { ks.iter().map(|k| self.measure(k, w, st)).collect() } else { self.mesurer_une_rangee(&ks.iter().collect::<Vec<_>>(), w, *sp, st) };
+                let ms: Vec<(&N, (f64, f64))> = ks.iter().zip(bruts).filter(|m| m.1 .0 > 0.0 || m.1 .1 > 0.0 || is_spacer(m.0)).collect();
                 let spacers = ms.iter().filter(|m| is_spacer(m.0)).count();
                 if *v {
                     let mut yy = y;
@@ -678,18 +761,18 @@ impl<'a> Layout<'a> {
             }
             N::Mod(name, c) => {
                 let mut s2 = st.clone();
-                if name == "buttonStyle" { s2.prominent = true; }
+                appliquer_modificateur(name, &mut s2);
                 if name == "button" { self.hits.borrow_mut().push((true, [x, y, w, h])); }
                 if name == "button" && s2.prominent {
                     cv.rrect(x, y, w, h, 10.0, [0, 122, 255], true, 0.0);
-                    let mut s3 = s2.clone();
-                    s3.accent = false;
-                    s3.size = s2.size;
-                    s3.bold = true;
-                    let inner = Style { size: s3.size, bold: s3.bold, accent: false, prominent: true };
+                    let inner = Style { bold: true, accent: false, ..s2.clone() };
+                    self.draw(cv, c, x + 12.0, y + 8.0, w - 24.0, h - 16.0, &inner);
+                } else if name == "button" && s2.bordure {
+                    cv.rrect(x, y, w, h, 10.0, [233, 233, 235], true, 0.0);
+                    let inner = Style { accent: true, ..s2.clone() };
                     self.draw(cv, c, x + 12.0, y + 8.0, w - 24.0, h - 16.0, &inner);
                 } else if name == "button" {
-                    let inner = Style { accent: true, ..s2.clone() };
+                    let inner = Style { accent: !s2.sans_teinte, ..s2.clone() };
                     self.draw(cv, c, x, y, w, h, &inner);
                 } else { self.draw(cv, c, x, y, w, h, &s2) }
             }
@@ -698,12 +781,17 @@ impl<'a> Layout<'a> {
             N::Leaf(l) => {
                 let s2 = self.leaf_style(l, st);
                 let f = if s2.bold { &self.fonts.bold } else { &self.fonts.regular };
-                let col = if s2.prominent && st.prominent && !s2.accent { [255, 255, 255] } else if s2.accent { [0, 122, 255] } else { [0, 0, 0] };
+                let col = if s2.prominent && st.prominent && !s2.accent { [255, 255, 255] } else if s2.accent { [0, 122, 255] } else { [[0, 0, 0], [138, 138, 142], [197, 197, 199], [220, 220, 221]][s2.teinte.min(3) as usize] };
                 match l.kind.as_str() {
                     "Text" => {
-                        let tw = text_width(f, &l.text, s2.size);
-                        let tx = x + ((w - tw) / 2.0).max(0.0);
-                        cv.text(f, &l.text, tx, y + s2.size as f64 * 1.0, s2.size, col);
+                        let lignes = self.lignes_de_texte(&l.text, w, &s2);
+                        let larges: Vec<f64> = lignes.iter().map(|x| text_width(f, x, s2.size)).collect();
+                        let bloc = larges.iter().copied().fold(0.0, f64::max);
+                        let gauche = x + ((w - bloc) / 2.0).max(0.0);
+                        for (i, (ligne, large)) in lignes.iter().zip(larges).enumerate() {
+                            let tx = gauche + match s2.alignement { 1 => (bloc - large) / 2.0, 2 => bloc - large, _ => 0.0 };
+                            cv.text(f, ligne, tx, y + s2.size as f64 * (1.0 + 1.25 * i as f64), s2.size, col);
+                        }
                     }
                     "Image" if l.mods.iter().any(|m| m == "asset") => {
                         let k = cv.scale as f64;
@@ -810,7 +898,7 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     let tree = build(&body);
     let lay = Layout { fonts, nodes, values, hits: Default::default() };
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
-    let st = Style { size: 17.0, bold: false, accent: false, prominent: false };
+    let st = Style { size: 17.0, ..Default::default() };
     if let Some(pad) = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "PadSurface" => Some(n.pad.clone()), _ => None }) {
         for op in &pad {
             match op {
@@ -949,6 +1037,19 @@ mod tests {
         let bouton = Node { kind: "Button".into(), text: "Valider".into(), ..Default::default() };
         let arbre = build(&[(0, UiItem::Leaf(bouton))]);
         assert!(matches!(&arbre, N::Mod(nom, c) if nom == "button" && matches!(&**c, N::Leaf(l) if l.kind == "Text" && l.text == "Valider")));
+    }
+
+    #[test]
+    fn un_texte_trop_long_passe_a_la_ligne() {
+        let mesure = |s: &str| s.chars().count() as f64;
+        assert_eq!(couper_en_lignes("un deux trois", 7.0, mesure), ["un deux", "trois"]);
+        assert_eq!(couper_en_lignes("abcdef", 4.0, mesure), ["abcd", "ef"]);
+        assert_eq!(limiter_les_lignes(vec!["abcd".into(), "ef".into()], 1, 4.0, mesure), ["abc…"]);
+    }
+
+    #[test]
+    fn une_rangee_trop_large_laisse_les_petits_entiers() {
+        assert_eq!(partager_la_largeur(&[400.0, 20.0], 100.0), [80.0, 20.0]);
     }
 
     #[test]
