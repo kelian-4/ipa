@@ -120,6 +120,7 @@ pub struct Cache {
     sym_cache: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<Vec<(u64, String)>>>>,
     sym_strings: std::cell::RefCell<Option<std::rc::Rc<Vec<u8>>>>,
     exp_cache: std::cell::RefCell<std::collections::HashMap<u64, std::rc::Rc<Vec<(u64, String)>>>>,
+    slide_cache: std::cell::RefCell<std::collections::HashMap<(usize, u64), std::rc::Rc<SlideV5>>>,
     pub names: Vec<PathBuf>,
     pub mappings: Vec<Mapping>,
     pub images: Vec<Image>,
@@ -243,7 +244,7 @@ impl Cache {
         let mut sp = main.as_os_str().to_owned();
         sp.push(".symbols");
         let symbols = File::open(PathBuf::from(sp)).ok();
-        Ok(Cache { files, symbols, sym_cache: Default::default(), sym_strings: Default::default(), exp_cache: Default::default(), names, mappings, images })
+        Ok(Cache { files, symbols, sym_cache: Default::default(), sym_strings: Default::default(), exp_cache: Default::default(), slide_cache: Default::default(), names, mappings, images })
     }
 
     pub fn local_symbols(&self, image_addr: u64) -> Result<std::rc::Rc<Vec<(u64, String)>>, CacheError> {
@@ -380,18 +381,45 @@ impl Cache {
         self.mappings.iter().find(|m| addr >= m.addr && addr < m.addr + m.size)
     }
 
+    fn slide_for(&self, m: &Mapping) -> Result<Option<std::rc::Rc<SlideV5>>, CacheError> {
+        if m.slide_size == 0 { return Ok(None); }
+        let cle = (m.file, m.slide_off);
+        if let Some(s) = self.slide_cache.borrow().get(&cle) {
+            return Ok(Some(s.clone()));
+        }
+        let mut info = vec![0u8; m.slide_size as usize];
+        self.files[m.file].read_exact_at(&mut info, m.slide_off)?;
+        let slide = std::rc::Rc::new(SlideV5::parse(&info)?);
+        self.slide_cache.borrow_mut().insert(cle, slide.clone());
+        Ok(Some(slide))
+    }
+
     pub fn read_page(&self, addr: u64, page_size: u64) -> Result<Vec<u8>, CacheError> {
         let page = addr & !(page_size - 1);
-        let m = self.mapping_at(page).ok_or(CacheError::Format("adresse hors du cache"))?;
-        let mut buf = vec![0u8; page_size as usize];
-        let off = m.file_off + (page - m.addr);
-        self.files[m.file].read_exact_at(&mut buf, off)?;
-        if m.slide_size > 0 {
-            let mut info = vec![0u8; m.slide_size as usize];
-            self.files[m.file].read_exact_at(&mut info, m.slide_off)?;
-            let slide = SlideV5::parse(&info)?;
-            let index = ((page - m.addr) / slide.page_size) as usize;
-            if slide.page_size == page_size { slide.rebase_page(&mut buf, index, self.base()); }
+        self.read_chunk(page, page + page_size, page_size)
+    }
+
+    pub fn read_chunk(&self, lo: u64, hi: u64, page_size: u64) -> Result<Vec<u8>, CacheError> {
+        let m = self.mapping_at(lo).ok_or(CacheError::Format("adresse hors du cache"))?;
+        let taille = hi.saturating_sub(lo) as usize;
+        let mut buf = vec![0u8; taille];
+        let dispo = (m.addr + m.size).saturating_sub(lo).min(taille as u64) as usize;
+        if dispo > 0 {
+            let off = m.file_off + (lo - m.addr);
+            self.files[m.file].read_exact_at(&mut buf[..dispo], off)?;
+        }
+        if let Some(slide) = self.slide_for(m)? {
+            if slide.page_size == page_size {
+                let base = self.base();
+                let mut offset = 0usize;
+                let mut page = lo;
+                while offset + page_size as usize <= taille {
+                    let index = ((page - m.addr) / page_size) as usize;
+                    slide.rebase_page(&mut buf[offset..offset + page_size as usize], index, base);
+                    offset += page_size as usize;
+                    page += page_size;
+                }
+            }
         }
         Ok(buf)
     }
@@ -480,5 +508,17 @@ mod tests {
     #[test]
     fn pac_bits_are_stripped_to_the_39_bit_address() {
         assert_eq!(pac_strip(0xdead_0001_8000_1234), 0x1_8000_1234);
+    }
+
+    #[test]
+    fn slide_rebase_plusieurs_pages_independantes() {
+        let mut bloc = vec![0u8; 64];
+        bloc[0..8].copy_from_slice(&0x100u64.to_le_bytes());
+        bloc[32..40].copy_from_slice(&0x200u64.to_le_bytes());
+        let s = SlideV5 { page_size: 32, auth_value_add: 0x180000000, page_starts: vec![0, 0] };
+        s.rebase_page(&mut bloc[0..32], 0, 0x180000000);
+        s.rebase_page(&mut bloc[32..64], 1, 0x180000000);
+        assert_eq!(u64::from_le_bytes(bloc[0..8].try_into().unwrap()), 0x180000100);
+        assert_eq!(u64::from_le_bytes(bloc[32..40].try_into().unwrap()), 0x180000200);
     }
 }

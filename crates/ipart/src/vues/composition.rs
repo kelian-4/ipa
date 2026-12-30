@@ -64,14 +64,27 @@ impl Calque {
     fn formes_ou_cadre(&self, origine: [f64; 2], rayon: f64) -> Vec<([f64; 4], f64)> {
         let mut sortie = Vec::new();
         self.formes(origine, &mut sortie);
-        if sortie.is_empty() && !self.a_des_elements() {
+        if sortie.is_empty() && !self.elements_tous_caches() {
             sortie.push(([origine[0], origine[1], self.cadre[2], self.cadre[3]], rayon));
         }
         sortie
     }
 
-    fn a_des_elements(&self) -> bool {
-        self.enfants.iter().any(|e| e.nom == "CASDFElementLayer" || e.a_des_elements())
+    fn compte_elements(&self) -> (usize, usize) {
+        self.enfants.iter().fold((0, 0), |(vis, cach), e| {
+            let (ev, ec) = e.compte_elements();
+            let (dv, dc) = if e.nom == "CASDFElementLayer" {
+                if e.cache { (0, 1) } else { (1, 0) }
+            } else {
+                (0, 0)
+            };
+            (vis + ev + dv, cach + ec + dc)
+        })
+    }
+
+    fn elements_tous_caches(&self) -> bool {
+        let (visibles, caches) = self.compte_elements();
+        caches > 0 && visibles == 0
     }
 
     fn formes(&self, origine: [f64; 2], sortie: &mut Vec<([f64; 4], f64)>) {
@@ -413,5 +426,13 @@ mod tests {
         let mut parent = calque("CALayer", [320.0, 172.0], vec![fond, sdf]);
         parent.propager_matrice_verre();
         assert_eq!(parent.enfants[0].matrice_verre, Some(m));
+    }
+
+    #[test]
+    fn un_element_sdf_visible_sans_taille_prend_le_cadre_du_parent() {
+        let anime = calque("CASDFElementLayer", [0.0, 0.0], vec![]);
+        let enveloppe = calque("CALayer", [338.0, 52.0], vec![anime]);
+        let fond = calque("CASDFLayer", [338.0, 52.0], vec![enveloppe]);
+        assert_eq!(fond.formes_ou_cadre([38.0, 800.0], 26.0), vec![([38.0, 800.0, 338.0, 52.0], 26.0)]);
     }
 }

@@ -52,7 +52,7 @@ pub struct NativeHost {
     pub prog_header: u64,
     pub selectors: Option<macho::objcopt::SelectorTable>,
     pub svc_count: u64,
-    pub variant_slots: HashMap<u64, u64>,
+    pub variant_slots: std::collections::BTreeMap<u64, u64>,
     pub mapped_chunks: std::collections::HashSet<u64>,
     pub vfs: crate::vfs::Vfs,
     pub exe_guest: String,
@@ -136,8 +136,8 @@ fn alias_tagged(uc: &mut Nu<'_>, addr: u64) -> bool {
     unsafe { uc.mem_map_ptr(alias, PAGE, Prot::ALL, host.add((page - start) as usize).cast()).is_ok() }
 }
 
-fn load_variant_slots(cache: &Cache) -> HashMap<u64, u64> {
-    let mut out = HashMap::new();
+fn load_variant_slots(cache: &Cache) -> std::collections::BTreeMap<u64, u64> {
+    let mut out = std::collections::BTreeMap::new();
     let Ok(h) = cache.read_range(cache.base() + 0x208, 16) else { return out };
     let (addr, size) = (u64::from_le_bytes(h[..8].try_into().unwrap()), u64::from_le_bytes(h[8..16].try_into().unwrap()));
     let Ok(t) = cache.read_range(addr, size as usize) else { return out };
@@ -172,10 +172,7 @@ pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
     let lo = (id * CHUNK).max(m.addr & !(PAGE - 1));
     let hi = ((id + 1) * CHUNK).min((m.addr + m.size + PAGE - 1) & !(PAGE - 1));
     if lo >= hi || uc.get_data().mapped_chunks.contains(&lo) { return false; }
-    let mut buf = vec![0u8; (hi - lo) as usize];
-    for (i, page) in (lo..hi).step_by(PAGE as usize).enumerate() {
-        if let Ok(p) = uc.get_data().cache.read_page(page, PAGE) { buf[i * PAGE as usize..(i + 1) * PAGE as usize].copy_from_slice(&p); }
-    }
+    let mut buf = uc.get_data().cache.read_chunk(lo, hi, PAGE).unwrap_or_else(|_| vec![0u8; (hi - lo) as usize]);
     let exec = m.init_prot & 4 != 0;
     if exec {
         let donnees: Vec<(usize, Vec<u8>)> = uc.get_data().cache.donnees_executables(lo, hi).into_iter().map(|(a, b)| ((a - lo) as usize, buf[(a - lo) as usize..(b - lo) as usize].to_vec())).collect();
@@ -185,7 +182,7 @@ pub fn page_in(uc: &mut Nu<'_>, addr: u64) -> bool {
     }
     let prot = prot_of(m.init_prot) | Prot::READ | Prot::WRITE;
     let prot = if exec { prot | Prot::EXEC } else { prot };
-    let slots: Vec<(u64, u64)> = uc.get_data().variant_slots.iter().filter(|(a, _)| **a >= lo && **a < hi).map(|(a, v)| (*a, *v)).collect();
+    let slots: Vec<(u64, u64)> = uc.get_data().variant_slots.range(lo..hi).map(|(a, v)| (*a, *v)).collect();
     for (a, v) in slots { let o = (a - lo) as usize; buf[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
     if exec {
         let patches: Vec<(u64, usize)> = uc.get_data().hooks.iter().filter(|(a, _)| **a >= lo && **a < hi).map(|(a, i)| (*a, *i)).collect();
