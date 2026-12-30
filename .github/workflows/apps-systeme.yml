@@ -19,6 +19,9 @@ on:
       ressources:
         description: frameworks dont copier les ressources (noms séparés par des espaces, motifs acceptés)
         default: ""
+      chemins:
+        description: dossiers du volume à copier en entier (chemins séparés par des espaces, motifs acceptés)
+        default: ""
   push:
     branches: [apps-systeme]
     paths: [.github/workflows/apps-systeme.yml]
@@ -36,6 +39,7 @@ jobs:
       VOLUME: ${{ inputs.volume || 'fs' }}
       DYLD: ${{ inputs.avec_cache_dyld && 'oui' || 'non' }}
       RESSOURCES: ${{ inputs.ressources || '' }}
+      CHEMINS: ${{ inputs.chemins || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -134,6 +138,19 @@ jobs:
             fi
             sudo du -sh ../apps-systeme/os | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+          sudo find sys/System sys/usr/libexec \( -name '*.xpc' -o -name '*.appex' \) -prune | sed 's|^sys/||' | sort > ../services-trouves.txt
+          if [ -n "$CHEMINS" ]; then
+            read -ra DOSSIERS <<< "$CHEMINS"
+            for motif in "${DOSSIERS[@]}"; do
+              for d in sys/$motif; do
+                test -e "$d" || { echo "absent : $motif"; continue; }
+                rel="${d#sys/}"
+                sudo mkdir -p "../apps-systeme/os/$(dirname "$rel")"
+                sudo ditto "$d" "../apps-systeme/os/$rel"
+              done
+            done
+          fi
+          cp ../services-trouves.txt ../apps-systeme/
           sudo chown -R "$(id -u):$(id -g)" ../apps-systeme
           hdiutil detach "$PWD/sys"
           cp ../apps-trouvees.txt ../apps-systeme/
@@ -161,6 +178,7 @@ jobs:
           cp cle.bin.enc pub/
           split -b 90m -d apps.tar.zst.enc pub/apps.tar.zst.enc.part
           cp apps-systeme/apps-trouvees.txt pub/
+          cp apps-systeme/services-trouves.txt pub/
           ls -lh pub
 
       - name: publier sur la branche de données
@@ -177,7 +195,7 @@ jobs:
             done
             return 1
           }
-          git add cle.bin.enc apps-trouvees.txt
+          git add cle.bin.enc apps-trouvees.txt services-trouves.txt
           git commit -q -m "apps système chiffrées (clé RSA du dépôt)"
           pousser -f
           ls apps.tar.zst.enc.part* | xargs -n 3 > ../lots.txt
