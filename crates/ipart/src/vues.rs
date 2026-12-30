@@ -705,6 +705,10 @@ fn premier_repondeur(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> u64
     0
 }
 
+fn choisir_cible_clavier(candidats: [u64; 2], mut repond: impl FnMut(u64) -> bool) -> u64 {
+    candidats.into_iter().find(|&o| o != 0 && repond(o)).unwrap_or(0)
+}
+
 fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char) -> bool {
     let Some(action) = action_clavier(c) else {
         return false;
@@ -721,10 +725,13 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
     } else {
         0
     };
-    let cible = if repondeur != 0 { repondeur } else { delegue };
+    let cible_pour = |uc: &mut Nu<'static>, sel: &str| {
+        choisir_cible_clavier([repondeur, delegue], |o| pont.repond(uc, o, sel))
+    };
     match action {
         ActionClavier::Effacer => {
-            if cible != 0 && pont.repond(uc, cible, "deleteBackward") {
+            let cible = cible_pour(uc, "deleteBackward");
+            if cible != 0 {
                 println!("[clavier] effacer -> {}", pont.nom_de(uc, cible));
                 pont.envoyer(uc, cible, "deleteBackward", &[]);
                 return true;
@@ -738,7 +745,8 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
         }
         ActionClavier::Inserer(texte) => {
             let chaine = pont.chaine_ns(uc, &texte);
-            if cible != 0 && pont.repond(uc, cible, "insertText:") {
+            let cible = cible_pour(uc, "insertText:");
+            if cible != 0 {
                 println!("[clavier] {texte:?} -> {}", pont.nom_de(uc, cible));
                 pont.envoyer(uc, cible, "insertText:", &[chaine]);
                 return true;
@@ -748,7 +756,7 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
                 pont.envoyer(uc, clavier, "addInputString:", &[chaine]);
                 return true;
             }
-            println!("[clavier] {texte:?} : aucun premier répondeur ({cible:#x}, clavier={clavier:#x})");
+            println!("[clavier] {texte:?} : aucun premier répondeur ({repondeur:#x}, delegue={delegue:#x}, clavier={clavier:#x})");
             false
         }
     }
@@ -1245,5 +1253,13 @@ mod tests {
         std::fs::write(&proc_w, "Inter-|\n face | status | link\n wlan0: 0000 50. -60. -256\n").unwrap();
         assert_eq!(lire_wifi_dans(&net, &proc_w), Some(2));
         let _ = std::fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn la_cible_clavier_se_replie_sur_le_delegue_si_le_repondeur_ne_repond_pas() {
+        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |o| o == 0x20), 0x20);
+        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |o| o == 0x10 || o == 0x20), 0x10);
+        assert_eq!(super::choisir_cible_clavier([0, 0x20], |o| o == 0x20), 0x20);
+        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |_| false), 0);
     }
 }
