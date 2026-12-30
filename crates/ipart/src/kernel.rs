@@ -373,7 +373,7 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
         116 => {
             let (tv, tz) = (arg(uc, 0), arg(uc, 1));
-            let now = if std::env::var("IPART_NATIVE_DET").is_ok() { std::time::Duration::new(1_765_100_000, 123_456_000) } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() };
+            let now = horloge_murale(uc.get_data().ticks);
             if tv != 0 {
                 let mut b = [0u8; 16];
                 b[..8].copy_from_slice(&now.as_secs().to_le_bytes());
@@ -437,4 +437,36 @@ pub fn svc(uc: &mut Nu<'_>) {
         }
     }
     let _ = HEAP_BASE;
+}
+
+const TICS_INITIAUX: u64 = 0x1000_0000;
+const EPOQUE_DETERMINISTE: std::time::Duration = std::time::Duration::new(1_765_100_000, 123_456_000);
+
+fn horloge_murale_depuis(base: std::time::Duration, ticks: u64) -> std::time::Duration {
+    let ecoule_ns = (ticks.saturating_sub(TICS_INITIAUX) as u128 * 125 / 3) as u64;
+    base + std::time::Duration::from_nanos(ecoule_ns)
+}
+
+fn horloge_murale(ticks: u64) -> std::time::Duration {
+    static BASE: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(|| {
+        if std::env::var("IPART_NATIVE_DET").is_ok() {
+            EPOQUE_DETERMINISTE
+        } else {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+        }
+    });
+    horloge_murale_depuis(base, ticks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{horloge_murale_depuis, EPOQUE_DETERMINISTE, TICS_INITIAUX};
+
+    #[test]
+    fn l_horloge_murale_avance_au_rythme_des_tics_mach() {
+        assert_eq!(horloge_murale_depuis(EPOQUE_DETERMINISTE, TICS_INITIAUX), EPOQUE_DETERMINISTE);
+        let apres = horloge_murale_depuis(EPOQUE_DETERMINISTE, TICS_INITIAUX + 24_000_000);
+        assert_eq!(apres - EPOQUE_DETERMINISTE, std::time::Duration::from_secs(1));
+    }
 }

@@ -12,6 +12,9 @@ struct Lien {
     cible: u64,
     selecteur: u64,
     fil: usize,
+    boucle: u64,
+    mode: u64,
+    retenu: bool,
     en_pause: bool,
     dans_boucle: bool,
     valide: bool,
@@ -22,6 +25,16 @@ struct Lien {
     prochain: f64,
     priorite: i64,
     info: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Battement {
+    pub objet: u64,
+    pub cible: u64,
+    pub selecteur: u64,
+    pub fil: usize,
+    pub boucle: u64,
+    pub mode: u64,
 }
 
 #[derive(Default)]
@@ -40,6 +53,9 @@ impl Horloge {
             cible,
             selecteur,
             fil: 0,
+            boucle: 0,
+            mode: 0,
+            retenu: false,
             en_pause: false,
             dans_boucle: false,
             valide: true,
@@ -69,10 +85,13 @@ impl Horloge {
         }
     }
 
-    pub fn avancer(&mut self, maintenant: f64) -> Vec<(u64, u64, u64)> {
+    pub fn avancer(&mut self, maintenant: f64) -> Vec<Battement> {
         let mut prets = Vec::new();
         for lien in &mut self.liens {
-            if !lien.valide || !lien.dans_boucle || lien.en_pause || lien.fil != 0 || lien.cible == 0 || lien.selecteur == 0 {
+            if !lien.valide || !lien.dans_boucle || lien.en_pause || lien.cible == 0 || lien.selecteur == 0 {
+                continue;
+            }
+            if lien.fil != 0 && lien.boucle == 0 {
                 continue;
             }
             let pas = Self::pas_images(lien);
@@ -80,7 +99,14 @@ impl Horloge {
             if lien.compteur % pas == 0 {
                 lien.horodatage = maintenant;
                 lien.prochain = maintenant + DUREE_IMAGE * pas as f64;
-                prets.push((lien.objet, lien.cible, lien.selecteur));
+                prets.push(Battement {
+                    objet: lien.objet,
+                    cible: lien.cible,
+                    selecteur: lien.selecteur,
+                    fil: lien.fil,
+                    boucle: lien.boucle,
+                    mode: lien.mode,
+                });
             }
         }
         prets
@@ -116,6 +142,8 @@ fn ajouter_boucle(uc: &mut Nu<'_>) -> Option<u64> {
         if l.valide {
             l.dans_boucle = true;
             l.fil = fil;
+            l.boucle = boucle;
+            l.mode = mode;
         }
     }
     let h = &uc.get_data().horloge;
@@ -335,19 +363,59 @@ pub(super) fn preparer_source(pont: &super::Pont, uc: &mut Nu<'static>) {
 }
 
 pub(super) fn battre(pont: &super::Pont, uc: &mut Nu<'static>) {
+    const FONDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     let maintenant = temps_courant(uc);
     let appels = uc.get_data_mut().horloge.avancer(maintenant);
-    for (objet, cible, selecteur) in appels {
-        if !uc.get_data().horloge.lien(objet).is_some_and(|l| l.valide && l.dans_boucle && !l.en_pause && l.fil == 0) {
+    let reveil = uc.get_data().cache.find_export(FONDATION, "_CFRunLoopWakeUp");
+    let mode_commun = uc
+        .get_data()
+        .cache
+        .find_export(FONDATION, "_kCFRunLoopCommonModes")
+        .map(|a| crate::native::lire_mot(uc, a))
+        .unwrap_or(0);
+    for b in appels {
+        let etat = uc.get_data().horloge.lien(b.objet).map(|l| (l.valide && l.dans_boucle && !l.en_pause, l.retenu));
+        let Some((actif, retenu)) = etat else {
+            continue;
+        };
+        if !actif {
             continue;
         }
-        pont.appeler(uc, pont.message, &[cible, selecteur, objet]);
+        if b.fil == 0 {
+            pont.appeler(uc, pont.message, &[b.cible, b.selecteur, b.objet]);
+            continue;
+        }
+        if b.boucle == 0 {
+            continue;
+        }
+        if !retenu {
+            pont.envoyer(uc, b.objet, "retain", &[]);
+            if let Some(l) = uc.get_data_mut().horloge.lien_mut(b.objet) {
+                l.retenu = true;
+            }
+        }
+        let mode = if b.mode != 0 { b.mode } else { mode_commun };
+        if mode == 0 {
+            continue;
+        }
+        let tableau = pont.classe(uc, "NSArray");
+        let modes = pont.envoyer(uc, tableau, "arrayWithObject:", &[mode]);
+        if modes == 0 {
+            continue;
+        }
+        pont.envoyer(uc, b.boucle, "performSelector:target:argument:order:modes:", &[b.selecteur, b.cible, b.objet, 0, modes]);
+        let cf = pont.envoyer(uc, b.boucle, "getCFRunLoop", &[]);
+        if cf != 0 {
+            if let Some(w) = reveil {
+                pont.appeler(uc, w, &[cf]);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Horloge, DUREE_IMAGE};
+    use super::{Battement, Horloge, DUREE_IMAGE};
 
     #[test]
     fn un_lien_actif_bat_selon_sa_cadence_et_s_arrete_en_pause_ou_invalide() {
@@ -355,26 +423,34 @@ mod tests {
         h.enregistrer(0x100, 0x200, 0x300, 1.0);
         assert!(h.avancer(1.0 + DUREE_IMAGE).is_empty());
         h.lien_mut(0x100).unwrap().dans_boucle = true;
-        assert_eq!(h.avancer(1.0 + DUREE_IMAGE), vec![(0x100, 0x200, 0x300)]);
+        let attendu = vec![Battement { objet: 0x100, cible: 0x200, selecteur: 0x300, fil: 0, boucle: 0, mode: 0 }];
+        assert_eq!(h.avancer(1.0 + DUREE_IMAGE), attendu);
         h.lien_mut(0x100).unwrap().en_pause = true;
         assert!(h.avancer(1.0 + 2.0 * DUREE_IMAGE).is_empty());
         h.lien_mut(0x100).unwrap().en_pause = false;
         h.lien_mut(0x100).unwrap().intervalle = 2;
-        assert_eq!(h.avancer(1.0 + 3.0 * DUREE_IMAGE), vec![(0x100, 0x200, 0x300)]);
+        assert_eq!(h.avancer(1.0 + 3.0 * DUREE_IMAGE), attendu);
         assert!(h.avancer(1.0 + 4.0 * DUREE_IMAGE).is_empty());
-        assert_eq!(h.avancer(1.0 + 5.0 * DUREE_IMAGE), vec![(0x100, 0x200, 0x300)]);
+        assert_eq!(h.avancer(1.0 + 5.0 * DUREE_IMAGE), attendu);
         h.lien_mut(0x100).unwrap().valide = false;
         assert!(h.avancer(1.0 + 6.0 * DUREE_IMAGE).is_empty());
     }
 
     #[test]
-    fn un_lien_de_fil_secondaire_n_est_pas_appele_sur_le_fil_principal() {
+    fn un_lien_de_fil_secondaire_bat_sur_sa_boucle_et_pas_sans_boucle() {
         let mut h = Horloge::default();
         h.enregistrer(0x10, 0x20, 0x30, 1.0);
         let l = h.lien_mut(0x10).unwrap();
         l.dans_boucle = true;
         l.fil = 2;
         assert!(h.avancer(1.0 + DUREE_IMAGE).is_empty());
+        let l = h.lien_mut(0x10).unwrap();
+        l.boucle = 0x40;
+        l.mode = 0x50;
+        assert_eq!(
+            h.avancer(1.0 + 2.0 * DUREE_IMAGE),
+            vec![Battement { objet: 0x10, cible: 0x20, selecteur: 0x30, fil: 2, boucle: 0x40, mode: 0x50 }]
+        );
     }
 
     #[test]
