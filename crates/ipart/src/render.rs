@@ -5,7 +5,7 @@ pub enum N {
     Stack(bool, f64, u8, Vec<N>),
     ZStack(Vec<N>),
     Grid(usize, f64, Vec<N>),
-    Picker(Vec<N>),
+    Picker(usize, String, Vec<N>),
     Group(Vec<N>),
     Pad([f64; 4], Box<N>),
     Frame(Option<f64>, Box<N>),
@@ -125,7 +125,10 @@ pub fn build(items: &[(usize, UiItem)]) -> N {
                     let colonnes = k.split_once('/').and_then(|(_, n)| n.parse().ok()).unwrap_or(1);
                     N::Grid(colonnes, *sp, flatten(ks))
                 } else if base == "ZStack" { N::ZStack(flatten(ks)) }
-                else if base == "Picker" { N::Picker(flatten(ks)) }
+                else if let Some(reste) = base.strip_prefix("Picker:") {
+                    let (id, sel) = reste.split_once(':').map(|(a, b)| (a.parse().unwrap_or(0), b.to_string())).unwrap_or((0, String::new()));
+                    N::Picker(id, sel, flatten(ks))
+                } else if base == "Picker" { N::Picker(0, String::new(), flatten(ks)) }
                 else { N::Stack(base != "HStack", *sp, al, flatten(ks)) }
             }
             UiItem::Group => N::Group(ks),
@@ -770,6 +773,16 @@ pub struct Layout<'a> {
     pub nodes: &'a HashMap<u64, Node>,
     pub values: &'a HashMap<u64, String>,
     pub hits: std::cell::RefCell<Vec<(bool, [f64; 4])>>,
+    pub picker_hits: std::cell::RefCell<Vec<(usize, String, [f64; 4])>>,
+}
+
+fn tag_de_noeud(n: &N) -> Option<&str> {
+    match n {
+        N::Mod(m, c) => m.strip_prefix("tag:").or_else(|| tag_de_noeud(c)),
+        N::Group(g) if g.len() == 1 => tag_de_noeud(&g[0]),
+        N::Font(_, c) | N::Color(_, c) | N::Pad(_, c) | N::Frame(_, c) | N::Size(_, _, c) | N::Ratio(_, c) => tag_de_noeud(c),
+        _ => None,
+    }
 }
 
 impl<'a> Layout<'a> {
@@ -804,7 +817,7 @@ impl<'a> Layout<'a> {
                 if hauteurs.is_empty() { return (0.0, 0.0); }
                 (avail, hauteurs.iter().sum::<f64>() + sp * (hauteurs.len() - 1) as f64)
             }
-            N::Picker(ks) => {
+            N::Picker(_, _, ks) => {
                 if ks.is_empty() { return (0.0, 0.0); }
                 if st.segmente { (avail, 32.0) } else {
                     let s2 = Style { size: 15.0, ..st.clone() };
@@ -885,17 +898,21 @@ impl<'a> Layout<'a> {
                     yy += hauteur + sp;
                 }
             }
-            N::Picker(ks) => {
+            N::Picker(id, sel, ks) => {
                 if ks.is_empty() { return; }
                 let n = ks.len() as f64;
+                let tags: Vec<String> = ks.iter().enumerate().map(|(i, k)| tag_de_noeud(k).map(|t| t.to_string()).unwrap_or_else(|| format!("{i:02x}"))).collect();
+                let sel_idx = if sel.is_empty() { 0 } else { tags.iter().position(|t| t == sel).unwrap_or(0) };
                 if st.segmente {
                     cv.rrect(x, y, w, h, 8.0, [233, 233, 235], true, 0.0);
                     let cell_w = (w - 4.0) / n;
-                    cv.rrect(x + 2.0, y + 2.0, cell_w, (h - 4.0).max(1.0), 6.5, [255, 255, 255], true, 0.0);
+                    cv.rrect(x + 2.0 + sel_idx as f64 * cell_w, y + 2.0, cell_w, (h - 4.0).max(1.0), 6.5, [255, 255, 255], true, 0.0);
                     for (i, k) in ks.iter().enumerate() {
-                        let s2 = Style { size: 13.0, bold: i == 0, accent: false, ..st.clone() };
+                        let sx = x + 2.0 + i as f64 * cell_w;
+                        self.picker_hits.borrow_mut().push((*id, tags[i].clone(), [sx, y, cell_w, h]));
+                        let s2 = Style { size: 13.0, bold: i == sel_idx, accent: false, ..st.clone() };
                         let m = self.measure(k, cell_w - 8.0, &s2);
-                        let cx = x + 2.0 + i as f64 * cell_w + ((cell_w - m.0) / 2.0).max(0.0);
+                        let cx = sx + ((cell_w - m.0) / 2.0).max(0.0);
                         let cy = y + ((h - m.1) / 2.0).max(0.0);
                         self.draw(cv, k, cx, cy, m.0.min(cell_w - 8.0), m.1, &s2);
                     }
@@ -903,8 +920,10 @@ impl<'a> Layout<'a> {
                     let s2 = Style { size: 15.0, ..st.clone() };
                     let cell_w = w / n;
                     for (i, k) in ks.iter().enumerate() {
+                        let sx = x + i as f64 * cell_w;
+                        self.picker_hits.borrow_mut().push((*id, tags[i].clone(), [sx, y, cell_w, h]));
                         let m = self.measure(k, cell_w, &s2);
-                        self.draw(cv, k, x + i as f64 * cell_w, y + ((h - m.1) / 2.0).max(0.0), m.0, m.1, &s2);
+                        self.draw(cv, k, sx, y + ((h - m.1) / 2.0).max(0.0), m.0, m.1, &s2);
                     }
                 }
             }
@@ -1161,7 +1180,9 @@ pub fn render(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &Ha
     render_hits(items, nodes, values, w, h, scale).map(|r| r.0)
 }
 
-pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<(Canvas, Vec<(bool, [f64; 4])>)> {
+type RenduComplet = (Canvas, Vec<(bool, [f64; 4])>, Vec<(usize, String, [f64; 4])>);
+
+fn render_interne(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<RenduComplet> {
     static CACHE: std::sync::OnceLock<Option<Fonts>> = std::sync::OnceLock::new();
     let fonts = CACHE.get_or_init(Fonts::load).as_ref()?;
     let tabs: Vec<(String, String)> = items.iter().find_map(|(_, it)| match it {
@@ -1170,7 +1191,7 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
     }).unwrap_or_default();
     let body: Vec<(usize, UiItem)> = items.iter().filter(|(_, it)| !matches!(it, UiItem::Leaf(n) if n.kind == "TabBar")).cloned().collect();
     let tree = build(&body);
-    let lay = Layout { fonts, nodes, values, hits: Default::default() };
+    let lay = Layout { fonts, nodes, values, hits: Default::default(), picker_hits: Default::default() };
     let mut cv = Canvas::new((w as f32 * scale) as usize, (h as f32 * scale) as usize, scale);
     let st = Style { size: 17.0, ..Default::default() };
     if let Some(pad) = items.iter().find_map(|(_, it)| match it { UiItem::Leaf(n) if n.kind == "PadSurface" => Some(n.pad.clone()), _ => None }) {
@@ -1206,7 +1227,19 @@ pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values
         }
     }
     let hits = lay.hits.borrow().clone();
-    Some((cv, hits))
+    let picker_hits = lay.picker_hits.borrow().clone();
+    Some((cv, hits, picker_hits))
+}
+
+pub fn render_hits(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, scale: f32) -> Option<(Canvas, Vec<(bool, [f64; 4])>)> {
+    render_interne(items, nodes, values, w, h, scale).map(|(cv, hits, _)| (cv, hits))
+}
+
+pub fn zone_picker_touchee(items: &[(usize, UiItem)], nodes: &HashMap<u64, Node>, values: &HashMap<u64, String>, w: usize, h: usize, mx: f64, my: f64) -> Option<(usize, String)> {
+    let (_, _, pickers) = render_interne(items, nodes, values, w, h, 1.0)?;
+    pickers.into_iter().find_map(|(id, tag, [x, y, rw, rh])| {
+        if mx >= x && mx <= x + rw && my >= y && my <= y + rh { Some((id, tag)) } else { None }
+    })
 }
 
 pub fn save_png(cv: &Canvas, path: &str) -> std::io::Result<()> {
@@ -1432,7 +1465,7 @@ mod tests {
         let fonts = Fonts::load().expect("fonts");
         let nodes = HashMap::new();
         let values = HashMap::new();
-        let lay = Layout { fonts: &fonts, nodes: &nodes, values: &values, hits: Default::default() };
+        let lay = Layout { fonts: &fonts, nodes: &nodes, values: &values, hits: Default::default(), picker_hits: Default::default() };
         let items = vec![
             (0, UiItem::Mod("buttonStyle=prominent".into())),
             (1, UiItem::Leaf(Node { kind: "Button".into(), text: "Sign In".into(), ..Default::default() })),
@@ -1458,6 +1491,25 @@ mod tests {
         assert!(fond_inactif[0] < 245 && fond_inactif[0] > 210, "{fond_inactif:?}");
         let fond_actif = pixel(&cv, 15, y);
         assert_eq!(fond_actif, [255, 255, 255]);
+    }
+
+    #[test]
+    fn un_picker_segmente_surligne_sa_selection_et_repond_au_toucher() {
+        let items = vec![
+            (0, UiItem::Mod("pickerStyle=segmented".into())),
+            (1, UiItem::Stack("Picker:2:01".into(), 0.0)),
+            (2, UiItem::Mod("tag:00".into())),
+            (3, UiItem::Leaf(Node { kind: "Text".into(), text: "A".into(), ..Default::default() })),
+            (2, UiItem::Mod("tag:01".into())),
+            (3, UiItem::Leaf(Node { kind: "Text".into(), text: "B".into(), ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 240, 80, 1.0).expect("fonts");
+        let y = 40;
+        let gauche = pixel(&cv, 15, y);
+        assert!(gauche[0] < 245 && gauche[0] > 210, "{gauche:?}");
+        assert_eq!(pixel(&cv, 225, y), [255, 255, 255]);
+        assert_eq!(zone_picker_touchee(&items, &HashMap::new(), &HashMap::new(), 240, 80, 40.0, 40.0), Some((2, "00".into())));
+        assert_eq!(zone_picker_touchee(&items, &HashMap::new(), &HashMap::new(), 240, 80, 180.0, 40.0), Some((2, "01".into())));
     }
 
     #[test]

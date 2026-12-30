@@ -62,6 +62,7 @@ pub enum UiItem {
 pub enum Event {
     Onglet(usize),
     Tap(usize),
+    Select(usize, Vec<u8>),
     Type(usize, String),
     Touch(u8, f64, f64),
     Tick(u64),
@@ -391,7 +392,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("9LazyStateV14projectedValue") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let s = uc.reg_read(R::X20).unwrap();
-            for (i, v) in [s, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            let rec = rd_u64(uc, s);
+            let (ptr, mode) = if rec > 0x2_0000_0000 { (rec, 1) } else { (s, 2) };
+            for (i, v) in [ptr, mode, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
             Action::Void
         },
         n if n.contains("EnvironmentValuesV19horizontalSizeClass") => |_| Action::Ret(SIZE_CLASS_COMPACT),
@@ -450,7 +453,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("5StateV14projectedValue") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let s = uc.reg_read(R::X20).unwrap();
-            for (i, v) in [s, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            let bx = rd_u64(uc, s);
+            let ptr = if bx > 0x2_0000_0000 { bx } else { s };
+            for (i, v) in [ptr, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
             Action::Void
         },
         n if n.contains("9TextFieldVA2A0C0VRszrlE_4text") => |uc| {
@@ -473,12 +478,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.starts_with("_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let title = swift_string(uc, x(uc, 0), x(uc, 1));
-            let (lf, lc) = (x(uc, 5), x(uc, 6));
+            let mut bind = (0u64, 0u64);
+            for i in 0..5u32 {
+                if x(uc, i + 2) == BINDING_MAGIC { bind = (x(uc, i), x(uc, i + 1)); break; }
+            }
+            if bind.0 == 0 {
+                for i in 2..5u32 {
+                    let p = x(uc, i);
+                    if p > 0x1_0000_0000 && rd_u64(uc, p + 16) == BINDING_MAGIC {
+                        bind = (rd_u64(uc, p), rd_u64(uc, p + 8));
+                        break;
+                    }
+                }
+            }
+            let (lf, lc, sm) = (x(uc, 5), x(uc, 6), x(uc, 7));
             let sp = uc.reg_read(R::SP).unwrap();
             let lm = rd_u64(uc, sp);
             let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
             let lb = alloc(uc, sz + 128, 16);
-            let p = new_node(uc, "Picker", &title, vec![0, 0, lf, lc, lm, lb]);
+            let p = new_node(uc, "Picker", &title, vec![bind.0, bind.1, lf, lc, lm, lb, sm]);
             wr_u64(uc, out, p);
             if in_app(uc, lf) {
                 Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }

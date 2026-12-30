@@ -1881,9 +1881,33 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
         let vsz = size_of_meta(uc, vm);
         let foff = rd_u32(uc, meta + vo * 8 + 4 * i) as u64;
         if is_lazy {
+            let tag_off = vsz.min(65536).max(16);
             let mut tag = [0u8; 1];
-            uc.mem_read(ptr + foff + vsz.min(65536).max(16), &mut tag).ok();
-            if tag[0] == LAZY_STATE_INLINE_TAG { continue; }
+            uc.mem_read(ptr + foff + tag_off, &mut tag).ok();
+            if tag[0] == LAZY_STATE_INLINE_TAG {
+                let key = (name.to_string(), occ, i);
+                let rec = match uc.get_data_mut().state_boxes.get(&key).copied() {
+                    Some(r) => r,
+                    None => {
+                        let sz = vsz.min(65536).max(1) as usize;
+                        let mut init = vec![0u8; sz];
+                        uc.mem_read(ptr + foff, &mut init).ok();
+                        let cache = alloc(uc, sz.max(8) as u64, 16);
+                        uc.mem_write(cache, &init).ok();
+                        let r = alloc(uc, 32, 16);
+                        wr_u64(uc, r, 0);
+                        wr_u64(uc, r + 8, 0);
+                        wr_u64(uc, r + 16, cache);
+                        wr_u64(uc, r + 24, vm);
+                        uc.get_data_mut().state_boxes.insert(key, r);
+                        r
+                    }
+                };
+                wr_u64(uc, ptr + foff, rec);
+                uc.mem_write(ptr + foff + tag_off, &[0u8]).ok();
+                if std::env::var("IPART_EV").is_ok() { eprintln!("[state-attach-inline] {name}#{i} {ftn} off={foff} rec={rec:#x} vsz={vsz}"); }
+                continue;
+            }
         }
         let cur = rd_u64(uc, ptr + foff);
         if cur < 0x2_0000_0000 { continue; }
@@ -1939,8 +1963,87 @@ fn restart_root(uc: &mut Uc) -> Action {
     h.view_log.clear();
     h.ui_items.clear();
     h.env_objs.clear();
+    h.pickers.clear();
+    h.foreach_tags.clear();
     h.view_stack.push((a.content_meta, a.root_buf, 0));
     eval_next(uc)
+}
+
+pub fn octets_hexa(octets: &[u8]) -> String {
+    let mut s = String::with_capacity(octets.len() * 2);
+    for b in octets {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+pub fn decoder_hexa(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if let Ok(v) = u8::from_str_radix(&s[i..i + 2], 16) { out.push(v); }
+        i += 2;
+    }
+    out
+}
+
+fn lire_liaison_octets(uc: &mut Uc, bs: u64, bkp: u64, sz: usize) -> Vec<u8> {
+    let mut out = vec![0u8; sz];
+    if bs < 0x2_0000_0000 { return out; }
+    if bkp == 0 || bkp == 2 {
+        uc.mem_read(bs, &mut out).ok();
+        return out;
+    }
+    if bkp == 1 {
+        let cache = rd_u64(uc, bs + 16);
+        if cache > 0x2_0000_0000 { uc.mem_read(cache, &mut out).ok(); }
+        return out;
+    }
+    if let Some((off, _)) = keypath_field(uc, bkp, bs) {
+        uc.mem_read(bs + off, &mut out).ok();
+    }
+    out
+}
+
+fn ecrire_liaison_octets(uc: &mut Uc, bs: u64, bkp: u64, val: &[u8]) -> Option<Action> {
+    if bs < 0x2_0000_0000 || val.is_empty() { return None; }
+    if bkp == 0 || bkp == 2 {
+        uc.mem_write(bs, val).ok();
+        return None;
+    }
+    if bkp == 1 {
+        let mut cache = rd_u64(uc, bs + 16);
+        if cache < 0x2_0000_0000 {
+            cache = alloc(uc, val.len().max(8) as u64, 16);
+            wr_u64(uc, bs + 16, cache);
+        }
+        uc.mem_write(cache, val).ok();
+        return None;
+    }
+    let pat = rd_u64(uc, bkp + 0x10);
+    let h = rd_u32(uc, pat + 24);
+    if (h >> 24) & 0x7f == 2 && h & 0x40_0000 != 0 {
+        let rel = rd_u32(uc, pat + 36) as i32 as i64;
+        let setter = (pat as i64 + 36 + rel) as u64;
+        let nv = alloc(uc, val.len().max(16) as u64, 16);
+        uc.mem_write(nv, val).ok();
+        let cell = alloc(uc, 16, 16);
+        wr_u64(uc, cell, bs);
+        return Some(Action::Call { target: setter, args: [nv, cell, 0, 0, 0, 0], x8: 0, x20: bs, then: Some(|uc| restart_root(uc)) });
+    }
+    if let Some((off, _)) = keypath_field(uc, bkp, bs) {
+        uc.mem_write(bs + off, val).ok();
+    }
+    None
+}
+
+fn selectionner_picker(uc: &mut Uc, id: usize, mut val: Vec<u8>) -> Action {
+    if let Some((bs, bkp, sz)) = uc.get_data().pickers.get(id).copied() {
+        val.resize(sz, 0);
+        if let Some(act) = ecrire_liaison_octets(uc, bs, bkp, &val) { return act; }
+    }
+    restart_root(uc)
 }
 
 pub fn after_tap(uc: &mut Uc) -> Action {
@@ -1989,7 +2092,19 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             }
             restart_root(uc)
         }
-        crate::ui::Event::Touch(ph, x, y) => crate::uikit::touch(uc, ph, x, y),
+        crate::ui::Event::Select(id, val) => selectionner_picker(uc, id, val),
+        crate::ui::Event::Touch(ph, x, y) => {
+            if ph == 0 && !uc.get_data().pickers.is_empty() {
+                let [ew, eh] = crate::orientation::ecran(uc.get_data().objc.uik.paysage);
+                let items = uc.get_data().ui_items.clone();
+                let nodes = uc.get_data().nodes.clone();
+                let vals: std::collections::HashMap<u64, String> = uc.get_data().typed.iter().map(|((k, _), v)| (*k, v.clone())).collect();
+                if let Some((id, tag)) = crate::render::zone_picker_touchee(&items, &nodes, &vals, ew as usize, eh as usize, x, y) {
+                    return selectionner_picker(uc, id, decoder_hexa(&tag));
+                }
+            }
+            crate::uikit::touch(uc, ph, x, y)
+        }
         crate::ui::Event::Onglet(rang) => {
             uc.get_data_mut().onglet = rang;
             after_tap(uc)
@@ -2053,8 +2168,12 @@ fn foreach_next(uc: &mut Uc) -> Action {
 
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
-        let Some((meta, ptr, depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
+        let Some((meta, ptr, mut depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
         if depth > 400 { continue; }
+        if let Some(tag) = uc.get_data_mut().foreach_tags.remove(&ptr) {
+            uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Mod(format!("tag:{tag}"))));
+            depth += 1;
+        }
         let desc = desc_of(uc, meta);
         let pad = "  ".repeat(depth);
         let name = type_name(uc, meta);
@@ -2139,11 +2258,13 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let (f, ctx) = (rd_u64(uc, off + 8), rd_u64(uc, off + 16));
                 let dname = type_name(uc, args[0]);
                 let mut elems: Vec<u64> = Vec::new();
+                let mut elem_sz = 8usize;
                 if dname.starts_with("Sa<") {
                     let buf = rd_u64(uc, ptr);
                     let n = if buf == 0 { 0 } else { rd_u64(uc, buf + 16).min(256) };
                     let em = uc.get_data_mut().gargs.get(&args[0]).and_then(|a| a.first().copied()).unwrap_or(0);
                     let stride = if em > 0x2_0000_0000 { meta_stride(uc, em).max(1) } else { 8 };
+                    elem_sz = if em > 0x2_0000_0000 { size_of_meta(uc, em).clamp(1, 16) as usize } else { stride.clamp(1, 16) as usize };
                     for i in 0..n { elems.push(buf + 32 + i * stride); }
                 } else if ds == 16 {
                     let (lo, hi) = (rd_u64(uc, ptr) as i64, rd_u64(uc, ptr + 8) as i64);
@@ -2156,6 +2277,9 @@ fn eval_next(uc: &mut Uc) -> Action {
                 let mut q = Vec::new();
                 for e in elems {
                     let out = alloc(uc, csz + 64, 16);
+                    let mut raw = vec![0u8; elem_sz];
+                    uc.mem_read(e, &mut raw).ok();
+                    uc.get_data_mut().foreach_tags.insert(out, octets_hexa(&raw));
                     q.push((f, ctx, e, out));
                 }
                 q.reverse();
@@ -2377,6 +2501,17 @@ fn eval_next(uc: &mut Uc) -> Action {
                             Some(n) if n.kind == "Color" => crate::ui::UiItem::EnvColor(n.text),
                             _ => crate::ui::UiItem::Mod(mn.clone()),
                         }
+                    } else if base_mn.contains("_TagTraitWritingModifierVMn") && margs.len() == 1 {
+                        let sz = size_of_meta(uc, margs[0]).clamp(1, 16) as usize;
+                        let mut raw = vec![0u8; sz];
+                        uc.mem_read(ptr + mo, &mut raw).ok();
+                        crate::ui::UiItem::Mod(format!("tag:{}", octets_hexa(&raw)))
+                    } else if base_mn.contains("_TraitWritingModifierVMn") && mn.contains("TagValueTraitKey") && margs.len() == 1 {
+                        let vm = uc.get_data().gargs.get(&margs[0]).and_then(|a| a.first().copied()).unwrap_or(0);
+                        let sz = if vm > 0x2_0000_0000 { size_of_meta(uc, vm).clamp(1, 16) as usize } else { 1 };
+                        let mut raw = vec![0u8; sz];
+                        uc.mem_read(ptr + mo, &mut raw).ok();
+                        crate::ui::UiItem::Mod(format!("tag:{}", octets_hexa(&raw)))
                     } else { crate::ui::UiItem::Mod(mn.clone()) };
                     uc.get_data_mut().ui_items.push((depth, item));
                 }
@@ -2437,7 +2572,14 @@ fn eval_next(uc: &mut Uc) -> Action {
                     uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Group));
                 } else if nd.kind == "Picker" {
                     uc.get_data_mut().ui_items.pop();
-                    uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack("Picker".into(), 0.0)));
+                    let sm = nd.aux.get(6).copied().unwrap_or(0);
+                    let val_sz = if sm > 0x2_0000_0000 { size_of_meta(uc, sm).clamp(1, 16) as usize } else { 1 };
+                    let (bs, bkp) = (nd.aux.first().copied().unwrap_or(0), nd.aux.get(1).copied().unwrap_or(0));
+                    let sel = lire_liaison_octets(uc, bs, bkp, val_sz);
+                    let sel_hex = octets_hexa(&sel);
+                    let id = uc.get_data().pickers.len();
+                    uc.get_data_mut().pickers.push((bs, bkp, val_sz));
+                    uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Stack(format!("Picker:{id}:{sel_hex}"), 0.0)));
                 }
                 if (nd.kind == "Button" || nd.kind == "Container" || nd.kind == "Picker") && nd.aux.len() >= 6 && nd.aux[4] > 0x2_0000_0000 {
                     uc.get_data_mut().view_stack.push((nd.aux[4], nd.aux[5], depth + 1));
