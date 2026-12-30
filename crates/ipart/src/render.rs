@@ -562,6 +562,120 @@ impl Canvas {
             }
         }
     }
+
+    pub fn dessiner_canvas(&mut self, x: f64, y: f64, w: f64, h: f64, r_clip: f64, dessin: &crate::ui::CanvasDessin) {
+        if w <= 0.0 || h <= 0.0 || dessin.largeur <= 0.0 || dessin.hauteur <= 0.0 || dessin.ops.is_empty() { return; }
+        let s = self.scale as f64;
+        let (x0, y0, x1, y1) = (x * s, y * s, (x + w) * s, (y + h) * s);
+        let r_clip_px = (r_clip * s).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let (scx, scy) = (w / dessin.largeur, h / dessin.hauteur);
+        let scr = scx.min(scy);
+        let px0 = (x0.floor() as i64).clamp(0, self.w as i64);
+        let py0 = (y0.floor() as i64).clamp(0, self.h as i64);
+        let px1 = (x1.ceil() as i64).clamp(0, self.w as i64);
+        let py1 = (y1.ceil() as i64).clamp(0, self.h as i64);
+        for op in &dessin.ops {
+            let op_a = op.opacite.clamp(0.0, 1.0) as f32;
+            if op_a <= 0.0 { continue; }
+            let arrets_resolus: Vec<(f64, [u8; 4])> = match &op.remplissage {
+                crate::ui::RemplissageCanvas::Couleur(nom) => resoudre_couleur(nom).into_iter().map(|c| (0.0, c)).collect(),
+                crate::ui::RemplissageCanvas::Lineaire { arrets, .. } | crate::ui::RemplissageCanvas::Radial { arrets, .. } => {
+                    arrets.iter().filter_map(|(t, nom)| resoudre_couleur(nom).map(|c| (*t, c))).collect()
+                }
+            };
+            if arrets_resolus.is_empty() { continue; }
+            let (bw, bh) = ((px1 - px0).max(0) as usize, (py1 - py0).max(0) as usize);
+            if bw == 0 || bh == 0 { continue; }
+            let avec_flou = op.flou > 0.01;
+            let mut calque = if avec_flou { vec![0u8; bw * bh * 4] } else { Vec::new() };
+            for py in py0..py1 {
+                for px in px0..px1 {
+                    let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                    let clip_cov = (0.5 - Self::sdf_rrect(fx, fy, x0, y0, x1, y1, r_clip_px)).clamp(0.0, 1.0) as f32;
+                    if clip_cov <= 0.0 { continue; }
+                    let lx = (fx - x0) / (s * scx) - op.dx;
+                    let ly = (fy - y0) / (s * scy) - op.dy;
+                    let forme_cov = match op.forme {
+                        crate::ui::FormeCanvas::Rect(rx, ry, rw, rh) => {
+                            if rw <= 0.0 || rh <= 0.0 { 0.0 } else { (0.5 - Self::sdf_rrect(lx * s * scx, ly * s * scy, rx * s * scx, ry * s * scy, (rx + rw) * s * scx, (ry + rh) * s * scy, 0.0)).clamp(0.0, 1.0) as f32 }
+                        }
+                        crate::ui::FormeCanvas::RRect(rx, ry, rw, rh, rr) => {
+                            if rw <= 0.0 || rh <= 0.0 { 0.0 } else { (0.5 - Self::sdf_rrect(lx * s * scx, ly * s * scy, rx * s * scx, ry * s * scy, (rx + rw) * s * scx, (ry + rh) * s * scy, rr * s * scr)).clamp(0.0, 1.0) as f32 }
+                        }
+                        crate::ui::FormeCanvas::Ellipse(rx, ry, rw, rh) => {
+                            if rw <= 0.0 || rh <= 0.0 { 0.0 } else {
+                                let (ax, ay) = (rw * 0.5, rh * 0.5);
+                                let nx = (lx - (rx + ax)) / ax;
+                                let ny = (ly - (ry + ay)) / ay;
+                                let dist = (nx * nx + ny * ny).sqrt();
+                                ((1.0 - dist) * ax.min(ay) * s * scr + 0.5).clamp(0.0, 1.0) as f32
+                            }
+                        }
+                    };
+                    if forme_cov <= 0.0 { continue; }
+                    let t = match &op.remplissage {
+                        crate::ui::RemplissageCanvas::Couleur(_) => 0.0,
+                        crate::ui::RemplissageCanvas::Lineaire { sx, sy, ex, ey, .. } => {
+                            let (dx, dy) = (ex - sx, ey - sy);
+                            let l2 = dx * dx + dy * dy;
+                            if l2 > 1e-9 { (((lx - sx) * dx + (ly - sy) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 }
+                        }
+                        crate::ui::RemplissageCanvas::Radial { cx, cy, r0, r1, .. } => {
+                            let d = ((lx - cx).powi(2) + (ly - cy).powi(2)).sqrt();
+                            let span = r1 - r0;
+                            if span.abs() > 1e-9 { ((d - r0) / span).clamp(0.0, 1.0) } else if d >= *r1 { 1.0 } else { 0.0 }
+                        }
+                    };
+                    let rgba = evaluer_arrets(&arrets_resolus, t);
+                    let a = (rgba[3] as f32 / 255.0) * forme_cov * clip_cov * op_a;
+                    if a <= 0.0 { continue; }
+                    if avec_flou {
+                        let o = ((py - py0) as usize * bw + (px - px0) as usize) * 4;
+                        for k in 0..3 { calque[o + k] = (rgba[k] as f32 * a).round() as u8; }
+                        calque[o + 3] = (a * 255.0).round() as u8;
+                    } else {
+                        self.blend(px, py, [rgba[0], rgba[1], rgba[2]], a);
+                    }
+                }
+            }
+            if avec_flou {
+                let r = ((op.flou * s * scr * 0.6).round() as i64).clamp(1, 60);
+                Self::flouter_tampon(&mut calque, bw, bh, 4, r);
+                for by in 0..bh {
+                    for bx in 0..bw {
+                        let o = (by * bw + bx) * 4;
+                        let a = calque[o + 3] as f32 / 255.0;
+                        if a <= 0.0 { continue; }
+                        let (px, py) = (px0 + bx as i64, py0 + by as i64);
+                        let (fx, fy) = (px as f64 + 0.5, py as f64 + 0.5);
+                        let clip_cov = (0.5 - Self::sdf_rrect(fx, fy, x0, y0, x1, y1, r_clip_px)).clamp(0.0, 1.0) as f32;
+                        if clip_cov <= 0.0 { continue; }
+                        let rgb = [
+                            (calque[o] as f32 / a).clamp(0.0, 255.0).round() as u8,
+                            (calque[o + 1] as f32 / a).clamp(0.0, 255.0).round() as u8,
+                            (calque[o + 2] as f32 / a).clamp(0.0, 255.0).round() as u8,
+                        ];
+                        self.blend(px, py, rgb, a * clip_cov);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn evaluer_arrets(arrets: &[(f64, [u8; 4])], t: f64) -> [u8; 4] {
+    if arrets.len() == 1 || t <= arrets[0].0 { return arrets[0].1; }
+    let dernier = arrets.len() - 1;
+    if t >= arrets[dernier].0 { return arrets[dernier].1; }
+    for i in 0..dernier {
+        let (t0, c0) = arrets[i];
+        let (t1, c1) = arrets[i + 1];
+        if t <= t1 {
+            let f = if (t1 - t0).abs() > 1e-9 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            return std::array::from_fn(|k| (c0[k] as f32 * (1.0 - f) + c1[k] as f32 * f).round() as u8);
+        }
+    }
+    arrets[dernier].1
 }
 
 pub fn couper_en_lignes(s: &str, largeur: f64, mesure: impl Fn(&str) -> f64) -> Vec<String> {
@@ -963,6 +1077,11 @@ impl<'a> Layout<'a> {
                         let pts: Vec<f64> = l.mods.iter().find_map(|m| m.strip_prefix("pts:")).map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
                         let (sx, sy, ex, ey) = if pts.len() == 4 { (pts[0], pts[1], pts[2], pts[3]) } else { (0.0, 0.0, 1.0, 1.0) };
                         cv.linear_gradient(x, y, w, h, st.rayon_clip, &stops, sx, sy, ex, ey);
+                    }
+                    "Canvas" => {
+                        if let Some(dessin) = &l.canvas {
+                            cv.dessiner_canvas(x, y, w, h, st.rayon_clip, dessin);
+                        }
                     }
                     "Divider" => {
                         cv.rrect_alpha(x, y, w, 1.0, 0.0, [60, 60, 67], 0.22);
@@ -1392,5 +1511,36 @@ mod tests {
         let zone = pixel(&cv, 25, 40);
         assert_eq!(bord, [255, 255, 255]);
         assert!(zone != bord, "{zone:?}");
+    }
+
+    #[test]
+    fn un_canvas_dessine_un_degrade_radial_dans_une_ellipse() {
+        let dessin = crate::ui::CanvasDessin {
+            largeur: 100.0,
+            hauteur: 100.0,
+            ops: vec![crate::ui::OpCanvas {
+                forme: crate::ui::FormeCanvas::Ellipse(10.0, 10.0, 80.0, 80.0),
+                remplissage: crate::ui::RemplissageCanvas::Radial {
+                    arrets: vec![(0.0, "red@1.00".into()), (1.0, "red@0.00".into())],
+                    cx: 50.0,
+                    cy: 50.0,
+                    r0: 0.0,
+                    r1: 40.0,
+                },
+                opacite: 1.0,
+                flou: 0.0,
+                dx: 0.0,
+                dy: 0.0,
+            }],
+        };
+        let items = vec![
+            (0, UiItem::Size(Some(100.0), Some(100.0))),
+            (1, UiItem::Leaf(Node { kind: "Canvas".into(), canvas: Some(dessin), ..Default::default() })),
+        ];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 100, 100, 1.0).expect("fonts");
+        let centre = pixel(&cv, 50, 50);
+        let coin = pixel(&cv, 2, 2);
+        assert!(centre[0] > 200 && centre[1] < 80, "{centre:?}");
+        assert_eq!(coin, [255, 255, 255]);
     }
 }

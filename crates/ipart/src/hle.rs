@@ -82,6 +82,48 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::D0, (a % b).to_bits()).ok();
             Action::Void
         },
+        "_cos" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.cos().to_bits()).ok();
+            Action::Void
+        },
+        "_sin" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.sin().to_bits()).ok();
+            Action::Void
+        },
+        "_tan" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.tan().to_bits()).ok();
+            Action::Void
+        },
+        "_sqrt" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.sqrt().to_bits()).ok();
+            Action::Void
+        },
+        "_exp" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.exp().to_bits()).ok();
+            Action::Void
+        },
+        "_log" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            uc.reg_write(R::D0, a.ln().to_bits()).ok();
+            Action::Void
+        },
+        "_pow" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let b = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            uc.reg_write(R::D0, a.powf(b).to_bits()).ok();
+            Action::Void
+        },
+        "_atan2" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let b = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            uc.reg_write(R::D0, a.atan2(b).to_bits()).ok();
+            Action::Void
+        },
         "_$s10Foundation4DateV21timeIntervalSince1970Sdvg" => |uc| {
             let v = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)) + REFERENCE_DATE_UNIX;
             uc.reg_write(R::D0, v.to_bits()).ok();
@@ -233,13 +275,20 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI9LazyStateV12wrappedValuexvs" => |uc| {
             let (val, lazy_meta, this) = (x(uc, 0), x(uc, 1), uc.reg_read(R::X20).unwrap());
             let value_meta = uc.get_data_mut().gargs.get(&lazy_meta).and_then(|a| a.first().copied()).unwrap_or(0);
-            let rec = rd_u64(uc, this);
-            if rec == 0 || value_meta < 0x2_0000_0000 { return Action::Void; }
+            if value_meta < 0x2_0000_0000 { return Action::Void; }
             let sz = size_of_meta(uc, value_meta).min(65536);
-            let mut cache = rd_u64(uc, rec + 16);
-            if cache == 0 { cache = alloc(uc, sz.max(8), 16); wr_u64(uc, rec + 16, cache); }
+            let mut tag = [0u8; 1];
+            uc.mem_read(this + sz.max(16), &mut tag).ok();
             let mut b = vec![0u8; sz as usize];
             uc.mem_read(val, &mut b).ok();
+            if tag[0] == LAZY_STATE_INLINE_TAG {
+                uc.mem_write(this, &b).ok();
+                return Action::Void;
+            }
+            let rec = rd_u64(uc, this);
+            if rec == 0 { return Action::Void; }
+            let mut cache = rd_u64(uc, rec + 16);
+            if cache == 0 { cache = alloc(uc, sz.max(8), 16); wr_u64(uc, rec + 16, cache); }
             uc.mem_write(cache, &b).ok();
             Action::Void
         },
@@ -1092,7 +1141,8 @@ fn info_of_import(name: &str) -> (u64, u64) {
         || name.contains("SegmentedPickerStyleVMn") { (0, 1) }
     else if name.contains("SwiftUI7CapsuleVMn") || name.contains("SwiftUI8MaterialVMn") { (1, 1) }
     else if name.contains("SwiftUI14LinearGradientVMn") { (40, 8) }
-    else if name.contains("SwiftUI5GlassVMn") { (8, 8) }
+    else if name.contains("SwiftUI5GlassVMn") || name.contains("SwiftUI4PathV") || name.contains("GraphicsContextV7ShadingV") || name.contains("GraphicsContextV6FilterV") { (8, 8) }
+    else if name.contains("GradientV4StopV") { (16, 8) }
     else if name.contains("SwiftUI11StrokeStyleVMn") { (48, 8) }
     else if name.contains("SwiftUI16RoundedRectangleVMn") { (17, 8) }
     else if let Some(sz) = real_leaf_size(name) { (sz, 8) }
@@ -1824,11 +1874,19 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
         if fm == 0 { continue; }
         let ftn = type_name(uc, fm);
         if std::env::var("IPART_EV").is_ok() { eprintln!("[field] {name}#{i} {ftn}"); }
-        if !ftn.starts_with("SwiftUI5StateVMn") && !ftn.starts_with("7SwiftUI5StateVMn") && !ftn.contains("5StateVMn<") { continue; }
+        let is_state = ftn.starts_with("SwiftUI5StateVMn") || ftn.starts_with("7SwiftUI5StateVMn") || ftn.contains("5StateVMn<");
+        let is_lazy = ftn.contains("9LazyStateVMn");
+        if !is_state && !is_lazy { continue; }
         let Some(vm) = uc.get_data_mut().gargs.get(&fm).and_then(|a| a.first().copied()) else { continue };
         let vsz = size_of_meta(uc, vm);
         let foff = rd_u32(uc, meta + vo * 8 + 4 * i) as u64;
+        if is_lazy {
+            let mut tag = [0u8; 1];
+            uc.mem_read(ptr + foff + vsz.min(65536).max(16), &mut tag).ok();
+            if tag[0] == LAZY_STATE_INLINE_TAG { continue; }
+        }
         let cur = rd_u64(uc, ptr + foff);
+        if cur < 0x2_0000_0000 { continue; }
         let key = (name.to_string(), occ, i);
         let bx = match uc.get_data_mut().state_boxes.get(&key).copied() {
             Some(b) => b,
@@ -2343,6 +2401,19 @@ fn eval_next(uc: &mut Uc) -> Action {
                 if leaf.kind == "TextField" && leaf.aux.len() >= 2 {
                     if let Some(v) = uc.get_data_mut().typed.get(&(leaf.aux[0], leaf.text.clone())) { leaf.value = v.clone(); }
                 }
+                if nd.kind == "Canvas" && nd.aux.len() >= 2 && in_app(uc, nd.aux[0]) {
+                    let h = uc.get_data_mut();
+                    let gc_id = h.canvas_next.max(1);
+                    h.canvas_next = gc_id + 1;
+                    h.canvas_ctxs.insert(gc_id, (1.0, 0.0, 0.0, 0.0, Vec::new()));
+                    let (rw, rh) = (400.0f64, 200.0f64);
+                    h.canvas_eval = Some((gc_id, depth, rw, rh));
+                    let ctx_slot = alloc(uc, 16, 8);
+                    wr_u64(uc, ctx_slot, gc_id);
+                    uc.reg_write(R::D0, rw.to_bits()).ok();
+                    uc.reg_write(R::D1, rh.to_bits()).ok();
+                    return Action::Call { target: nd.aux[0], args: [ctx_slot, 0, 0, 0, 0, 0], x8: 0, x20: nd.aux[1], then: Some(finish_canvas_eval) };
+                }
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 if nd.kind == "Container" {
                     uc.get_data_mut().ui_items.pop();
@@ -2387,14 +2458,7 @@ fn eval_next(uc: &mut Uc) -> Action {
             }
             if name == "7SwiftUI14LinearGradientVMn" {
                 let arr = rd_u64(uc, ptr);
-                let n = if arr > 0x1000 { rd_u64(uc, arr + 16).min(32) } else { 0 };
-                let mut cols = Vec::new();
-                for i in 0..n {
-                    let cid = rd_u64(uc, arr + 32 + 8 * i);
-                    if let Some(c) = uc.get_data().nodes.get(&cid).filter(|x| x.kind == "Color" && !x.text.is_empty()) {
-                        cols.push(c.text.clone());
-                    }
-                }
+                let cols: Vec<String> = crate::ui::lire_arrets_degrade(uc, arr).into_iter().map(|(_, c)| c).collect();
                 let sx = f64::from_bits(rd_u64(uc, ptr + 8));
                 let sy = f64::from_bits(rd_u64(uc, ptr + 16));
                 let ex = f64::from_bits(rd_u64(uc, ptr + 24));
@@ -2622,11 +2686,32 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
         }
         let (size, align) = match n {
             "$s10Foundation3URLVN" | "$s10Foundation4DataVN" => (16, 8), "$s10Foundation4DateVN" => (8, 8), "$s10Foundation4UUIDVN" => (16, 1),
-            "$s7SwiftUI14LinearGradientVN" => (40, 8), "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
+            "$s7SwiftUI14LinearGradientVN" => (40, 8), "$s7SwiftUI4TextVN" => (32, 8),
+            "$s7SwiftUI5ColorVN" | "$s7SwiftUI5ImageVN" | "$s7SwiftUI4FontVN" | "$s7SwiftUI4PathVN" => (8, 8),
+            "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
             _ => continue,
         };
         fill_meta(uc, addr - META_OFFSET, size, align, 0);
     }
+}
+
+fn finish_canvas_eval(uc: &mut Uc) -> Action {
+    if let Some((gc_id, depth, largeur, hauteur)) = uc.get_data_mut().canvas_eval.take() {
+        let ops = uc.get_data_mut().canvas_ctxs.remove(&gc_id).map(|c| c.4).unwrap_or_default();
+        let pad = "  ".repeat(depth);
+        if std::env::var("IPART_EV").is_ok() {
+            uc.get_data_mut().view_log.push(format!("{pad}Canvas ops={} ({largeur}x{hauteur}) {ops:?}", ops.len()));
+        } else {
+            uc.get_data_mut().view_log.push(format!("{pad}Canvas ops={} ({largeur}x{hauteur})", ops.len()));
+        }
+        let leaf = crate::ui::Node {
+            kind: "Canvas".into(),
+            canvas: Some(crate::ui::CanvasDessin { largeur, hauteur, ops }),
+            ..Default::default()
+        };
+        uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
+    }
+    eval_next(uc)
 }
 
 #[cfg(test)]
@@ -2757,6 +2842,10 @@ mod tests {
         assert_eq!(info_of_import("_$s7SwiftUI8MaterialVMn"), (1, 1));
         assert_eq!(info_of_import("_$s7SwiftUI14LinearGradientVMn"), (40, 8));
         assert_eq!(info_of_import("_$s7SwiftUI5GlassVMn"), (8, 8));
+        assert_eq!(info_of_import("_$s7SwiftUI4PathVN"), (8, 8));
+        assert_eq!(info_of_import("_$s7SwiftUI15GraphicsContextV7ShadingVMa"), (8, 8));
+        assert_eq!(info_of_import("_$s7SwiftUI15GraphicsContextV6FilterVMa"), (8, 8));
+        assert_eq!(info_of_import("_$s7SwiftUI8GradientV4StopVMn"), (16, 8));
     }
 
     #[test]
