@@ -134,6 +134,30 @@ pub fn lookup(name: &str) -> Option<Handler> {
     Some(match name {
         "_swift_setDeallocating" => |_| Action::Void,
         "_backtrace" => |_| Action::Ret(0),
+        "_$ss15ContiguousArrayV15reserveCapacityyySiFyXl_Ts5" => |uc| {
+            let (voulu, soi) = (x(uc, 0), x(uc, 20));
+            array_reserve(uc, soi, voulu, OBJECT_REFERENCE_SIZE);
+            Action::Void
+        },
+        "_$ss15ContiguousArrayV034_makeUniqueAndReserveCapacityIfNotD0yyFyXl_Ts5" => |uc| {
+            let soi = x(uc, 20);
+            let voulu = array_count(uc, soi) + 1;
+            array_reserve(uc, soi, voulu, OBJECT_REFERENCE_SIZE);
+            Action::Void
+        },
+        "_$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5" => |uc| {
+            let (ancien, soi) = (x(uc, 0), x(uc, 20));
+            array_reserve(uc, soi, ancien + 1, OBJECT_REFERENCE_SIZE);
+            Action::Void
+        },
+        "_$ss15ContiguousArrayV37_appendElementAssumeUniqueAndCapacity_03newD0ySi_xntFyXl_Ts5" => |uc| {
+            let (ancien, element, soi) = (x(uc, 0), x(uc, 1), x(uc, 20));
+            let tampon = rd_u64(uc, soi);
+            wr_u64(uc, tampon + 0x20 + ancien * OBJECT_REFERENCE_SIZE, element);
+            wr_u64(uc, tampon + 0x10, ancien + 1);
+            Action::Void
+        },
+        "_$ss15ContiguousArrayV12_endMutationyyFyXl_Ts5" => |_| Action::Void,
         "_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF" => |uc| {
             let (cas, a, b) = (crate::hle::x(uc, 0), crate::hle::x(uc, 1), crate::hle::x(uc, 2));
             let voulu = crate::foundation::swift_string(uc, a, b);
