@@ -212,7 +212,15 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         n if n.contains("4FontV6title2") => |uc| Action::Ret(new_node(uc, "Font", "title2", vec![])),
         "_$s7SwiftUI4FontV6WeightV4boldAEvgZ" => |_| Action::Ret(7),
+        "_$s7SwiftUI4FontV6WeightV8semiboldAEvgZ" => |_| Action::Ret(6),
+        "_$s7SwiftUI22HierarchicalShapeStyleV7primaryACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV9secondaryACvgZ" => |_| Action::Ret(1),
+        "_$s7SwiftUI22HierarchicalShapeStyleV8tertiaryACvgZ" => |_| Action::Ret(2),
+        "_$s7SwiftUI14TintShapeStyleVACycfC" | "_$s7SwiftUI19SeparatorShapeStyleVACycfC" => |_| Action::Void,
+        "_$s7SwiftUI8MaterialV9ultraThinACvgZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI8MaterialV4thinACvgZ" => |_| Action::Ret(1),
+        "_$s7SwiftUI8MaterialV7regularACvgZ" => |_| Action::Ret(2),
+        "_$s7SwiftUI8MaterialV3barACvgZ" => |_| Action::Ret(3),
         n if n.contains("4FontV6weightyA2C6WeightVF") => |uc| {
             let p = find_node(uc).unwrap_or(0);
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
@@ -234,6 +242,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             if let Some(nd) = uc.get_data_mut().nodes.get_mut(&p) { nd.aux.push(1); }
             Action::Ret(p)
         },
+        "_$s7SwiftUI5ColorV3hue10saturation10brightness7opacityACSd_S3dtcfC" => |uc| {
+            let d = |uc: &Uc, r| f64::from_bits(uc.reg_read(r).unwrap_or(0));
+            let (r, g, b) = hsb_vers_rvb(d(uc, R::D0), d(uc, R::D1), d(uc, R::D2));
+            let a = d(uc, R::D3).clamp(0.0, 1.0);
+            Action::Ret(new_node(uc, "Color", &format!("rgb:{r},{g},{b},{a}"), vec![]))
+        },
         "_$s7SwiftUI5ColorV6orangeACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "orange", vec![])),
         "_$s7SwiftUI5ColorV5blackACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "black", vec![])),
         "_$s7SwiftUI5ColorV5whiteACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "white", vec![])),
@@ -243,6 +257,8 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI5ColorV3redACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "red", vec![])),
         "_$s7SwiftUI5ColorV5greenACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "green", vec![])),
         "_$s7SwiftUI5ColorV4grayACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "gray", vec![])),
+        "_$s7SwiftUI5ColorV7primaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "primary", vec![])),
+        "_$s7SwiftUI5ColorV9secondaryACvgZ" => |uc| Action::Ret(new_node(uc, "Color", "secondary", vec![])),
         n if n.contains("5ColorV06accent") => |uc| Action::Ret(new_node(uc, "Color", "accent", vec![])),
         n if n.contains("18LocalizedStringKeyV13stringLiteral") => |uc| {
             uc.reg_write(R::X2, 0).ok();
@@ -348,7 +364,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, out, p);
             Action::Void
         },
-        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("19BorderedButtonStyleVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
+        n if n.contains("27RoundedBorderTextFieldStyleVACycfC") || n.contains("28BorderedProminentButtonStyleVACycfC") || n.contains("19BorderedButtonStyleVACycfC") || n.contains("16PlainButtonStyleVACycfC") || n.contains("7DividerVACycfC") || n.contains("27TextInputAutocapitalizationV5never") => |_| Action::Void,
         n if n.contains("14textFieldStyle") => |uc| { add_mod(uc, "textFieldStyle"); Action::Void },
         n if n.contains("12keyboardType") => |uc| { let k = uc.reg_read(R::X0).unwrap_or(0); add_mod(uc, &format!("keyboardType={k}")); Action::Void },
         n if n.contains("21disableAutocorrection") => |uc| { add_mod(uc, "disableAutocorrection"); Action::Void },
@@ -466,7 +482,66 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$s7SwiftUI4AxisO3SetV10horizontalAEvgZ" => |_| Action::Ret(1),
         "_$s7SwiftUI9UnitPointV7leadingACvgZ" => |uc| { set_point(uc, 0.0, 0.5); Action::Void },
         "_$s7SwiftUI9UnitPointV8trailingACvgZ" => |uc| { set_point(uc, 1.0, 0.5); Action::Void },
-        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |_| Action::Ret(0),
+        "_$s7SwiftUI9UnitPointV6centerACvgZ" => |uc| { set_point(uc, 0.5, 0.5); Action::Void },
+        "_$s7SwiftUI9UnitPointV3topACvgZ" => |uc| { set_point(uc, 0.5, 0.0); Action::Void },
+        "_$s7SwiftUI9UnitPointV6bottomACvgZ" => |uc| { set_point(uc, 0.5, 1.0); Action::Void },
+        "_$s7SwiftUI9UnitPointV10topLeadingACvgZ" => |uc| { set_point(uc, 0.0, 0.0); Action::Void },
+        "_$s7SwiftUI9UnitPointV14bottomTrailingACvgZ" => |uc| { set_point(uc, 1.0, 1.0); Action::Void },
+        "_$s7SwiftUI9AnimationV6linear8durationACSd_tFZ" => |uc| Action::Ret(new_node(uc, "Animation", "linear", vec![uc.reg_read(R::D0).unwrap_or(0)])),
+        "_$s7SwiftUI9AnimationV11timingCurve____8durationACSd_S4dtFZ" => |uc| Action::Ret(new_node(uc, "Animation", "timingCurve", vec![uc.reg_read(R::D4).unwrap_or(0)])),
+        "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => |uc| {
+            let (corps, ctx) = (x(uc, 1), x(uc, 2));
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if in_app(uc, corps) {
+                Action::Call {
+                    target: corps,
+                    args: [0; 6],
+                    x8: out,
+                    x20: ctx,
+                    then: Some(|uc| {
+                        uc.reg_write(R::X21, 0).ok();
+                        Action::Void
+                    }),
+                }
+            } else {
+                uc.reg_write(R::X21, 0).ok();
+                Action::Void
+            }
+        },
+        n if n.starts_with("_$s7SwiftUI11StrokeStyleV9lineWidth") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 {
+                wr_u64(uc, out, uc.reg_read(R::D0).unwrap_or(0));
+                wr_u64(uc, out + 8, x(uc, 0));
+                wr_u64(uc, out + 16, x(uc, 1));
+                wr_u64(uc, out + 24, uc.reg_read(R::D1).unwrap_or(0));
+                wr_u64(uc, out + 32, x(uc, 2));
+            }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI12ScaledMetricV12wrappedValue") && n.ends_with("cfC") => |uc| {
+            let (src, meta, out) = (x(uc, 0), x(uc, 2), uc.reg_read(R::X8).unwrap_or(0));
+            let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta).clamp(1, 64) } else { 8 } as usize;
+            let mut b = vec![0u8; sz];
+            if src > 0x1000 { uc.mem_read(src, &mut b).ok(); }
+            if out > 0x1000 { uc.mem_write(out, &b).ok(); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI12ScaledMetricV12wrappedValue") && n.ends_with("vg") => |uc| {
+            let (meta, selfp, out) = (x(uc, 0), uc.reg_read(R::X20).unwrap_or(0), uc.reg_read(R::X8).unwrap_or(0));
+            let sz = if meta > 0x2_0000_0000 { size_of_meta(uc, meta).clamp(1, 64) } else { 8 } as usize;
+            let mut b = vec![0u8; sz];
+            if selfp > 0x1000 { uc.mem_read(selfp, &mut b).ok(); }
+            if out > 0x1000 { uc.mem_write(out, &b).ok(); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI6CanvasV") && n.contains("8renderer") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (f, ctx) = (x(uc, 3), x(uc, 4));
+            let p = new_node(uc, "Canvas", "", vec![f, ctx]);
+            if out > 0x1000 { wr_u64(uc, out, p); }
+            Action::Void
+        },
         "_$s7SwiftUI17EnvironmentValuesV25accessibilityReduceMotionSbvg" => |_| Action::Ret(0),
         "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => |uc| Action::Ret(x(uc, 0)),
         "_$s7SwiftUI14LinearGradientV8gradient10startPoint03endG0AcA0D0V_AA04UnitG0VAJtcfC" => |uc| {
@@ -654,9 +729,27 @@ mod tests {
     }
 }
 
+fn hsb_vers_rvb(teinte: f64, saturation: f64, luminosite: f64) -> (f64, f64, f64) {
+    let h = teinte.rem_euclid(1.0) * 6.0;
+    let s = saturation.clamp(0.0, 1.0);
+    let v = luminosite.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    ((r + m).clamp(0.0, 1.0), (g + m).clamp(0.0, 1.0), (b + m).clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests_style {
-    use super::nom_de_style;
+    use super::{hsb_vers_rvb, nom_de_style};
 
     #[test]
     fn un_style_de_bouton_est_reconnu_par_son_type() {
@@ -665,5 +758,15 @@ mod tests_style {
         assert_eq!(nom_de_style("acc:_$s7SwiftUI21BorderlessButtonStyleVMa"), "auto");
         assert_eq!(nom_de_style("acc:_$s7SwiftUI16PlainButtonStyleVMa"), "plain");
         assert_eq!(nom_de_style("StyleDeLApp"), "plain");
+    }
+
+    #[test]
+    fn hsb_vers_rvb_convertit_les_teintes_primaires() {
+        let (r, g, b) = hsb_vers_rvb(0.0, 1.0, 1.0);
+        assert!((r - 1.0).abs() < 1e-6 && g.abs() < 1e-6 && b.abs() < 1e-6);
+        let (r, g, b) = hsb_vers_rvb(1.0 / 3.0, 1.0, 1.0);
+        assert!(r.abs() < 1e-6 && (g - 1.0).abs() < 1e-6 && b.abs() < 1e-6);
+        let (r, g, b) = hsb_vers_rvb(2.0 / 3.0, 1.0, 0.5);
+        assert!(r.abs() < 1e-6 && g.abs() < 1e-6 && (b - 0.5).abs() < 1e-6);
     }
 }

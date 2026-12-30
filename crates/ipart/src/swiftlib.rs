@@ -426,6 +426,36 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s10Foundation6LocaleV19autoupdatingCurrentACvgZ" | "_$s10Foundation6LocaleV7currentACvgZ" => |uc| Action::Ret(crate::foundation::singleton(uc, "NSLocale")),
+        "_$s10Foundation8CalendarV7currentACvgZ" => |uc| {
+            let cal = crate::foundation::singleton(uc, "NSCalendar");
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 { wr_u64(uc, out, cal); Action::Void } else { Action::Ret(cal) }
+        },
+        "_$s10Foundation8CalendarV9component_4fromSiAC9ComponentO_AA4DateVtF" => |uc| {
+            let r0 = x(uc, 0);
+            let comp = if r0 > 0x1000 { let mut b = [0u8; 1]; uc.mem_read(r0, &mut b).ok(); b[0] } else { r0 as u8 };
+            let mut secs = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            if secs == 0.0 && x(uc, 1) > 0x1000 { secs = f64::from_bits(rd_u64(uc, x(uc, 1))); }
+            Action::Ret(composante_calendrier(comp, secs) as u64)
+        },
+        "_$sSS9hasPrefixySbSSF" => |uc| {
+            let prefix = swift_string(uc, x(uc, 0), x(uc, 1));
+            let soi = swift_string(uc, x(uc, 2), x(uc, 3));
+            Action::Ret(soi.starts_with(&prefix) as u64)
+        },
+        "_$sSSySJSS5IndexVcig" => |uc| {
+            let idx = x(uc, 0);
+            let soi = swift_string(uc, x(uc, 1), x(uc, 2));
+            let ch = caractere_a_index(&soi, idx);
+            let (a, b) = make_swift_string(uc, ch);
+            Action::Ret2(a, b)
+        },
+        "_$sSS5index5afterSS5IndexVAD_tF" => |uc| {
+            let idx = x(uc, 0);
+            let soi = swift_string(uc, x(uc, 1), x(uc, 2));
+            Action::Ret(index_suivant_chaine(&soi, idx))
+        },
+        "_$sSSySsSnySS5IndexVGcig" => |_| Action::Void,
         "_$s7SwiftUI9NamespaceV12wrappedValueAC2IDVvg" => |_| Action::Ret(1),
         "_$sSo20NSNotificationCenterC10FoundationE9publisher3for6objectAbCE9PublisherVSo0A4Namea_yXlSgtF" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -624,4 +654,80 @@ pub fn fmt_double(v: f64) -> String {
     if v.is_infinite() { return if v > 0.0 { "inf".into() } else { "-inf".into() }; }
     if v == v.trunc() && v.abs() < 1e16 { return format!("{v:.1}"); }
     format!("{v}")
+}
+
+fn composante_calendrier(composante: u8, secs_depuis_2001: f64) -> i64 {
+    let unix = (secs_depuis_2001 + 978_307_200.0).floor() as i64;
+    let jours = unix.div_euclid(86_400);
+    let reste = unix.rem_euclid(86_400);
+    let z = jours + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let jour = (doy - (153 * mp + 2) / 5 + 1) as i64;
+    let mois = if mp < 10 { mp + 3 } else { mp - 9 } as i64;
+    let annee = y + i64::from(mois <= 2);
+    let jour_semaine = (jours + 4).rem_euclid(7) + 1;
+    match composante {
+        0 => i64::from(annee > 0),
+        1 => annee,
+        2 => mois,
+        3 => jour,
+        4 => reste / 3600,
+        5 => (reste % 3600) / 60,
+        6 => reste % 60,
+        7 => jour_semaine,
+        9 => (mois - 1) / 3 + 1,
+        _ => 0,
+    }
+}
+
+fn caractere_a_index(s: &str, brut: u64) -> &str {
+    let off = (brut >> 16) as usize;
+    let Some(reste) = s.get(off..) else { return ""; };
+    match reste.chars().next() {
+        Some(c) => &reste[..c.len_utf8()],
+        None => "",
+    }
+}
+
+fn index_suivant_chaine(s: &str, brut: u64) -> u64 {
+    let off = (brut >> 16) as usize;
+    let next = match s.get(off..).and_then(|r| r.chars().next()) {
+        Some(c) => (off + c.len_utf8()).min(s.len()),
+        None => s.len(),
+    };
+    ((next as u64) << 16) | 0xf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{caractere_a_index, composante_calendrier, index_suivant_chaine};
+
+    #[test]
+    fn le_calendrier_extrait_les_composantes_utc_d_une_date() {
+        let secs = 788_832_000.0 + 13.0 * 3600.0 + 45.0 * 60.0 + 9.0;
+        assert_eq!(composante_calendrier(1, secs), 2025);
+        assert_eq!(composante_calendrier(2, secs), 12);
+        assert_eq!(composante_calendrier(3, secs), 31);
+        assert_eq!(composante_calendrier(4, secs), 13);
+        assert_eq!(composante_calendrier(5, secs), 45);
+        assert_eq!(composante_calendrier(6, secs), 9);
+    }
+
+    #[test]
+    fn index_chaine_parcourt_utf8_jusqu_a_la_fin() {
+        let s = "aé!";
+        let mut idx = 0xfu64;
+        let mut lus = Vec::new();
+        while (idx >> 16) < s.len() as u64 {
+            lus.push(caractere_a_index(s, idx).to_string());
+            idx = index_suivant_chaine(s, idx);
+        }
+        assert_eq!(lus, vec!["a", "é", "!"]);
+        assert_eq!(idx >> 16, s.len() as u64);
+    }
 }

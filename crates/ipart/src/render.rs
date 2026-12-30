@@ -684,6 +684,7 @@ impl<'a> Layout<'a> {
                     "Image" => (s2.size as f64 * 1.2, s2.size as f64 * 1.2),
                     "Shape" if l.mods.iter().any(|m| m.starts_with("radius:")) => (avail, 12.0),
                     "Shape" => (9.0, 9.0),
+                    "Divider" => (avail, 1.0),
                     "TextField" => (avail, 40.0),
                     "Label" => {
                         let f = &self.fonts.regular;
@@ -810,30 +811,42 @@ impl<'a> Layout<'a> {
                         }
                     }
                     "Shape" => {
-                        let base = l.text.split('@').next().unwrap_or("");
-                        let voile = match base {
-                            "secondary" => Some(0.6),
-                            "tertiary" => Some(0.3),
-                            "quaternary" => Some(0.18),
-                            _ => None,
+                        let (base, alpha_str) = match l.text.split_once('@') { Some((b, a)) => (b, Some(a)), None => (l.text.as_str(), None) };
+                        let (c, mut alpha) = if base.starts_with("rgb:") {
+                            let rgba = crate::uikit::named_color(&l.text);
+                            ([rgba[0], rgba[1], rgba[2]], rgba[3] as f32 / 255.0)
+                        } else {
+                            let voile = match base {
+                                "secondary" => 0.6,
+                                "tertiary" => 0.3,
+                                "quaternary" => 0.18,
+                                "clear" => 0.0,
+                                _ => 1.0,
+                            };
+                            let c = match base {
+                                "green" => [52, 199, 89],
+                                "red" => [255, 59, 48],
+                                "orange" => [255, 149, 0],
+                                "yellow" => [255, 204, 0],
+                                "blue" | "accent" => [0, 122, 255],
+                                "black" | "primary" => [0, 0, 0],
+                                "white" => [255, 255, 255],
+                                "secondary" | "tertiary" | "quaternary" => [60, 60, 67],
+                                _ => [142, 142, 147],
+                            };
+                            (c, voile)
                         };
-                        let c = match base {
-                            "green" => [52, 199, 89],
-                            "red" => [255, 59, 48],
-                            "orange" => [255, 149, 0],
-                            "yellow" => [255, 204, 0],
-                            "blue" | "accent" => [0, 122, 255],
-                            "black" => [0, 0, 0],
-                            "white" => [255, 255, 255],
-                            "primary" => [0, 0, 0],
-                            "secondary" | "tertiary" | "quaternary" => [60, 60, 67],
-                            _ => [142, 142, 147],
-                        };
+                        if let Some(a) = alpha_str.and_then(|v| v.parse::<f32>().ok()) {
+                            if !base.starts_with("rgb:") { alpha *= a.clamp(0.0, 1.0); }
+                        }
                         let radius = l.mods.iter().find_map(|m| m.strip_prefix("radius:").and_then(|v| v.parse::<f64>().ok()));
                         match radius {
-                            Some(r) => cv.rrect_alpha(x, y, w, h, r.min(w.min(h) / 2.0), c, voile.unwrap_or(1.0)),
-                            None => cv.rrect_alpha(x, y, 9.0, 9.0, 4.5, c, voile.unwrap_or(1.0)),
+                            Some(r) => cv.rrect_alpha(x, y, w, h, r.min(w.min(h) / 2.0), c, alpha),
+                            None => cv.rrect_alpha(x, y, 9.0, 9.0, 4.5, c, alpha),
                         }
+                    }
+                    "Divider" => {
+                        cv.rrect_alpha(x, y, w, 1.0, 0.0, [60, 60, 67], 0.22);
                     }
                     "TextField" => {
                         self.hits.borrow_mut().push((false, [x, y, w, h]));
@@ -1031,6 +1044,27 @@ mod tests {
         assert!(gris("quaternary") > gris("tertiary"));
         assert!(gris("tertiary") > gris("secondary"));
         assert!(gris("secondary") > gris("primary"));
+    }
+
+    #[test]
+    fn un_divider_trace_une_ligne_horizontale_fine() {
+        let items = vec![(0, UiItem::Leaf(Node { kind: "Divider".into(), ..Default::default() }))];
+        let (cv, _) = render_hits(&items, &HashMap::new(), &HashMap::new(), 100, 40, 1.0).expect("fonts");
+        let lignes: usize = (0..cv.h).filter(|y| pixel(&cv, 50, *y) != [255, 255, 255]).count();
+        assert!((1..=2).contains(&lignes));
+    }
+
+    #[test]
+    fn une_forme_coloree_respecte_rvb_et_opacite() {
+        let forme = |c: &str| vec![
+            (0, UiItem::Size(Some(40.0), Some(40.0))),
+            (1, UiItem::Leaf(Node { kind: "Shape".into(), text: c.into(), mods: vec!["radius:0".into()], ..Default::default() })),
+        ];
+        let (cv_rgb, _) = render_hits(&forme("rgb:255,0,0,1.000"), &HashMap::new(), &HashMap::new(), 80, 80, 1.0).expect("fonts");
+        assert_eq!(pixel(&cv_rgb, 40, 40), [255, 0, 0]);
+        let (cv_a, _) = render_hits(&forme("@0.120"), &HashMap::new(), &HashMap::new(), 80, 80, 1.0).expect("fonts");
+        let p = pixel(&cv_a, 40, 40);
+        assert!(p[0] > 200 && p[0] < 255 && p[0] == p[1] && p[2] >= p[0]);
     }
 
     #[test]

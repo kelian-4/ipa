@@ -76,9 +76,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_slowDealloc" => |_| Action::Void,
         "_swift_willThrow" | "_swift_errorRelease" | "_swift_errorRetain" => |_| Action::Void,
         "_$ss22_minimumMergeRunLengthyS2iF" => |uc| Action::Ret(minimum_merge_run_length(x(uc, 0))),
+        "_fmod" => |uc| {
+            let a = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let b = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            uc.reg_write(R::D0, (a % b).to_bits()).ok();
+            Action::Void
+        },
         "_$s10Foundation4DateV21timeIntervalSince1970Sdvg" => |uc| {
             let v = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)) + REFERENCE_DATE_UNIX;
             uc.reg_write(R::D0, v.to_bits()).ok();
+            Action::Void
+        },
+        "_$s10Foundation4DateV17timeIntervalSinceySdACF" => |uc| {
+            let autre = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let soi = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            uc.reg_write(R::D0, (soi - autre).to_bits()).ok();
             Action::Void
         },
         "_$s8Dispatch0A3QoSV7utilityACvgZ" => |_| Action::Ret2(3, 0),
@@ -207,6 +219,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(p)
         },
         "_swift_retain" | "_swift_release" | "_swift_bridgeObjectRetain" | "_swift_bridgeObjectRelease"
+        | "_swift_bridgeObjectRetain_n" | "_swift_bridgeObjectRelease_n"
         | "_swift_unknownObjectRetain" | "_swift_unknownObjectRelease" | "_swift_beginAccess" | "_swift_endAccess" => |uc| Action::Ret(x(uc, 0)),
         n if n.starts_with("_swift_retain_x") || n.starts_with("_swift_release_x") => |_| Action::Void,
         "___isPlatformVersionAtLeast" => |uc| {
@@ -340,6 +353,12 @@ pub fn lookup(name: &str) -> Option<Handler> {
             wr_u64(uc, o + 8, 2);
             wr_u64(uc, o + 16, blk);
             Action::Ret(o)
+        },
+        n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE10asyncAfter8deadline3qos5flags7execute") => |uc| {
+            let deadline = rd_u64(uc, x(uc, 0));
+            let blk = heap_block(uc, x(uc, 4));
+            if blk != 0 { uc.get_data_mut().timers.push((deadline, blk, 0)); }
+            Action::Void
         },
         n if n.starts_with("_$sSo17OS_dispatch_queueC8DispatchE10asyncAfter8deadline7execute") => |uc| {
             let (dp, item) = (x(uc, 0), x(uc, 1));
@@ -1067,8 +1086,11 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if name.contains("StackLayoutVMn") { (17, 8) }
     else if name.contains("SwiftUI5ImageVMn") || name.contains("SwiftUI4FontVMn") || name.contains("SwiftUI5ColorVMn") { (8, 8) }
     else if name.contains("SwiftUI4TextVMn") { (32, 8) }
-    else if name.contains("SwiftUI9RectangleVMn") { (0, 1) }
-    else if name.contains("SwiftUI6CircleVMn") { (24, 8) }
+    else if name.contains("SwiftUI9RectangleVMn") || name.contains("SwiftUI6CircleVMn") || name.contains("SwiftUI7DividerVMn")
+        || name.contains("TintShapeStyleVMn") || name.contains("SeparatorShapeStyleVMn")
+        || name.contains("PlainButtonStyleVMn") || name.contains("BorderedButtonStyleVMn") { (0, 1) }
+    else if name.contains("SwiftUI7CapsuleVMn") || name.contains("SwiftUI8MaterialVMn") { (1, 1) }
+    else if name.contains("SwiftUI11StrokeStyleVMn") { (48, 8) }
     else if name.contains("SwiftUI16RoundedRectangleVMn") { (17, 8) }
     else if let Some(sz) = real_leaf_size(name) { (sz, 8) }
     else if name.contains("EmptyViewVMn") || name.contains("TextAlignmentOMn") { (1, 1) }
@@ -2285,6 +2307,12 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
                 continue;
             }
+            if name == "7SwiftUI7DividerVMn" {
+                uc.get_data_mut().view_log.push(format!("{pad}Divider"));
+                let leaf = crate::ui::Node { kind: "Divider".into(), ..Default::default() };
+                uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Leaf(leaf)));
+                continue;
+            }
             let mots: Vec<u64> = (0..10).map(|i| rd_u64(uc, ptr + 8 * i)).collect();
             uc.get_data_mut().view_log.push(format!("{pad}{name}  [primitive SwiftUI] meta={meta:#x} ptr={ptr:#x} mots={mots:x?}"));
             if std::env::var("IPART_EV").is_ok() {
@@ -2627,6 +2655,14 @@ mod tests {
         let items = &uc.get_data().ui_items;
         assert!(items.iter().any(|(_, it)| matches!(it, crate::ui::UiItem::Mod(m) if m == "buttonStyle=bordered")), "{items:?}");
         assert!(items.iter().any(|(_, it)| matches!(it, crate::ui::UiItem::Leaf(n) if n.kind == "Button" && n.text == "Sign In")), "{items:?}");
+    }
+
+    #[test]
+    fn tailles_des_primitives_swiftui_sont_exactes() {
+        assert_eq!(info_of_import("_$s7SwiftUI6CircleVMn"), (0, 1));
+        assert_eq!(info_of_import("_$s7SwiftUI7DividerVMn"), (0, 1));
+        assert_eq!(info_of_import("_$s7SwiftUI7CapsuleVMn"), (1, 1));
+        assert_eq!(info_of_import("_$s7SwiftUI8MaterialVMn"), (1, 1));
     }
 }
 
