@@ -7,7 +7,8 @@ CARTE = {
     "magnifyingglass": ("search", 0),
     "mic.fill": ("microphone", 1), "mic": ("microphone", 0),
     "square.grid.2x2.fill": ("layout-grid", 1), "square.grid.2x2": ("layout-grid", 0),
-    "square.stack.fill": ("stack-2", 1), "square.stack.3d.up": ("stack-2", 0), "square.stack.3d.up.fill": ("stack-2", 1),
+    "square.stack.fill": ("stack-2", 1), "square.stack": ("stack-2", 0), "square.stack.3d.up": ("stack-2", 0), "square.stack.3d.up.fill": ("stack-2", 1),
+    "music.note.list": ("playlist", 0), "music.mic": ("microphone-2", 0), "music.note": ("music", 0),
     "wifi": ("wifi", 0), "gamecontroller": ("device-gamepad-2", 0), "gamecontroller.fill": ("device-gamepad-2", 1), "qrcode.viewfinder": ("qrcode", 0), "qrcode": ("qrcode", 0),
     "arrow.counterclockwise": ("rotate", 0), "arrow.triangle.2.circlepath": ("refresh", 0),
     "arrow.down.circle": ("circle-arrow-down", 0), "arrow.down.circle.fill": ("circle-arrow-down", 1),
@@ -29,7 +30,7 @@ CARTE = {
     "backward.end.fill": ("player-skip-back", 1), "forward.end.fill": ("player-skip-forward", 1),
     "play.fill": ("player-play", 1), "pause.fill": ("player-pause", 1),
     "play.rectangle.fill": ("brand-youtube", 0),
-    "folder.badge.plus": ("folder-plus", 0), "folder.fill.badge.plus": ("folder-plus", 0), "folder.fill": ("folder", 1),
+    "folder.badge.plus": ("folder-plus", 0), "folder.fill.badge.plus": ("folder-plus", 0), "folder.fill": ("folder", 1), "folder": ("folder", 0),
     "internaldrive.fill": ("server", 0), "lock.shield.fill": ("shield-lock", 1),
     "paintbrush.pointed.fill": ("brush", 0), "ellipsis": ("dots", 0),
     "square.and.arrow.down": ("download", 0), "square.and.arrow.down.fill": ("download", 0),
@@ -37,7 +38,7 @@ CARTE = {
     "line.3.horizontal.decrease.circle.fill": ("filter", 1), "gearshape.fill": ("settings", 1), "gearshape": ("settings", 0),
     "heart.fill": ("heart", 1), "heart": ("heart", 0), "star.fill": ("star", 1), "star": ("star", 0),
     "text.magnifyingglass": ("zoom-question", 0), "doc.text.magnifyingglass": ("file-search", 0),
-    "clock.arrow.circlepath": ("history", 0), "hifispeaker.fill": ("speaker", 0), "hifispeaker.2.fill": ("speaker", 0),
+    "clock": ("clock", 0), "clock.arrow.circlepath": ("history", 0), "hifispeaker.fill": ("speaker", 0), "hifispeaker.2.fill": ("speaker", 0),
 }
 
 def lire(pkg: Path, nom: str, plein: int):
