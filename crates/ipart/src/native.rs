@@ -1518,14 +1518,24 @@ fn objc_image_header(uc: &Nu<'_>, idx: u64) -> Option<u64> {
     Some(e.wrapping_add(off as u64))
 }
 
-fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
-    let (name_ptr, block) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
-    let name = read_cstr(uc, name_ptr);
+fn table_objc<'a>(uc: &'a mut Nu<'_>, which: usize) -> Option<&'a macho::objcopt::SelectorTable> {
     if uc.get_data().class_tables[which].is_none() {
         let a = objc_opt_field(uc, if which == 0 { 32 } else { 40 });
         let t = macho::objcopt::SelectorTable::open(&uc.get_data().cache, a).ok()?;
         uc.get_data_mut().class_tables[which] = Some(t);
     }
+    uc.get_data().class_tables[which].as_ref()
+}
+
+fn nombre_de_classes(uc: &mut Nu<'_>) -> Option<u64> {
+    let n = table_objc(uc, 0).map_or(0, |t| u64::from(t.occupied()));
+    ret_const(uc, n)
+}
+
+fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
+    let (name_ptr, block) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+    let name = read_cstr(uc, name_ptr);
+    table_objc(uc, which)?;
     let d = uc.get_data();
     let t = d.class_tables[which].as_ref()?;
     let (idx, _) = t.lookup_index(&d.cache, &name)?;
@@ -2693,11 +2703,12 @@ pub fn sections_unwind(uc: &mut Nu<'_>) -> Option<u64> {
 
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 24] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 25] = [
         ("__dyld_find_unwind_sections", sections_unwind),
         ("_dyld_image_path_containing_address", dyld_chemin_image),
         ("_dyld_image_header_containing_address", dyld_en_tete_image),
         ("_dladdr", dladdr_nu),
+        ("__dyld_objc_class_count", nombre_de_classes),
         ("__dyld_for_each_objc_class", |uc| for_each_objc(uc, 0)),
         ("__dyld_for_each_objc_protocol", |uc| for_each_objc(uc, 1)),
         ("__dyld_get_objc_selector", objc_selector),
