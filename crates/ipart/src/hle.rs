@@ -928,7 +928,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
-        _ => return crate::net::lookup(name).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
+        _ => return crate::flux::lookup(name).or_else(|| crate::net::lookup(name)).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
     })
 }
 

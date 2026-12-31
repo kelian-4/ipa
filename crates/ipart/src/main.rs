@@ -11,6 +11,7 @@ mod ipa;
 mod ui;
 mod uikit;
 mod net;
+mod flux;
 mod ws;
 mod conn;
 mod host;

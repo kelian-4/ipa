@@ -148,25 +148,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
                 Action::Ret2(t, 0)
             }) }
         },
-        n if n.starts_with("_$sScs_15bufferingPolicy_") => |uc| {
-            let out = x(uc, 8);
-            if out > 0x1000 { wr_u64(uc, out, 0); }
-            Action::Ret(0)
-        },
-        "_$sScs17makeAsyncIteratorScs0C0Vyxq__GyF" => |uc| {
-            let out = x(uc, 8);
-            if out > 0x1000 { wr_u64(uc, out, 0); }
-            Action::Ret(0)
-        },
-        n if n.starts_with("_$sScs8IteratorV4next9isolation") => |uc| {
-            let (ctx, out) = (x(uc, 22), x(uc, 8));
-            let resume = if ctx > 0x1000 { rd_u64(uc, ctx + 8) } else { 0 };
-            if out > 0x1000 && out != ctx { uc.mem_write(out, &[0u8; 32]).ok(); }
-            uc.reg_write(R::X20, 0).ok();
-            uc.reg_write(R::X21, 0).ok();
-            uc.reg_write(R::X0, 0).ok();
-            if resume > 0x1000 { Action::Tail(resume) } else { Action::Ret(0) }
-        },
         n if n.starts_with("_$sScT") && n.ends_with("5valuexvg") => |uc| {
             let (ctx, out0, out8, arg1, arg2, arg20) = (x(uc, 22), x(uc, 0), x(uc, 8), x(uc, 1), x(uc, 2), x(uc, 20));
             let resume = if ctx > 0x1000 { rd_u64(uc, ctx + 8) } else { 0 };

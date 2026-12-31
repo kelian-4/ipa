@@ -171,3 +171,11 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Non vérifié : toucher, saisie d'une adresse, chargement d'une page web (aucun processus WebContent ni réseau).
 - Ajouts génériques du moteur : conteneur de données du processus, chargement d'images à l'exécution (`dlopen`), `TASK_DYLD_INFO`, nombre de classes du cache fourni à objc, attentes à durée limitée qui dorment jusqu'à leur échéance virtuelle.
 - Service absent : un envoi XPC asynchrone avec réponse reçoit l'erreur « connexion invalide » dans son bloc de réponse.
+
+## Amber : flux asynchrones et réseau (31 décembre)
+
+- `AsyncThrowingStream` est implémenté (`flux.rs`) : construction, `yield`, `finish`, lecture, avec un lecteur qui attend la valeur suivante. `onTermination` n'est jamais appelé. `AsyncStream` reste à faire.
+- Le chargement de l'accueil va maintenant jusqu'à la création de la session `NSURLSession`. Aucune requête ne part encore.
+- Blocage : le code réseau d'Amber tourne sur des fils Kotlin. `pthread_create` renvoie un succès sans exécuter le fil. Il faut des fils coopératifs dans le mode `run`.
+- Ensuite : `NSURLSession` (absente, les messages renvoient nil), à brancher sur `http.rs`, puis les rappels du délégué.
+
