@@ -691,29 +691,30 @@ fn action_clavier(c: char) -> Option<ActionClavier> {
     }
 }
 
-fn premier_repondeur(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> u64 {
+fn repondeurs(pont: &Pont, uc: &mut Nu<'static>, application: u64) -> Vec<u64> {
+    let mut trouves = Vec::new();
     for fenetre in toutes_les_fenetres(pont, uc, application).into_iter().rev() {
         for selecteur in ["firstResponder", "_firstResponder"] {
             if pont.repond(uc, fenetre, selecteur) {
                 let repondeur = pont.envoyer(uc, fenetre, selecteur, &[]);
-                if repondeur != 0 && repondeur != fenetre {
-                    return repondeur;
+                if repondeur != 0 && repondeur != fenetre && !trouves.contains(&repondeur) {
+                    trouves.push(repondeur);
                 }
             }
         }
     }
-    0
+    trouves
 }
 
-fn choisir_cible_clavier(candidats: [u64; 2], mut repond: impl FnMut(u64) -> bool) -> u64 {
-    candidats.into_iter().find(|&o| o != 0 && repond(o)).unwrap_or(0)
+fn choisir_cible_clavier(candidats: &[u64], mut repond: impl FnMut(u64) -> bool) -> u64 {
+    candidats.iter().copied().find(|&o| o != 0 && repond(o)).unwrap_or(0)
 }
 
 fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char) -> bool {
     let Some(action) = action_clavier(c) else {
         return false;
     };
-    let repondeur = premier_repondeur(pont, uc, application);
+    let mut candidats = repondeurs(pont, uc, application);
     let classe_clavier = pont.classe(uc, "UIKeyboardImpl");
     let clavier = if classe_clavier != 0 && pont.repond(uc, classe_clavier, "activeInstance") {
         pont.envoyer(uc, classe_clavier, "activeInstance", &[])
@@ -725,8 +726,9 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
     } else {
         0
     };
+    candidats.push(delegue);
     let cible_pour = |uc: &mut Nu<'static>, sel: &str| {
-        choisir_cible_clavier([repondeur, delegue], |o| pont.repond(uc, o, sel))
+        choisir_cible_clavier(&candidats, |o| pont.repond(uc, o, sel))
     };
     match action {
         ActionClavier::Effacer => {
@@ -756,7 +758,8 @@ fn saisir_caractere(pont: &Pont, uc: &mut Nu<'static>, application: u64, c: char
                 pont.envoyer(uc, clavier, "addInputString:", &[chaine]);
                 return true;
             }
-            println!("[clavier] {texte:?} : aucun premier répondeur ({repondeur:#x}, delegue={delegue:#x}, clavier={clavier:#x})");
+            let noms: Vec<String> = candidats.iter().filter(|&&o| o != 0).map(|&o| pont.nom_de(uc, o)).collect();
+            println!("[clavier] {texte:?} : aucun répondeur n'accepte le texte ({noms:?}, clavier={clavier:#x})");
             false
         }
     }
@@ -779,7 +782,7 @@ fn fenetre_en_direct(pont: &Pont, uc: &mut Nu<'static>, application: u64, graphi
             image = graphiques.rendre(pont, uc, &fenetres, barre).map(|t| reduire(&t.px, t.w, t.h, facteur));
             if en_cours.is_none() {
                 use std::io::Write;
-                let repondeur = premier_repondeur(pont, uc, application);
+                let repondeur = repondeurs(pont, uc, application).first().copied().unwrap_or(0);
                 println!("[direct] prêt fenêtres={} répondeur={}", fenetres.len(), pont.nom_de(uc, repondeur));
                 std::io::stdout().flush().ok();
             }
@@ -1257,9 +1260,9 @@ mod tests {
 
     #[test]
     fn la_cible_clavier_se_replie_sur_le_delegue_si_le_repondeur_ne_repond_pas() {
-        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |o| o == 0x20), 0x20);
-        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |o| o == 0x10 || o == 0x20), 0x10);
-        assert_eq!(super::choisir_cible_clavier([0, 0x20], |o| o == 0x20), 0x20);
-        assert_eq!(super::choisir_cible_clavier([0x10, 0x20], |_| false), 0);
+        assert_eq!(super::choisir_cible_clavier(&[0x10, 0x20], |o| o == 0x20), 0x20);
+        assert_eq!(super::choisir_cible_clavier(&[0x10, 0x20], |o| o == 0x10 || o == 0x20), 0x10);
+        assert_eq!(super::choisir_cible_clavier(&[0, 0x20], |o| o == 0x20), 0x20);
+        assert_eq!(super::choisir_cible_clavier(&[0x10, 0x20], |_| false), 0);
     }
 }
