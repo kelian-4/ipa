@@ -194,8 +194,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.emu_stop().ok();
             Action::Void
         },
-        "_pthread_mutexattr_init" | "_pthread_mutexattr_settype" | "_pthread_mutexattr_destroy" | "_pthread_mutex_init" | "_pthread_mutex_destroy"
-        | "_pthread_mutex_lock" | "_pthread_mutex_unlock" | "_pthread_mutex_trylock" => |_| Action::Ret(0),
+        "_pthread_mutexattr_init" | "_pthread_mutexattr_settype" | "_pthread_mutexattr_destroy" | "_pthread_mutex_init" | "_pthread_mutex_destroy" => |_| Action::Ret(0),
         "__tlv_bootstrap" | "_tlv_get_addr" => |uc| {
             let desc = x(uc, 0);
             let off = rd_u64(uc, desc + 16);
@@ -595,7 +594,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_class_copyProtocolList" => crate::objc::copy_protocol_list,
         "_pthread_getspecific" => crate::objc::thread_specific_get,
         "_pthread_setspecific" => crate::objc::thread_specific_set,
-        "_pthread_main_np" => |_| Action::Ret(1),
         "_pthread_once" => |uc| {
             let (once, f) = (x(uc, 0), x(uc, 1));
             if rd_u64(uc, once) != 0 { return Action::Ret(0); }
@@ -639,17 +637,14 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "__Znwm" | "__Znam" => |uc| { let n = x(uc, 0); Action::Ret(alloc(uc, n.max(1), 16)) },
         "__ZdlPv" | "__ZdaPv" => |_| Action::Void,
         "___cxa_atexit" => |_| Action::Ret(0),
-        "__ZNSt3__15mutex4lockEv" | "__ZNSt3__15mutex6unlockEv" | "__ZNSt3__115recursive_mutex4lockEv" | "__ZNSt3__115recursive_mutex6unlockEv" | "__ZNSt3__118condition_variable10notify_allEv" | "_pthread_cond_init" | "__ZSt13set_terminatePFvvE" => |_| Action::Ret(0),
+        "_pthread_cond_init" | "__ZSt13set_terminatePFvvE" => |_| Action::Ret(0),
         "__ZNSt3__115recursive_mutexC1Ev" | "__ZNSt3__115__thread_structC1Ev" => |uc| Action::Ret(x(uc, 0)),
-        "_pthread_self" => |_| Action::Ret(0x7000_0001),
-        "_pthread_threadid_np" => |uc| { let out = x(uc, 1); if out != 0 { wr_u64(uc, out, 1); } Action::Ret(0) },
-        "_pthread_create" => |uc| { let t = x(uc, 0); if t != 0 { wr_u64(uc, t, 0x7000_0002); } Action::Ret(0) },
         "_bzero" => |uc| { let (p, n) = (x(uc, 0), x(uc, 1)); uc.mem_write(p, &vec![0u8; n as usize]).ok(); Action::Void },
         "_mmap" => |uc| { let n = x(uc, 1); Action::Ret(alloc(uc, n.max(1), 0x4000)) },
         "_class_addProtocol" => crate::objc::class_add_protocol,
         "_protocol_copyProtocolList" => crate::objc::protocol_copy_protocol_list,
         "_protocol_getName" => crate::objc::protocol_get_name,
-        "__ZNSt3__16chrono12steady_clock3nowEv" => |uc| Action::Ret(uc.get_data_mut().now_ns),
+        "__ZNSt3__16chrono12steady_clock3nowEv" => |uc| { uc.get_data_mut().now_ns += 1_000; Action::Ret(uc.get_data().now_ns) },
         "_CFAbsoluteTimeGetCurrent" => |uc| {
             let t = uc.get_data_mut().now_ns as f64 / 1e9;
             uc.reg_write(R::D0, t.to_bits()).ok();
@@ -928,7 +923,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_$sSo7NSTimerC10FoundationE7publish5every9tolerance2on2in7optionsAbCE14TimerPublisherCSd_SdSgSo9NSRunLoopCSo0kL4ModeaAnCE16SchedulerOptionsVSgtFZ" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7Combine20ConnectablePublisherPAAE11autoconnectAA10PublishersO11AutoconnectCy_xGyF" => |uc| { let p = alloc(uc, 64, 16); Action::Ret(p) },
         "_$s7SwiftUI28UIApplicationDelegateAdaptorVyACyxGxmcfC" => |uc| { let out = uc.reg_read(R::X8).unwrap(); uc.mem_write(out, &[0u8; 24]).ok(); Action::Void },
-        _ => return crate::flux::lookup(name).or_else(|| crate::net::lookup(name)).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
+        _ => return crate::fils::lookup(name).or_else(|| crate::flux::lookup(name)).or_else(|| crate::net::lookup(name)).or_else(|| crate::ui::lookup(name)).or_else(|| crate::deroulement::lookup(name)),
     })
 }
 
@@ -2017,7 +2012,7 @@ fn fire_timers(uc: &mut Uc) -> Action {
     }
 }
 
-fn restart_root(uc: &mut Uc) -> Action {
+pub fn restart_root(uc: &mut Uc) -> Action {
     let a = uc.get_data_mut().app.clone();
     let h = uc.get_data_mut();
     h.state_occ.clear();

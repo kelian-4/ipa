@@ -587,6 +587,18 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::X3, b).ok();
             Action::Ret2(debut, fin)
         },
+        n if n.starts_with("_$sSSySSxcs25LosslessStringConvertible") => |uc| {
+            let (valeur, meta) = (x(uc, 0), x(uc, 1));
+            if uc.get_data().data_names.get(&meta).is_some_and(|n| n == "_$sSsN") {
+                let (debut, fin) = (rd_u64(uc, valeur), rd_u64(uc, valeur + 8));
+                let (a, b) = (rd_u64(uc, valeur + 16), rd_u64(uc, valeur + 24));
+                let soi = swift_string(uc, a, b);
+                let (p, q) = make_swift_string(uc, extraire_sous_chaine(&soi, debut, fin));
+                Action::Ret2(p, q)
+            } else {
+                Action::Ret2(rd_u64(uc, valeur), rd_u64(uc, valeur + 8))
+            }
+        },
         "_$sSS14_fromSubstringySSSshFZ" => |uc| {
             let (debut, fin, a, b) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
             let soi = swift_string(uc, a, b);

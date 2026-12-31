@@ -535,12 +535,12 @@ pub fn protocol_get_name(uc: &mut Uc) -> Action {
 }
 
 pub fn thread_specific_get(uc: &mut Uc) -> Action {
-    let k = (u64::MAX, x(uc, 0));
+    let k = (u64::MAX - uc.get_data().fils.courant() as u64, x(uc, 0));
     Action::Ret(uc.get_data_mut().objc.assoc.get(&k).copied().unwrap_or(0))
 }
 
 pub fn thread_specific_set(uc: &mut Uc) -> Action {
-    let (k, v) = ((u64::MAX, x(uc, 0)), x(uc, 1));
+    let (k, v) = ((u64::MAX - uc.get_data().fils.courant() as u64, x(uc, 0)), x(uc, 1));
     uc.get_data_mut().objc.assoc.insert(k, v);
     Action::Ret(0)
 }

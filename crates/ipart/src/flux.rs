@@ -66,7 +66,8 @@ impl Flux {
 pub struct Etat {
     flux: HashMap<u64, Flux>,
     en_cours: Vec<(Attente, u64, bool)>,
-    registres: Vec<[u64; 11]>,
+    pub registres: Vec<[u64; 11]>,
+    pub a_redessiner: bool,
 }
 
 const PRESERVES: [R; 11] = [R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29];
@@ -109,6 +110,7 @@ fn reprendre(uc: &mut Uc) -> Action {
     let mut sauves = [0u64; 11];
     for (case, reg) in sauves.iter_mut().zip(PRESERVES) { *case = uc.reg_read(reg).unwrap_or(0); }
     uc.get_data_mut().flux.registres.push(sauves);
+    uc.get_data_mut().flux.a_redessiner = true;
     uc.reg_write(R::X22, attente.contexte).ok();
     Action::Call {
         target: attente.reprise,

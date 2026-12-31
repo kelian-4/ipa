@@ -123,6 +123,7 @@ pub struct Host {
     pub sizes: HashMap<u64, u64>,
     pub cont: Vec<(u64, Option<hle::Handler>, u64)>,
     pub flux: crate::flux::Etat,
+    pub fils: crate::fils::Fils,
     pub unimpl: HashMap<String, u32>,
     pub trace: bool,
     pub calls: u64,
@@ -136,7 +137,7 @@ impl Host {
 
 impl Default for Host {
     fn default() -> Self {
-        Host { flux: Default::default(), images: Vec::new(), exceptions: HashMap::new(), onglet: 0, data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], foreach_q: vec![], foreach_done: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], lazy_stack: vec![], gctx: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), appear_occ: HashMap::new(), pending_appears: vec![], tasks_ran: Default::default(), task_results: HashMap::new(), task_stack: vec![], saved_task_regs: vec![], opaque_eval: None, hashers: HashMap::new(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), gradients: HashMap::new(), canvas_paths: HashMap::new(), canvas_shadings: HashMap::new(), canvas_filters: HashMap::new(), canvas_ctxs: HashMap::new(), canvas_eval: None, canvas_next: 1, pickers: vec![], foreach_tags: HashMap::new(), animations: HashMap::new(), pile_animations: vec![], derniere_animation: None, anim_scopes: vec![], anim_placeholders: vec![], anim_body_eval: None, anim_etats: HashMap::new(), anim_occ: HashMap::new(), horloge_anim: 0.0, conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), environ: HashMap::new(), tls: TlsTemplate::default(), uuid_counter: 0, env_by_type: HashMap::new(), storage_records: Default::default(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
+        Host { flux: Default::default(), fils: Default::default(), images: Vec::new(), exceptions: HashMap::new(), onglet: 0, data_names: HashMap::new(), stub_by_name: HashMap::new(), metas: HashMap::new(), gmetas: HashMap::new(), layouts: HashMap::new(), wtables: HashMap::new(), app: AppState::default(), app_range: (0, 0), swiftui_calls: vec![], cont_slot: 0, cur_name: String::new(), cont_ctx: 0, state_objects: HashMap::new(), objc: Default::default(), view_stack: vec![], foreach_q: vec![], foreach_done: vec![], view_log: vec![], events: vec![], event_pos: 0, last_task: 0, net_out: vec![], conns: HashMap::new(), nw_params: HashMap::new(), nw_stacks: HashMap::new(), nw_state_meta: 0, nw_endpoint_meta: 0, saved22: vec![], ret_stub: 0, typed: HashMap::new(), ui_items: vec![], lazy_stack: vec![], gctx: vec![], canary: 0, interp: String::new(), state_occ: HashMap::new(), state_boxes: HashMap::new(), appeared: Default::default(), appear_occ: HashMap::new(), pending_appears: vec![], tasks_ran: Default::default(), task_results: HashMap::new(), task_stack: vec![], saved_task_regs: vec![], opaque_eval: None, hashers: HashMap::new(), timers: vec![], now_ns: 1_000_000_000_000, geo_out: 0, last_blocks: vec![], nodes: HashMap::new(), gradients: HashMap::new(), canvas_paths: HashMap::new(), canvas_shadings: HashMap::new(), canvas_filters: HashMap::new(), canvas_ctxs: HashMap::new(), canvas_eval: None, canvas_next: 1, pickers: vec![], foreach_tags: HashMap::new(), animations: HashMap::new(), pile_animations: vec![], derniere_animation: None, anim_scopes: vec![], anim_placeholders: vec![], anim_body_eval: None, anim_etats: HashMap::new(), anim_occ: HashMap::new(), horloge_anim: 0.0, conformances: vec![], gargs: HashMap::new(), host_meta: 0, proto_section: (0, 0), types_section: (0, 0), meta_list: Vec::new(), env_objs: Vec::new(), environ: HashMap::new(), tls: TlsTemplate::default(), uuid_counter: 0, env_by_type: HashMap::new(), storage_records: Default::default(), class_metas: HashMap::new(), exit: None, stdout: vec![], stderr: vec![], log: vec![], names: vec![], handlers: vec![], heap_next: HEAP_BASE,
                sizes: HashMap::new(), cont: vec![], unimpl: HashMap::new(), trace: false, calls: 0 }
     }
 }
@@ -505,7 +506,8 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
                 return;
             }
             if idx == 1 {
-                uc.get_data_mut().exit = Some(x0 as i32);
+                if uc.get_data().fils.courant() == 0 { uc.get_data_mut().exit = Some(x0 as i32); }
+                if crate::fils::au_repos(uc) { return; }
                 uc.emu_stop().ok();
                 return;
             }
@@ -603,7 +605,7 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
             for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
             uc.reg_write(R::SP, init_sp)?;
             uc.reg_write(R::LR, 0x7fff_dead_0000)?;
-            let res = uc.emu_start(f, 0x7fff_dead_0000, 20_000_000, 0);
+            let res = executer(&mut uc, f);
             if res.is_err() { log_stop(&mut uc, res); break; }
         }
     }
@@ -615,7 +617,7 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
         for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
         uc.reg_write(R::SP, init_sp)?;
         uc.reg_write(R::LR, 0x7fff_dead_0000)?;
-        let res = uc.emu_start(f, 0x7fff_dead_0000, 20_000_000, 0);
+        let res = executer(&mut uc, f);
         if res.is_err() { log_stop(&mut uc, res); break; }
     }
     let init_sel = crate::objc::sel_ptr_pub(&mut uc, "initialize");
@@ -624,13 +626,13 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
         uc.reg_write(R::X1, init_sel)?;
         uc.reg_write(R::SP, init_sp)?;
         uc.reg_write(R::LR, 0x7fff_dead_0000)?;
-        let res = uc.emu_start(imp, 0x7fff_dead_0000, 20_000_000, 0);
+        let res = executer(&mut uc, imp);
         if res.is_err() { log_stop(&mut uc, res); break; }
     }
     for (r, v) in [R::X0, R::X1, R::X2, R::X3].iter().zip(&init_regs) { uc.reg_write(*r, *v)?; }
     uc.reg_write(R::SP, init_sp)?;
     uc.reg_write(R::LR, STUB_BASE + 16)?;
-    let res = uc.emu_start(entry, 0x7fff_dead_0000, 20_000_000, 0);
+    let res = executer(&mut uc, entry);
     log_stop(&mut uc, res);
     Ok(uc)
 }
@@ -689,13 +691,30 @@ pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
     got
 }
 
+const FIN: u64 = 0x7fff_dead_0000;
+const TRANCHE_US: u64 = 20_000;
+const DUREE_MAXIMALE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn executer(uc: &mut Unicorn<'static, Host>, depart: u64) -> Result<(), unicorn_engine::unicorn_const::uc_error> {
+    let debut = std::time::Instant::now();
+    let mut pc = depart;
+    loop {
+        let res = uc.emu_start(pc, FIN, TRANCHE_US, 0);
+        if res.is_err() || debut.elapsed() > DUREE_MAXIMALE { return res; }
+        if let Some(suite) = crate::fils::reprendre_interrompu(uc) { pc = suite; continue; }
+        if uc.query(unicorn_engine::unicorn_const::Query::TIMEOUT).unwrap_or(0) == 0 { return res; }
+        pc = uc.reg_read(R::PC).unwrap_or(FIN);
+        if let Some(suite) = crate::fils::preempter(uc) { pc = suite; }
+    }
+}
+
 pub fn deliver(uc: &mut Unicorn<'static, Host>, ev: crate::ui::Event) {
     let resume = uc.get_data_mut().stub_by_name["__resume"];
     uc.get_data_mut().events.push(ev);
     uc.get_data_mut().exit = None;
     uc.reg_write(R::SP, STACK_TOP - 0x2000).ok();
     uc.reg_write(R::LR, STUB_BASE + 16).ok();
-    let res = uc.emu_start(resume, 0x7fff_dead_0000, 20_000_000, 0);
+    let res = executer(uc, resume);
     log_stop(uc, res);
 }
 

@@ -103,7 +103,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_task_switch" => |uc| {
             Action::Tail(x(uc, 0))
         },
-        "_pthread_cond_signal" => |_| Action::Ret(0),
         "_swift_continuation_init" => |uc| {
             let cont = x(uc, 0);
             if cont > 0x1000 { wr_u64(uc, cont, x(uc, 22)); }

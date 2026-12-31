@@ -179,3 +179,15 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Blocage : le code réseau d'Amber tourne sur des fils Kotlin. `pthread_create` renvoie un succès sans exécuter le fil. Il faut des fils coopératifs dans le mode `run`.
 - Ensuite : `NSURLSession` (absente, les messages renvoient nil), à brancher sur `http.rs`, puis les rappels du délégué.
 
+## Fils d'exécution du mode `run` (31 décembre, soir)
+
+- `fils.rs` : fils coopératifs, verrous, variables de condition, boucles `CFRunLoop`, partage du temps par tranches.
+- Désactivés par défaut. `IPART_FILS=1` les active.
+- Avec eux, l'accueil d'Amber finit sur son propre écran « Your feed couldn't load » (délai dépassé) au lieu des blocs gris.
+- Ils ne sont pas activés parce que deux fils Kotlin restent en attente active (`SingleObjectPage`, pc `0x101030f18`) : chaque exécution consomme alors les 20 s de budget. La cause n'est pas trouvée.
+- Aucune requête réseau ne part encore : `NSURLSession` renvoie nil.
+
+## Fenêtre
+
+- Wayland natif, repli automatique sur X11. Vérifié sous Weston avec Gamepad (affichage seulement, pas les clics).
+
