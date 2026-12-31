@@ -43,3 +43,11 @@ Depuis le retrait de `setAnimationsEnabled:NO`, l'éditeur reste en `appearing` 
 - Accepté et fusionné dans `dev` : les six symboles, le `Canvas`, l'horloge et les `CADisplayLink` des fils secondaires, le `Picker` segmenté.
 - Restent : la saisie dans Notes (priorité 1, pas encore traitée), `.task`, les images intermédiaires des animations.
 - `safari` est fusionnée dans `dev` : repars de `origin/dev`. La réserve sur `native.rs` et `mig.rs` est levée, garde des changements ciblés.
+
+## Mise à jour du 31 décembre, matin
+
+- Accepté et fusionné dans `dev` : `.task`, les images intermédiaires, `tools/mesure`. 181 tests verts, Amber et Gamepad sans import manquant.
+- La saisie dans Notes est réglée de mon côté (il faut toucher le texte avant de taper). Ne t'en occupe plus.
+- Régression à corriger : dans Amber, onglet Library (`o3`), la bannière « Your Replay » a perdu ses coins arrondis.
+- `.task` : les `AsyncStream` se terminent aussitôt, et `swift_continuation_await` abandonne la tâche. Implémente-les réellement ou documente-les comme absents dans `docs/etat-apps.md`.
+- Ensuite : la couche réseau d'Amber (mode `run`, `URLSession` vers le vrai réseau) seulement si je te le confirme ; pour l'instant n'y touche pas.
