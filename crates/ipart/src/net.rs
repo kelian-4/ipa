@@ -98,11 +98,20 @@ pub fn lookup(name: &str) -> Option<Handler> {
         "_swift_arrayDestroy" => |_| Action::Void,
         "_$sScP8rawValues5UInt8Vvg" => |_| Action::Ret(0x19),
         "_$sScM6sharedScMvgZ" => |uc| { let p = alloc(uc, 32, 16); Action::Ret(p) },
-        "_swift_task_alloc" => |uc| { let s = x(uc, 0); let p = alloc(uc, s + 16, 16); Action::Ret(p) },
+        "_swift_task_alloc" => |uc| { let s = x(uc, 0); let p = alloc(uc, s + 64, 16); Action::Ret(p) },
         "_swift_task_dealloc" => |_| Action::Void,
         "_swift_task_switch" => |uc| {
             Action::Tail(x(uc, 0))
         },
+        "_pthread_cond_signal" => |_| Action::Ret(0),
+        "_swift_continuation_init" => |uc| {
+            let cont = x(uc, 0);
+            if cont > 0x1000 { wr_u64(uc, cont, x(uc, 22)); }
+            Action::Ret(cont)
+        },
+        "_$sScC12continuation8functionScCyxq_GSccyxq_G_SStcfC" => |uc| Action::Ret(x(uc, 0)),
+        "_swift_continuation_await" => |_| Action::Tail(crate::emu::STUB_BASE),
+        "_swift_task_future_wait_throwing" => |_| Action::Tail(crate::emu::STUB_BASE),
         "_$sScTss5NeverORszABRs_rlE5sleep11nanosecondsys6UInt64V_tYaKFZ" => |uc| {
             let (ns, ctx) = (x(uc, 0), x(uc, 22));
             let resume = rd_u64(uc, ctx + 8);
@@ -116,17 +125,74 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let (afp, cl) = (x(uc, 3), x(uc, 4));
             let task = alloc(uc, 128, 16);
             uc.get_data_mut().last_task = task;
+            uc.get_data_mut().task_stack.push(task);
             let rel = rd_u32(uc, afp) as i32 as i64;
             let size = rd_u32(uc, afp + 4) as u64;
             let ctx = alloc(uc, size + 64, 16);
             wr_u64(uc, ctx, 0);
             wr_u64(uc, ctx + 8, crate::emu::STUB_BASE);
-            let old = x(uc, 22);
-            uc.get_data_mut().saved22.push(old);
-            uc.reg_write(unicorn_engine::RegisterARM64::X22, ctx).ok();
-            let actor = alloc(uc, 32, 16);
-            Action::Call { target: (afp as i64 + rel) as u64, args: [actor, 0, 0, 0, 0, 0], x8: 0, x20: cl, then: Some(|uc| { let t = uc.get_data_mut().last_task; let o = uc.get_data_mut().saved22.pop().unwrap_or(0); uc.reg_write(unicorn_engine::RegisterARM64::X22, o).ok(); Action::Ret2(t, 0) }) }
+            const CALLEE_REGS: [R; 11] = [R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29];
+            let mut saved = [0u64; 11];
+            for (slot, reg) in saved.iter_mut().zip(CALLEE_REGS) { *slot = uc.reg_read(reg).unwrap_or(0); }
+            uc.get_data_mut().saved_task_regs.push(saved);
+            uc.reg_write(R::X22, ctx).ok();
+            let res_buf = alloc(uc, 256, 16);
+            wr_u64(uc, task, res_buf);
+            uc.get_data_mut().task_results.insert(task, res_buf);
+            Action::Call { target: (afp as i64 + rel) as u64, args: [res_buf, 0, 0, 0, 0, 0], x8: 0, x20: cl, then: Some(|uc| {
+                let t = uc.get_data_mut().task_stack.pop().unwrap_or(uc.get_data().last_task);
+                if let Some(saved) = uc.get_data_mut().saved_task_regs.pop() {
+                    const CALLEE_REGS: [R; 11] = [R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29];
+                    for (val, reg) in saved.into_iter().zip(CALLEE_REGS) { uc.reg_write(reg, val).ok(); }
+                }
+                Action::Ret2(t, 0)
+            }) }
         },
+        n if n.starts_with("_$sScs_15bufferingPolicy_") => |uc| {
+            let out = x(uc, 8);
+            if out > 0x1000 { wr_u64(uc, out, 0); }
+            Action::Ret(0)
+        },
+        "_$sScs17makeAsyncIteratorScs0C0Vyxq__GyF" => |uc| {
+            let out = x(uc, 8);
+            if out > 0x1000 { wr_u64(uc, out, 0); }
+            Action::Ret(0)
+        },
+        n if n.starts_with("_$sScs8IteratorV4next9isolation") => |uc| {
+            let (ctx, out) = (x(uc, 22), x(uc, 8));
+            let resume = if ctx > 0x1000 { rd_u64(uc, ctx + 8) } else { 0 };
+            if out > 0x1000 && out != ctx { uc.mem_write(out, &[0u8; 32]).ok(); }
+            uc.reg_write(R::X20, 0).ok();
+            uc.reg_write(R::X21, 0).ok();
+            uc.reg_write(R::X0, 0).ok();
+            if resume > 0x1000 { Action::Tail(resume) } else { Action::Ret(0) }
+        },
+        n if n.starts_with("_$sScT") && n.ends_with("5valuexvg") => |uc| {
+            let (ctx, out0, out8, arg1, arg2, arg20) = (x(uc, 22), x(uc, 0), x(uc, 8), x(uc, 1), x(uc, 2), x(uc, 20));
+            let resume = if ctx > 0x1000 { rd_u64(uc, ctx + 8) } else { 0 };
+            let res_buf = uc.get_data().task_results.get(&arg1).copied()
+                .or_else(|| uc.get_data().task_results.get(&arg20).copied())
+                .unwrap_or(0);
+            let out = if out0 > 0x1000 && out0 != ctx { out0 } else if out8 > 0x1000 && out8 != ctx { out8 } else { 0 };
+            if res_buf > 0x1000 {
+                let sz = if arg2 > 0x2_0000_0000 {
+                    crate::hle::size_of_meta(uc, arg2).clamp(1, 256) as usize
+                } else { 64 };
+                let mut raw = vec![0u8; sz];
+                uc.mem_read(res_buf, &mut raw).ok();
+                if out != 0 { uc.mem_write(out, &raw).ok(); }
+                uc.reg_write(R::X0, rd_u64(uc, res_buf)).ok();
+                uc.reg_write(R::X1, rd_u64(uc, res_buf + 8)).ok();
+            } else {
+                if out != 0 { uc.mem_write(out, &[0u8; 32]).ok(); }
+                uc.reg_write(R::X0, 0).ok();
+            }
+            if !uc.get_data().cur_name.contains("5NeverO") {
+                uc.reg_write(R::X21, 0).ok();
+            }
+            if resume > 0x1000 { Action::Tail(resume) } else { Action::Ret(0) }
+        },
+        "_$sScT2eeoiySbScTyxq_G_ABtFZ" => |uc| Action::Ret((x(uc, 0) == x(uc, 1)) as u64),
         "_$s7Network10NWEndpointO4HostOyAESScfC" => |uc| {
             let (w0, w1, o) = (x(uc, 0), x(uc, 1), x(uc, 8));
             wr_u64(uc, o, w0);

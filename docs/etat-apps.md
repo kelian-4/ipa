@@ -4,10 +4,10 @@ Généré par `tools/mesure`. Les états `interactive` et `fidèle` se constaten
 
 | App | État | Cause bloquante | Imports non implémentés | Capture | Manques (système) |
 |---|---|---|---|---|---|
-| Amber | affiche | 0 import manquant sur les 5 onglets (`o0` à `o4`, 40 458 à 64 364 appels HLE) : titres de navigation (`Home`, `New`, `Podcasts`, `Library`, `Search`), `.buttonStyle` (`bordered`, `prominent`, `plain`), 7 lignes `NavigationLink` et carte `Material.ultraThin` dans `Library`, bannière « Your Replay » (`LinearGradient` + texte blanc + coins arrondis), `Picker` segmenté dans `Search`, barre d'onglets Liquid Glass ; la page d'accueil reste en squelettes faute de réseau et le dessin `Canvas` de `MeshBackdrop` n'est pas encore rendu | - | Amber.png | `symbole music.note.list`, `symbole music.mic`, `symbole square.stack`, `symbole music.note`, `symbole folder`, `symbole clock` |
-| Gamepad | affiche | - | - | Gamepad.png | `symbole gamecontroller.fill`, `symbole qrcode.viewfinder`, `symbole wifi` |
+| Amber | affiche | - | - | Amber.png | - |
+| Gamepad-unsigned | affiche | - | - | Gamepad-unsigned.png | - |
 
-ne charge pas : 0 · charge : 0 · démarre : 1 · affiche : 1 · interactive : 0 · fidèle : 0
+ne charge pas : 0 · charge : 0 · démarre : 0 · affiche : 2 · interactive : 0 · fidèle : 0
 
 ## Analyse de la cause bloquante d'Amber
 
@@ -46,7 +46,7 @@ Pas de remplaçant de Gamepad à court terme : il faudrait gérer l'authentifica
 ## Images et symboles
 
 - Les images nommées (`Image("nom")`, `Image(ImageResource)`) sont rendues depuis le `Assets.car` de l'app : vecteurs SVG (DWAR) et rasters ARGB/GA8 compressés par blocs LZFSE. Les rasters `dmp2` (DeepMap), les atlas `PackedAsset` et les couleurs nommées ne sont pas encore décodés. `ipart assets <app.ipa> [--sortie dossier]` liste et exporte le catalogue.
-- Les symboles SF (`Image(systemName:)`, `Label(_:systemImage:)`) appartiennent au système et ne sont pas dans l'app. Le moteur suit la méthode de Darling (`AppKit/SystemSymbols` et `NSImageSymbolGlyphs.m`, lus dans son code) : ordre de recherche d'un nom = dossier fourni par l'utilisateur (`--symboles <dossier>` ou `IPART_SYMBOLES`, un `<nom>.svg` par symbole, groupe `Regular-M`, par exemple exporté depuis son propre SF Symbols), puis 74 substituts libres embarqués (`crates/ipart/assets/symboles`, issus de Tabler Icons, licence MIT, avec `LICENSE.Tabler`, associés aux noms SF par la table de `tools/symboles-libres`, qui régénère aussi `src/symboles_libres.rs`), puis un glyphe générique (carré arrondi) pour tout autre nom, consigné `[manque] symbole <nom>` dans la colonne « Manques (système) ». Les substituts sont des équivalents approchés, pas les dessins d'Apple. Les trois symboles de haut-parleurs hi-fi n'ont pas d'équivalent Tabler.
+- Les symboles SF (`Image(systemName:)`, `Label(_:systemImage:)`) appartiennent au système et ne sont pas dans l'app. Le moteur suit la méthode de Darling (`AppKit/SystemSymbols` et `NSImageSymbolGlyphs.m`, lus dans son code) : ordre de recherche d'un nom = dossier fourni par l'utilisateur (`--symboles <dossier>` ou `IPART_SYMBOLES`, un `<nom>.svg` par symbole, groupe `Regular-M`, par exemple exporté depuis son propre SF Symbols), puis 85 substituts libres embarqués (`crates/ipart/assets/symboles`, issus de Tabler Icons 3.34.0, licence MIT, avec `LICENSE.Tabler`, associés aux noms SF par la table de `tools/symboles-libres`, qui régénère aussi `src/symboles_libres.rs`), puis un glyphe générique (carré arrondi) pour tout autre nom, consigné `[manque] symbole <nom>` dans la colonne « Manques (système) ». Les substituts sont des équivalents approchés, pas les dessins d'Apple. Les trois symboles de haut-parleurs hi-fi n'ont pas d'équivalent Tabler.
 - Polices, même principe que Darling (`O2Font_freetype.m`) : aucune police Apple n'est embarquée. La police de l'interface est résolue par fontconfig (`fc-match`) avec la liste de familles `SF Pro Text, San Francisco, .AppleSystemUIFont, sans-serif` (graisse `:bold` pour le gras), donc une SF Pro installée sur l'hôte est utilisée, sinon la police sans-serif de l'hôte. `IPART_FONT_DIRS` ajoute des dossiers de polices à cette résolution (équivalent de `FcConfigAppFontAddDir`). Sans `fc-match`, retour à une liste de polices ordinaires (DejaVu, Liberation, Noto).
 
 ## Liquid Glass
@@ -154,13 +154,16 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - **Chargement dyldcache** : `SlideV5` est mis en cache par mapping et les blocs de 4 Mo sont lus en un seul `read_chunk` (`crates/macho/src/dyldcache.rs`), avec `variant_slots` indexé par `BTreeMap`. Un run complet (4 appuis + saisie) reste autour de 7 min 30 s, dominé par l'émulation CPU Unicorn.
 - **Services absents constatés** :
   - **Clavier à l'écran (`InputUI.app` / `KeyboardArbiter` via `RemoteTextInput` XPC)** : `+[UIKeyboard usesInputSystemUI]` / `+[UIKeyboard inputUIOOP]` délèguent le clavier hors-processus sur iOS 27 ; `InputUI.app` est absent et les envois XPC renvoient l'échec documenté « connexion invalide ».
-  - **Serveur de rendu CoreAnimation (`CARenderServer`)** : avec les animations activées, la transition push de `UINavigationController` vers `ICTK2NoteEditorViewController` reste bloquée en `state: appearing` (`UIPacingAnimationForAnimators`), ce qui empêche `ICTK2TextView` de devenir premier répondeur et bloque la vérification visuelle de la saisie texte/emoji (`AppleColorEmoji-160px.ttc` et `CoreEmoji.framework/emoji.bitmap` sont bien présents dans le VFS).
+  - **Saisie texte et emoji avec animations activées (`7c4b258`)** : `gettimeofday` synchronisé sur l'horloge virtuelle Mach et livraison des `CADisplayLink` des fils secondaires sur leur `NSRunLoop` permettent à `UIPacingAnimationForAnimators` d'avancer et de terminer la transition push vers `ICTK2NoteEditorViewController`, tout en laissant l'alerte iCloud intacte. Saisie « Bonjour #iOS 😀 » vérifiée sur capture (iPhone 11, archive du 30 déc. avec `CoreEmoji.framework/emoji.bitmap`).
 
-## Amber, onglets (30 décembre 2026)
+## Amber, onglets (31 décembre 2026)
 
-- Les cinq onglets se parcourent sans import manquant ; New, Home et Search restent sur leurs squelettes.
-- `onAppear` exécute son action une fois.
-- Restes : `.task` n'est pas exécuté (les chargements qu'il lance n'ont pas lieu) ; le `Picker` segmenté met toujours en évidence son premier segment et ne répond pas au toucher ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC ; les animations font avancer l'horloge mais aucune image intermédiaire n'est dessinée.
+- Les cinq onglets (`o0` à `o4`) se parcourent avec **0 import non implémenté** et **0 symbole manquant** (les 6 symboles de Library sont régénérés depuis `@tabler/icons` 3.34.0).
+- `Canvas` (`MeshBackdrop`) exécute la closure de dessin (`Path`, `GraphicsContext`, `Shading.radialGradient`, filtres de flou).
+- Le `Picker` segmenté (`Search`) suit la sélection réelle et répond au toucher (`o4;b207,148` passe sur « Library », « Search your library »).
+- `.task` s'exécute (`_TaskModifier`, `_TaskValueModifier`, types opaques génériques de l'app, tâches Swift async, `CryptoKit.SHA256`, `Date.ISO8601Format`).
+- Les animations SwiftUI (`withAnimation`, `.animation(_:body:)`, `.animation(_:value:)`, `_OffsetEffect`, `_OpacityEffect`, `_ScaleEffect`) produisent des images intermédiaires visibles à chaque `Event::Tick` (`o0;k0`, `o0;k150`, `o0;k350`, `o0;k500` et boucle 60 Hz en mode `gui`).
+- Restes : `Home`, `New` et `Search` (YouTube) restent sur leurs squelettes faute de réseau ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC.
 
 ## Safari, état au 31 décembre 2026 (iPhone 11, `native-app`)
 

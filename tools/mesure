@@ -10,7 +10,7 @@ import time
 import zlib
 
 ETATS = ["ne charge pas", "charge", "démarre", "affiche", "interactive", "fidèle"]
-DIMS = [(390, 844), (844, 390)]
+DIMS = [(414, 896), (896, 414), (402, 874), (874, 402), (390, 844), (844, 390)]
 
 
 def lancer(cmd, env=None, delai=120):
