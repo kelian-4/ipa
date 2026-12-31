@@ -1831,6 +1831,7 @@ pub struct Fil {
     fini: bool,
     boucle: Option<u64>,
     zone: Option<(u64, u64)>,
+    echeance: Option<u64>,
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
@@ -1850,7 +1851,7 @@ const PILE_FIL: u64 = 0x20_0000;
 const FILS_MAX: u64 = 400;
 
 fn fil_vide(tsd: u64, fini: bool) -> Fil {
-    Fil { regs: [0; 31], flottants: [0; 8], sp: 0, pc: 0, nzcv: 0, tsd, bloque: None, fini, boucle: None, zone: None }
+    Fil { regs: [0; 31], flottants: [0; 8], sp: 0, pc: 0, nzcv: 0, tsd, bloque: None, fini, boucle: None, zone: None, echeance: None }
 }
 
 fn fils_actifs(fils: &[Fil]) -> u64 {
@@ -1914,6 +1915,7 @@ fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
         fini: false,
         boucle: None,
         zone: None,
+        echeance: None,
     }
 }
 
@@ -1972,7 +1974,7 @@ fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
     let mut regs = [0u64; 31];
     regs[0] = priorite;
     regs[30] = stub;
-    Some(Fil { regs, flottants: [0; 8], sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)) })
+    Some(Fil { regs, flottants: [0; 8], sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)), echeance: None })
 }
 
 fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
@@ -2016,7 +2018,7 @@ pub fn creer_fil_bsd(uc: &mut Nu<'_>, fonction: u64, argument: u64, pile_ou_tail
         let mut regs = [0u64; 31];
         regs[..6].copy_from_slice(&[pthread_arg, port, fonction, argument, 0, drapeaux_demarrage_fil(drapeaux)]);
         regs[30] = stub;
-        let f = Fil { regs, flottants: [0; 8], sp: (pile_ou_taille - 0x40) & !0xf, pc: demarrage, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: None };
+        let f = Fil { regs, flottants: [0; 8], sp: (pile_ou_taille - 0x40) & !0xf, pc: demarrage, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: None, echeance: None };
         placer_fil(&mut uc.get_data_mut().fils, f);
         return Some(pthread_arg);
     }
@@ -2037,6 +2039,37 @@ pub fn identifiant_fil_courant(uc: &Nu<'_>) -> u64 {
 }
 
 fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
+    choisir_pret(uc).or_else(|| reveiller_dormeur(uc))
+}
+
+fn principal_au_repos(fils: &[Fil]) -> bool {
+    fils.first().is_some_and(|f| f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0))
+}
+
+fn dormeur_le_plus_proche(fils: &[Fil], courant: usize) -> Option<usize> {
+    if principal_au_repos(fils) {
+        return None;
+    }
+    fils.iter()
+        .enumerate()
+        .filter(|(i, f)| *i != courant && !f.fini && f.bloque.is_some_and(|a| a & ATTENTE_COND != 0))
+        .filter_map(|(i, f)| f.echeance.map(|e| (e, i)))
+        .min()
+        .map(|(_, i)| i)
+}
+
+fn reveiller_dormeur(uc: &mut Nu<'_>) -> Option<usize> {
+    let h = uc.get_data_mut();
+    let i = dormeur_le_plus_proche(&h.fils, h.courant)?;
+    let echeance = h.fils[i].echeance.take()?;
+    h.fils[i].bloque = None;
+    h.fils[i].regs[0] = DELAI_DEPASSE;
+    h.ticks = h.ticks.max(echeance);
+    sonner_les_minuteries(uc);
+    Some(i)
+}
+
+fn choisir_pret(uc: &mut Nu<'_>) -> Option<usize> {
     let h = uc.get_data();
     if let Some(i) = fil_suivant_pret(&h.fils, h.courant) {
         return Some(i);
@@ -2194,19 +2227,34 @@ fn issue_d_une_attente_de_condition(un_autre_fil: bool, a_un_delai: bool) -> u64
 
 pub fn psynch_cvwait(uc: &mut Nu<'_>) {
     let cond = uc.reg_read(R::X0).unwrap_or(0);
-    let a_un_delai = uc.reg_read(R::X6).unwrap_or(0) != 0 || uc.reg_read(R::X7).unwrap_or(0) != 0;
+    let (secondes, nanosecondes) = (uc.reg_read(R::X6).unwrap_or(0), uc.reg_read(R::X7).unwrap_or(0));
+    let a_un_delai = secondes != 0 || nanosecondes != 0;
+    let echeance = a_un_delai.then(|| echeance_d_une_attente(uc.get_data().ticks, secondes, nanosecondes));
     initialiser_fils(uc);
+    let courant = uc.get_data().courant;
     let suivant = choisir_suivant(uc);
-    let issue = issue_d_une_attente_de_condition(suivant.is_some(), a_un_delai);
+    let dort_au_repos = suivant.is_none() && a_un_delai && courant != 0 && principal_au_repos(&uc.get_data().fils);
+    let issue = issue_d_une_attente_de_condition(suivant.is_some() || dort_au_repos, a_un_delai);
     crate::kernel::fail(uc, issue);
-    if let Some(vers) = suivant {
-        let attente = if a_un_delai { None } else { Some(ATTENTE_COND | cond) };
-        basculer(uc, vers, attente, false);
+    if let Some(vers) = suivant.or(dort_au_repos.then_some(0)) {
+        basculer(uc, vers, Some(ATTENTE_COND | cond), false);
+        uc.get_data_mut().fils[courant].echeance = echeance;
+        if dort_au_repos {
+            println!("[repos] le fil principal attend un événement, les autres dorment");
+            uc.get_data_mut().au_repos = true;
+            uc.emu_stop().ok();
+        }
     } else if !a_un_delai {
         eprintln!("[fil] interblocage : attente de condition sans autre fil exécutable");
         uc.emu_stop().ok();
     }
 }
+
+fn echeance_d_une_attente(maintenant: u64, secondes: u64, nanosecondes: u64) -> u64 {
+    maintenant.saturating_add(secondes.saturating_mul(TICKS_PAR_SECONDE)).saturating_add(nanosecondes.saturating_mul(TICKS_PAR_SECONDE) / 1_000_000_000)
+}
+
+const TICKS_PAR_SECONDE: u64 = 24_000_000;
 
 fn reveiller_sur_condition(fils: &mut [Fil], cond: u64, tous: bool) -> usize {
     let cible = Some(ATTENTE_COND | cond);
@@ -3057,5 +3105,36 @@ mod tests_reponse_xpc {
         let decalage = ((premier >> 5) & 0x7_ffff) as usize * 4;
         assert_eq!(premier & 0x1f, 1);
         assert_eq!(u64::from_le_bytes(code[decalage..decalage + 8].try_into().unwrap()), 0x1122_3344_5566_7788);
+    }
+}
+
+#[cfg(test)]
+mod tests_attentes_temporisees {
+    use super::*;
+
+    fn dormeur(cond: u64, echeance: u64) -> Fil {
+        let mut f = fil_vide(0, false);
+        f.bloque = Some(ATTENTE_COND | cond);
+        f.echeance = Some(echeance);
+        f
+    }
+
+    #[test]
+    fn le_dormeur_a_l_echeance_la_plus_proche_est_reveille() {
+        let fils = [fil_vide(0, false), dormeur(1, 500), dormeur(2, 200)];
+        assert_eq!(dormeur_le_plus_proche(&fils, 0), Some(2));
+    }
+
+    #[test]
+    fn personne_n_est_reveille_quand_le_principal_attend_un_evenement() {
+        let mut principal = fil_vide(0, false);
+        principal.bloque = Some(ATTENTE_MACH | 7);
+        let fils = [principal, dormeur(1, 500)];
+        assert_eq!(dormeur_le_plus_proche(&fils, 1), None);
+    }
+
+    #[test]
+    fn l_echeance_ajoute_le_delai_au_temps_virtuel() {
+        assert_eq!(echeance_d_une_attente(10, 2, 500_000_000), 10 + 60_000_000);
     }
 }
