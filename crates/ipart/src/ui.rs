@@ -538,7 +538,56 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.mem_write(out + mo, &bm).ok();
             Action::Void
         },
-        n if (n.starts_with("_$s7SwiftUI18_TaskValueModifierV") || n.starts_with("_$s7SwiftUI23_GeometryActionModifierV")) && n.ends_with("cfC") => |uc| {
+        n if n.starts_with("_$s7SwiftUI18_TaskValueModifierV") && n.ends_with("cfC") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (vp, afp, ctx, vm) = (x(uc, 0), x(uc, 2), x(uc, 3), x(uc, 4));
+            let sz = if vm > 0x2_0000_0000 { size_of_meta(uc, vm).clamp(1, 256) as usize } else { 8 };
+            let mut raw = vec![0u8; sz];
+            if vp > 0x1000 { uc.mem_read(vp, &mut raw).ok(); }
+            let h = empreinte_octets(&raw);
+            if out > 0x1000 {
+                wr_u64(uc, out, afp);
+                wr_u64(uc, out + 8, ctx);
+                wr_u64(uc, out + 16, h);
+                wr_u64(uc, out + 24, 0x7A5C_7A5C_7A5C_7A5C);
+            }
+            Action::Void
+        },
+        n if (n.starts_with("_$s7SwiftUI14_TaskModifier2V") || n.starts_with("_$s7SwiftUI19_TaskValueModifier2V")) && n.ends_with("cfC") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let sp = uc.reg_read(R::SP).unwrap_or(0);
+            let mut mots = Vec::with_capacity(14);
+            for i in 0..8u32 { mots.push(x(uc, i)); }
+            for i in 0..6u64 { mots.push(rd_u64(uc, sp + 8 * i)); }
+            let mut afp = 0u64;
+            let mut ctx = 0u64;
+            for w in mots.windows(2) {
+                if in_app(uc, w[0]) {
+                    let rel = crate::hle::rd_u32(uc, w[0]) as i32 as i64;
+                    let tgt = (w[0] as i64 + rel) as u64;
+                    if in_app(uc, tgt) {
+                        afp = w[0];
+                        ctx = w[1];
+                        break;
+                    }
+                }
+            }
+            let h = if uc.get_data().cur_name.contains("Value") && x(uc, 0) > 0x1000 {
+                let mut raw = [0u8; 8];
+                uc.mem_read(x(uc, 0), &mut raw).ok();
+                empreinte_octets(&raw)
+            } else {
+                0
+            };
+            if out > 0x1000 {
+                wr_u64(uc, out, afp);
+                wr_u64(uc, out + 8, ctx);
+                wr_u64(uc, out + 16, h);
+                wr_u64(uc, out + 24, 0x7A5C_7A5C_7A5C_7A5C);
+            }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI23_GeometryActionModifierV") && n.ends_with("cfC") => |uc| {
             let out = uc.reg_read(R::X8).unwrap_or(0);
             if out > 0x1000 { uc.mem_write(out, &[0u8; 32]).ok(); }
             Action::Void
@@ -1255,9 +1304,18 @@ fn enregistrer_animation(uc: &mut Uc, spec: AnimationSpec) -> u64 {
     id
 }
 
+pub fn empreinte_octets(octets: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in octets {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 #[cfg(test)]
 mod tests_style {
-    use super::{appliquer_opacite_couleur, hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
+    use super::{appliquer_opacite_couleur, empreinte_octets, hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
 
     #[test]
     fn l_opacite_se_compose_sans_dupliquer_l_arobase() {
@@ -1304,5 +1362,11 @@ mod tests_style {
         boucle.repete = true;
         boucle.aller_retour = true;
         assert!((boucle.evaluer(1.25) - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn empreinte_octets_distingue_deux_identifiants() {
+        assert_eq!(empreinte_octets(&[1, 2, 3]), empreinte_octets(&[1, 2, 3]));
+        assert_ne!(empreinte_octets(&[1, 2, 3]), empreinte_octets(&[1, 2, 4]));
     }
 }

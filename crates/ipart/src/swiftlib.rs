@@ -325,6 +325,111 @@ pub fn lookup(name: &str) -> Option<Handler> {
             uc.reg_write(R::X21, err).ok();
             Action::Void
         },
+        "_$s10Foundation11JSONEncoderCACycfc" => |uc| Action::Ret(if x(uc, 20) != 0 { x(uc, 20) } else { x(uc, 0) }),
+        "_$s10Foundation11JSONEncoderC6encodeyAA4DataVxKSERzlFTj" => |uc| {
+            let err = new_obj(uc, "NSError", HObj::Service);
+            uc.reg_write(R::X21, err).ok();
+            Action::Ret2(0, 0)
+        },
+        "_$sSKsSS7ElementRtzrlE6joined9separatorS2S_tF" => |uc| {
+            let sep = swift_string(uc, x(uc, 0), x(uc, 1));
+            let selfp = x(uc, 20);
+            let buf = if selfp > 0x1000 { rd_u64(uc, selfp) } else { 0 };
+            let n = if buf > 0x1000 { rd_u64(uc, buf + 16).min(1024) } else { 0 };
+            let mut parts = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let w0 = rd_u64(uc, buf + 32 + 16 * i);
+                let w1 = rd_u64(uc, buf + 40 + 16 * i);
+                parts.push(swift_string(uc, w0, w1));
+            }
+            let (a, b) = make_swift_string(uc, &parts.join(&sep));
+            Action::Ret2(a, b)
+        },
+        "_$s9CryptoKit12HashFunctionPxycfCTj" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let id = alloc(uc, 16, 16);
+            uc.get_data_mut().hashers.insert(id, Vec::new());
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        "_$s9CryptoKit12HashFunctionP6update13bufferPointerySW_tFTj" => |uc| {
+            let (base, second, selfp) = (x(uc, 0), x(uc, 1), x(uc, 20));
+            let len = if second >= base && second - base <= 1_048_576 { (second - base) as usize } else if second <= 1_048_576 { second as usize } else { 0 };
+            if base > 0x1000 && selfp > 0x1000 && len > 0 {
+                let id = rd_u64(uc, selfp);
+                let mut raw = vec![0u8; len];
+                uc.mem_read(base, &mut raw).ok();
+                uc.get_data_mut().hashers.entry(id).or_default().extend_from_slice(&raw);
+            }
+            Action::Void
+        },
+        "_$s9CryptoKit12HashFunctionP8finalize6DigestQzyFTj" => |uc| {
+            let (selfp, out) = (x(uc, 20), uc.reg_read(R::X8).unwrap_or(0));
+            let id = if selfp > 0x1000 { rd_u64(uc, selfp) } else { 0 };
+            let data = uc.get_data().hashers.get(&id).cloned().unwrap_or_default();
+            let digest = sha256(&data);
+            if out > 0x1000 { uc.mem_write(out, &digest).ok(); }
+            Action::Void
+        },
+        "_$sST19underestimatedCountSivgTj" => |uc| {
+            let (meta, selfp) = (x(uc, 0), x(uc, 20));
+            let tn = if meta > 0x2_0000_0000 { crate::hle::type_name(uc, meta) } else { String::new() };
+            if tn.contains("Digest") || tn.contains("SHA256") { return Action::Ret(32); }
+            if tn.starts_with("Sa<") && selfp > 0x1000 {
+                let buf = rd_u64(uc, selfp);
+                if buf > 0x1000 { return Action::Ret(rd_u64(uc, buf + 16)); }
+            }
+            let sz = if meta > 0x2_0000_0000 { crate::hle::size_of_meta(uc, meta) } else { 0 };
+            Action::Ret(if sz == 32 { 32 } else { 0 })
+        },
+        "_$sST12makeIterator0B0QzyFTj" => |uc| {
+            let (meta, selfp, out) = (x(uc, 0), x(uc, 20), uc.reg_read(R::X8).unwrap_or(0));
+            let sz = if meta > 0x2_0000_0000 { crate::hle::size_of_meta(uc, meta).min(256) } else { 32 };
+            let buf = alloc(uc, 32 + sz.max(32), 16);
+            wr_u64(uc, buf + 16, sz);
+            wr_u64(uc, buf + 24, sz * 2);
+            if selfp > 0x1000 {
+                let mut raw = vec![0u8; sz as usize];
+                uc.mem_read(selfp, &mut raw).ok();
+                uc.mem_write(buf + 32, &raw).ok();
+            }
+            if out > 0x1000 {
+                wr_u64(uc, out, buf);
+                wr_u64(uc, out + 8, 0);
+            }
+            Action::Void
+        },
+        "_$sSt4next7ElementQzSgyFTj" | "_$ss16IndexingIteratorV4next7ElementQzSgyF" => |uc| {
+            let (selfp, out) = (x(uc, 20), uc.reg_read(R::X8).unwrap_or(0));
+            if selfp > 0x1000 {
+                let (buf, idx) = (rd_u64(uc, selfp), rd_u64(uc, selfp + 8));
+                let len = if buf > 0x1000 { rd_u64(uc, buf + 16).min(1024) } else { 0 };
+                if buf > 0x1000 && idx < len {
+                    let mut b = [0u8; 1];
+                    uc.mem_read(buf + 32 + idx, &mut b).ok();
+                    wr_u64(uc, selfp + 8, idx + 1);
+                    if out > 0x1000 { uc.mem_write(out, &[b[0], 0]).ok(); }
+                    return Action::Ret2(b[0] as u64, 0);
+                }
+            }
+            if out > 0x1000 { uc.mem_write(out, &[0, 1]).ok(); }
+            Action::Ret2(0, 1)
+        },
+        "_$sSS10reflectingSSx_tclufC" => |uc| {
+            let (vp, meta) = (x(uc, 0), x(uc, 1));
+            let s = if meta > 0x2_0000_0000 {
+                let tn = crate::hle::type_name(uc, meta);
+                if tn == "<primitif>" && vp > 0x1000 {
+                    let sz = crate::hle::size_of_meta(uc, meta);
+                    if sz == 16 { swift_string(uc, rd_u64(uc, vp), rd_u64(uc, vp + 8)) }
+                    else if sz == 8 { (rd_u64(uc, vp) as i64).to_string() }
+                    else if sz == 1 { let mut b = [0u8; 1]; uc.mem_read(vp, &mut b).ok(); b[0].to_string() }
+                    else { tn }
+                } else { tn }
+            } else { String::new() };
+            let (a, b) = make_swift_string(uc, &s);
+            Action::Ret2(a, b)
+        },
         "_swift_defaultActor_initialize" | "_swift_defaultActor_destroy" => |_| Action::Void,
         "_$ss15ContinuousClockV3nowAB7InstantVvgZ" => |uc| {
             let ns = uc.get_data_mut().now_ns;
@@ -468,11 +573,65 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let soi = swift_string(uc, x(uc, 1), x(uc, 2));
             Action::Ret(index_suivant_chaine(&soi, idx))
         },
+        "_$sSS5index_8offsetBy07limitedC0SS5IndexVSgAE_SiAEtF" => |uc| {
+            let (idx, off, lim) = (x(uc, 0), x(uc, 1) as i64, x(uc, 2));
+            let soi = swift_string(uc, x(uc, 3), x(uc, 4));
+            match decaler_index_chaine(&soi, idx, off, lim) {
+                Some(v) => Action::Ret2(v, 0),
+                None => Action::Ret2(0, 1),
+            }
+        },
         "_$sSSySsSnySS5IndexVGcig" => |uc| {
             let (debut, fin, a, b) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
             uc.reg_write(R::X2, a).ok();
             uc.reg_write(R::X3, b).ok();
             Action::Ret2(debut, fin)
+        },
+        "_$sSS14_fromSubstringySSSshFZ" => |uc| {
+            let (debut, fin, a, b) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3));
+            let soi = swift_string(uc, a, b);
+            let morceau = extraire_sous_chaine(&soi, debut, fin);
+            let (p, q) = make_swift_string(uc, morceau);
+            Action::Ret2(p, q)
+        },
+        "_$sSy10FoundationE32localizedCaseInsensitiveContainsySbqd__SyRd__lF" => |uc| {
+            let (aiguille_ptr, soi_ptr) = (x(uc, 0), uc.reg_read(R::X20).unwrap_or(0));
+            let aiguille = if aiguille_ptr > 0x1000 { swift_string(uc, rd_u64(uc, aiguille_ptr), rd_u64(uc, aiguille_ptr + 8)) } else { String::new() };
+            let soi = if soi_ptr > 0x1000 { swift_string(uc, rd_u64(uc, soi_ptr), rd_u64(uc, soi_ptr + 8)) } else { String::new() };
+            Action::Ret(soi.to_lowercase().contains(&aiguille.to_lowercase()) as u64)
+        },
+        "_$s10Foundation8TimeZoneV14secondsFromGMTACSgSi_tcfC" => |uc| {
+            let (secs, out) = (x(uc, 0), uc.reg_read(R::X8).unwrap_or(0));
+            let tz_box = alloc(uc, 16, 8);
+            wr_u64(uc, tz_box, secs);
+            if out > 0x1000 {
+                wr_u64(uc, out, tz_box);
+                wr_u64(uc, out + 8, 0);
+                Action::Void
+            } else {
+                Action::Ret2(tz_box, 0)
+            }
+        },
+        n if n.starts_with("_$s10Foundation4DateV18ISO8601FormatStyleV13dateSeparator") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            if out > 0x1000 {
+                uc.mem_write(out, &[0u8; 48]).ok();
+                let tz_ptr = x(uc, 5);
+                let tz_box = if tz_ptr > 0x1000 { rd_u64(uc, tz_ptr) } else { 0 };
+                let tz = if tz_box > 0x1000 { rd_u64(uc, tz_box) } else { 0 };
+                wr_u64(uc, out, tz);
+            }
+            Action::Void
+        },
+        "_$s10Foundation4DateV13ISO8601FormatySSAC0cD5StyleVF" => |uc| {
+            let style_ptr = x(uc, 0);
+            let tz = if style_ptr > 0x1000 { rd_u64(uc, style_ptr) as i64 } else { 0 };
+            let mut secs = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let soi_ptr = uc.reg_read(R::X20).unwrap_or(0);
+            if secs == 0.0 && soi_ptr > 0x1000 { secs = f64::from_bits(rd_u64(uc, soi_ptr)); }
+            let texte = formater_date_iso8601(secs, tz);
+            let (a, b) = make_swift_string(uc, &texte);
+            Action::Ret2(a, b)
         },
         "_$s10Foundation12CharacterSetV22whitespacesAndNewlinesACvgZ" => |uc| {
             let out = uc.reg_read(R::X8).unwrap_or(0);
@@ -734,6 +893,50 @@ fn index_suivant_chaine(s: &str, brut: u64) -> u64 {
     ((next as u64) << 16) | 0xf
 }
 
+fn decaler_index_chaine(s: &str, brut: u64, decalage: i64, limite: u64) -> Option<u64> {
+    let mut off = ((brut >> 16) as usize).min(s.len());
+    let lim = ((limite >> 16) as usize).min(s.len());
+    if decalage >= 0 {
+        for _ in 0..decalage {
+            if off >= lim { return None; }
+            let c = s.get(off..)?.chars().next()?;
+            off += c.len_utf8();
+            if off > lim { return None; }
+        }
+    } else {
+        for _ in 0..(-decalage) {
+            if off <= lim { return None; }
+            let c = s.get(..off)?.chars().next_back()?;
+            off -= c.len_utf8();
+            if off < lim { return None; }
+        }
+    }
+    Some(((off as u64) << 16) | 0xf)
+}
+
+fn extraire_sous_chaine(s: &str, debut: u64, fin: u64) -> &str {
+    let a = ((debut >> 16) as usize).min(s.len());
+    let b = ((fin >> 16) as usize).min(s.len());
+    if a <= b && s.is_char_boundary(a) && s.is_char_boundary(b) { &s[a..b] } else { "" }
+}
+
+fn formater_date_iso8601(secs_2001: f64, decalage_tz: i64) -> String {
+    let s = secs_2001 + decalage_tz as f64;
+    let annee = composante_calendrier(1, s);
+    let mois = composante_calendrier(2, s);
+    let jour = composante_calendrier(3, s);
+    let heure = composante_calendrier(4, s);
+    let minute = composante_calendrier(5, s);
+    let seconde = composante_calendrier(6, s);
+    if decalage_tz == 0 {
+        format!("{annee:04}-{mois:02}-{jour:02}T{heure:02}:{minute:02}:{seconde:02}Z")
+    } else {
+        let signe = if decalage_tz >= 0 { '+' } else { '-' };
+        let abs = decalage_tz.abs();
+        format!("{annee:04}-{mois:02}-{jour:02}T{heure:02}:{minute:02}:{seconde:02}{signe}{:02}:{:02}", abs / 3600, (abs % 3600) / 60)
+    }
+}
+
 fn rogner_caracteres(s: &str, jeu: u64) -> &str {
     match jeu {
         ESPACES_ET_RETOURS => s.trim(),
@@ -743,9 +946,61 @@ fn rogner_caracteres(s: &str, jeu: u64) -> &str {
 
 const ESPACES_ET_RETOURS: u64 = 1;
 
+fn sha256(msg: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut buf = msg.to_vec();
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    buf.push(0x80);
+    while (buf.len() % 64) != 56 { buf.push(0); }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in buf.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{caractere_a_index, composante_calendrier, index_suivant_chaine, rogner_caracteres};
+    use super::{caractere_a_index, composante_calendrier, decaler_index_chaine, extraire_sous_chaine, formater_date_iso8601, index_suivant_chaine, rogner_caracteres, sha256};
 
     #[test]
     fn le_calendrier_extrait_les_composantes_utc_d_une_date() {
@@ -772,8 +1027,32 @@ mod tests {
     }
 
     #[test]
+    fn decaler_index_et_extraire_sous_chaine_respectent_les_bornes_utf8() {
+        let s = "aébc";
+        let fin = ((s.len() as u64) << 16) | 0xf;
+        let i1 = decaler_index_chaine(s, 0xf, 2, fin).expect("index valide");
+        assert_eq!(extraire_sous_chaine(s, 0xf, i1), "aé");
+        assert_eq!(decaler_index_chaine(s, 0xf, 10, fin), None);
+    }
+
+    #[test]
+    fn formater_date_iso8601_produit_une_chaine_valide() {
+        let secs = 788_832_000.0 + 13.0 * 3600.0 + 45.0 * 60.0 + 9.0;
+        assert_eq!(formater_date_iso8601(secs, 0), "2025-12-31T13:45:09Z");
+        assert_eq!(formater_date_iso8601(secs, 3600), "2025-12-31T14:45:09+01:00");
+    }
+
+    #[test]
     fn rogner_caracteres_enleve_espaces_et_retours_a_la_ligne() {
         assert_eq!(rogner_caracteres(" \t\n bonjour \r\n", 1), "bonjour");
         assert_eq!(rogner_caracteres("   \n\t ", 1), "");
+    }
+
+    #[test]
+    fn sha256_produit_les_empreintes_standards() {
+        let vide = sha256(b"");
+        assert_eq!(crate::hle::octets_hexa(&vide), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        let abc = sha256(b"abc");
+        assert_eq!(crate::hle::octets_hexa(&abc), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

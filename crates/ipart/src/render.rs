@@ -184,6 +184,7 @@ pub struct Style {
     pub prominent: bool,
     pub couleur: Option<[u8; 4]>,
     pub rayon_clip: f64,
+    pub a_titre_nav: bool,
 }
 
 pub type MatriceCouleur = [f32; 20];
@@ -846,8 +847,10 @@ impl<'a> Layout<'a> {
             N::Ratio(r, _) => (avail, avail / r),
             N::Mod(name, c) => {
                 if let Some(titre) = name.strip_prefix("navigationTitle=") {
-                    let m = self.measure(c, avail, st);
-                    return if titre.is_empty() { m } else { (avail, m.1 + 52.0) };
+                    if titre.is_empty() || st.a_titre_nav { return self.measure(c, avail, st); }
+                    let s2 = Style { a_titre_nav: true, ..st.clone() };
+                    let m = self.measure(c, avail, &s2);
+                    return (avail, m.1 + 52.0);
                 }
                 let mut s2 = st.clone();
                 appliquer_modificateur(name, &mut s2);
@@ -970,11 +973,12 @@ impl<'a> Layout<'a> {
             }
             N::Mod(name, c) if name.starts_with("navigationTitle=") => {
                 let titre = name.strip_prefix("navigationTitle=").unwrap_or("");
-                if titre.is_empty() {
+                if titre.is_empty() || st.a_titre_nav {
                     self.draw(cv, c, x, y, w, h, st);
                 } else {
                     cv.text(&self.fonts.bold, titre, x + 16.0, y + 36.0, 34.0, [0, 0, 0]);
-                    self.draw(cv, c, x, y + 52.0, w, (h - 52.0).max(0.0), st);
+                    let s2 = Style { a_titre_nav: true, ..st.clone() };
+                    self.draw(cv, c, x, y + 52.0, w, (h - 52.0).max(0.0), &s2);
                 }
             }
             N::Mod(name, c) if name.starts_with("bgColor=") => {
@@ -1594,5 +1598,21 @@ mod tests {
         let coin = pixel(&cv, 2, 2);
         assert!(centre[0] > 200 && centre[1] < 80, "{centre:?}");
         assert_eq!(coin, [255, 255, 255]);
+    }
+
+    #[test]
+    fn un_titre_de_navigation_imbrique_nest_pas_duplique() {
+        let simple = vec![
+            (0, UiItem::Mod("navTitle=Podcasts".into())),
+            (1, UiItem::Leaf(Node { kind: "Text".into(), text: "Contenu".into(), ..Default::default() })),
+        ];
+        let imbrique = vec![
+            (0, UiItem::Mod("navTitle=Podcasts".into())),
+            (1, UiItem::Mod("navTitle=Podcasts".into())),
+            (2, UiItem::Leaf(Node { kind: "Text".into(), text: "Contenu".into(), ..Default::default() })),
+        ];
+        let c1 = render(&simple, &HashMap::new(), &HashMap::new(), 240, 200, 1.0).expect("fonts");
+        let c2 = render(&imbrique, &HashMap::new(), &HashMap::new(), 240, 200, 1.0).expect("fonts");
+        assert_eq!(c1.px, c2.px);
     }
 }
