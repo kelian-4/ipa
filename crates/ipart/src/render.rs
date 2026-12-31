@@ -1630,12 +1630,12 @@ mod tests {
     #[test]
     fn un_titre_de_navigation_imbrique_nest_pas_duplique() {
         let simple = vec![
-            (0, UiItem::Mod("navTitle=Podcasts".into())),
+            (0, UiItem::Mod("navigationTitle=Podcasts".into())),
             (1, UiItem::Leaf(Node { kind: "Text".into(), text: "Contenu".into(), ..Default::default() })),
         ];
         let imbrique = vec![
-            (0, UiItem::Mod("navTitle=Podcasts".into())),
-            (1, UiItem::Mod("navTitle=Podcasts".into())),
+            (0, UiItem::Mod("navigationTitle=Podcasts".into())),
+            (1, UiItem::Mod("navigationTitle=Podcasts".into())),
             (2, UiItem::Leaf(Node { kind: "Text".into(), text: "Contenu".into(), ..Default::default() })),
         ];
         let c1 = render(&simple, &HashMap::new(), &HashMap::new(), 240, 200, 1.0).expect("fonts");
