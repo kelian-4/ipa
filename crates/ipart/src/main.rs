@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod http;
 mod cxx;
 mod deroulement;
 mod emu;
