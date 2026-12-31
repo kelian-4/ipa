@@ -1,6 +1,37 @@
 use crate::hle::{alloc, in_app, rd_u64, size_of_meta, wr_u64, x, Action, Handler, Uc};
 use unicorn_engine::RegisterARM64 as R;
 
+#[derive(Clone, Debug)]
+pub enum FormeCanvas {
+    Rect(f64, f64, f64, f64),
+    Ellipse(f64, f64, f64, f64),
+    RRect(f64, f64, f64, f64, f64),
+}
+
+#[derive(Clone, Debug)]
+pub enum RemplissageCanvas {
+    Couleur(String),
+    Lineaire { arrets: Vec<(f64, String)>, sx: f64, sy: f64, ex: f64, ey: f64 },
+    Radial { arrets: Vec<(f64, String)>, cx: f64, cy: f64, r0: f64, r1: f64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct OpCanvas {
+    pub forme: FormeCanvas,
+    pub remplissage: RemplissageCanvas,
+    pub opacite: f64,
+    pub flou: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CanvasDessin {
+    pub largeur: f64,
+    pub hauteur: f64,
+    pub ops: Vec<OpCanvas>,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Node {
     pub kind: String,
@@ -10,6 +41,7 @@ pub struct Node {
     pub font: u64,
     pub mods: Vec<String>,
     pub pad: Vec<crate::uikit::Op>,
+    pub canvas: Option<CanvasDessin>,
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +62,7 @@ pub enum UiItem {
 pub enum Event {
     Onglet(usize),
     Tap(usize),
+    Select(usize, Vec<u8>),
     Type(usize, String),
     Touch(u8, f64, f64),
     Tick(u64),
@@ -359,7 +392,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("9LazyStateV14projectedValue") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let s = uc.reg_read(R::X20).unwrap();
-            for (i, v) in [s, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            let rec = rd_u64(uc, s);
+            let (ptr, mode) = if rec > 0x2_0000_0000 { (rec, 1) } else { (s, 2) };
+            for (i, v) in [ptr, mode, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
             Action::Void
         },
         n if n.contains("EnvironmentValuesV19horizontalSizeClass") => |_| Action::Ret(SIZE_CLASS_COMPACT),
@@ -418,7 +453,9 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("5StateV14projectedValue") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let s = uc.reg_read(R::X20).unwrap();
-            for (i, v) in [s, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
+            let bx = rd_u64(uc, s);
+            let ptr = if bx > 0x2_0000_0000 { bx } else { s };
+            for (i, v) in [ptr, 0, BINDING_MAGIC, 0].iter().enumerate() { wr_u64(uc, out + 8 * i as u64, *v); }
             Action::Void
         },
         n if n.contains("9TextFieldVA2A0C0VRszrlE_4text") => |uc| {
@@ -441,12 +478,25 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.starts_with("_$s7SwiftUI6PickerVA2A4TextVRszrlE_9selection7content") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             let title = swift_string(uc, x(uc, 0), x(uc, 1));
-            let (lf, lc) = (x(uc, 5), x(uc, 6));
+            let mut bind = (0u64, 0u64);
+            for i in 0..5u32 {
+                if x(uc, i + 2) == BINDING_MAGIC { bind = (x(uc, i), x(uc, i + 1)); break; }
+            }
+            if bind.0 == 0 {
+                for i in 2..5u32 {
+                    let p = x(uc, i);
+                    if p > 0x1_0000_0000 && rd_u64(uc, p + 16) == BINDING_MAGIC {
+                        bind = (rd_u64(uc, p), rd_u64(uc, p + 8));
+                        break;
+                    }
+                }
+            }
+            let (lf, lc, sm) = (x(uc, 5), x(uc, 6), x(uc, 7));
             let sp = uc.reg_read(R::SP).unwrap();
             let lm = rd_u64(uc, sp);
             let sz = if lm > 0x2_0000_0000 { size_of_meta(uc, lm) } else { 64 };
             let lb = alloc(uc, sz + 128, 16);
-            let p = new_node(uc, "Picker", &title, vec![0, 0, lf, lc, lm, lb]);
+            let p = new_node(uc, "Picker", &title, vec![bind.0, bind.1, lf, lc, lm, lb, sm]);
             wr_u64(uc, out, p);
             if in_app(uc, lf) {
                 Action::Call { target: lf, args: [0, 0, 0, 0, 0, 0], x8: lb, x20: lc, then: Some(|_| Action::Void) }
@@ -742,7 +792,131 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Void
         },
         "_$s7SwiftUI17EnvironmentValuesV25accessibilityReduceMotionSbvg" => |_| Action::Ret(0),
-        "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => |uc| Action::Ret(x(uc, 0)),
+        "_$s7SwiftUI8GradientV4StopV5color8locationAeA5ColorV_12CoreGraphics7CGFloatVtcfC" => |_| Action::Void,
+        "_$s7SwiftUI8GradientV6colorsACSayAA5ColorVG_tcfC" => |uc| {
+            let arr = x(uc, 0);
+            let arrets = lire_arrets_couleurs(uc, arr);
+            if !arrets.is_empty() { uc.get_data_mut().gradients.insert(arr, arrets); }
+            Action::Ret(arr)
+        },
+        "_$s7SwiftUI8GradientV5stopsACSayAC4StopVG_tcfC" => |uc| {
+            let arr = x(uc, 0);
+            let n = if arr > 0x1000 { rd_u64(uc, arr + 16).min(32) } else { 0 };
+            let mut arrets = Vec::new();
+            for i in 0..n {
+                let cid = rd_u64(uc, arr + 32 + 16 * i);
+                let loc = f64::from_bits(rd_u64(uc, arr + 40 + 16 * i)).clamp(0.0, 1.0);
+                if let Some(c) = uc.get_data().nodes.get(&cid).filter(|x| x.kind == "Color" && !x.text.is_empty()) {
+                    arrets.push((loc, c.text.clone()));
+                }
+            }
+            if !arrets.is_empty() { uc.get_data_mut().gradients.insert(arr, arrets); }
+            Action::Ret(arr)
+        },
+        "_$s7SwiftUI4PathVyACSo6CGRectVcfC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (rx, ry, rw, rh) = lire_rect_d(uc);
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_paths.insert(id, FormeCanvas::Rect(rx, ry, rw, rh));
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        "_$s7SwiftUI4PathV9ellipseInACSo6CGRectV_tcfC" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (rx, ry, rw, rh) = lire_rect_d(uc);
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_paths.insert(id, FormeCanvas::Ellipse(rx, ry, rw, rh));
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI4PathV11roundedRect12cornerRadius") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let (rx, ry, rw, rh) = lire_rect_d(uc);
+            let r = f64::from_bits(uc.reg_read(R::D4).unwrap_or(0));
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_paths.insert(id, FormeCanvas::RRect(rx, ry, rw, rh, r));
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        "_$s7SwiftUI15GraphicsContextV7ShadingV5coloryAeA5ColorVFZ" => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let cid = x(uc, 0);
+            let nom = uc.get_data().nodes.get(&cid).map(|n| n.text.clone()).unwrap_or_default();
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_shadings.insert(id, RemplissageCanvas::Couleur(nom));
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI15GraphicsContextV7ShadingV14radialGradient") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let arrets = lire_arrets_degrade(uc, x(uc, 0));
+            let (cx, cy, r0, r1) = lire_rect_d(uc);
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_shadings.insert(id, RemplissageCanvas::Radial { arrets, cx, cy, r0, r1 });
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI15GraphicsContextV7ShadingV14linearGradient") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let arrets = lire_arrets_degrade(uc, x(uc, 0));
+            let (sx, sy, ex, ey) = lire_rect_d(uc);
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_shadings.insert(id, RemplissageCanvas::Lineaire { arrets, sx, sy, ex, ey });
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI15GraphicsContextV4fill_4with5styley") => |uc| {
+            let pid = rd_u64(uc, x(uc, 0));
+            let sid = rd_u64(uc, x(uc, 1));
+            let cand3 = x(uc, 3);
+            let cand20 = {
+                let p20 = uc.reg_read(R::X20).unwrap_or(0);
+                if p20 > 0x1000 { rd_u64(uc, p20) } else { p20 }
+            };
+            let gc_id = if uc.get_data().canvas_ctxs.contains_key(&cand3) { cand3 } else { cand20 };
+            let forme = uc.get_data().canvas_paths.get(&pid).cloned();
+            let remplissage = uc.get_data().canvas_shadings.get(&sid).cloned();
+            if let (Some(forme), Some(remplissage), Some(ctx)) = (forme, remplissage, uc.get_data_mut().canvas_ctxs.get_mut(&gc_id)) {
+                let (opacite, dx, dy, flou) = (ctx.0, ctx.1, ctx.2, ctx.3);
+                ctx.4.push(OpCanvas { forme, remplissage, opacite, flou, dx, dy });
+            }
+            Action::Void
+        },
+        "_$s7SwiftUI15GraphicsContextV7opacitySdvs" => |uc| {
+            let p20 = uc.reg_read(R::X20).unwrap_or(0);
+            let gc_id = if p20 > 0x1000 { rd_u64(uc, p20) } else { p20 };
+            let op = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)).clamp(0.0, 1.0);
+            if let Some(ctx) = uc.get_data_mut().canvas_ctxs.get_mut(&gc_id) { ctx.0 = op; }
+            Action::Void
+        },
+        "_$s7SwiftUI15GraphicsContextV11translateBy1x1yy04CoreC07CGFloatV_AItF" => |uc| {
+            let p20 = uc.reg_read(R::X20).unwrap_or(0);
+            let gc_id = if p20 > 0x1000 { rd_u64(uc, p20) } else { p20 };
+            let dx = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let dy = f64::from_bits(uc.reg_read(R::D1).unwrap_or(0));
+            if let Some(ctx) = uc.get_data_mut().canvas_ctxs.get_mut(&gc_id) {
+                ctx.1 += dx;
+                ctx.2 += dy;
+            }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI15GraphicsContextV6FilterV4blur") => |uc| {
+            let out = uc.reg_read(R::X8).unwrap_or(0);
+            let r = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)).max(0.0);
+            let id = prochain_id_canvas(uc);
+            uc.get_data_mut().canvas_filters.insert(id, r);
+            if out > 0x1000 { wr_u64(uc, out, id); }
+            Action::Void
+        },
+        n if n.starts_with("_$s7SwiftUI15GraphicsContextV9addFilter") => |uc| {
+            let fid = rd_u64(uc, x(uc, 0));
+            let p20 = uc.reg_read(R::X20).unwrap_or(0);
+            let gc_id = if p20 > 0x1000 { rd_u64(uc, p20) } else { p20 };
+            if let Some(&r) = uc.get_data().canvas_filters.get(&fid) {
+                if let Some(ctx) = uc.get_data_mut().canvas_ctxs.get_mut(&gc_id) { ctx.3 += r; }
+            }
+            Action::Void
+        },
         "_$s7SwiftUI14LinearGradientV8gradient10startPoint03endG0AcA0D0V_AA04UnitG0VAJtcfC" => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
             wr_u64(uc, out, x(uc, 0));
@@ -887,10 +1061,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
         n if n.contains("5ColorV7opacity") => |uc| {
             let selfp = uc.reg_read(R::X20).unwrap_or(0);
             let x0 = x(uc, 0);
-            let base = uc.get_data().nodes.get(&selfp).or_else(|| uc.get_data().nodes.get(&x0)).map(|n| n.text.clone()).unwrap_or_default();
+            let base = uc.get_data().nodes.get(&x0).or_else(|| uc.get_data().nodes.get(&selfp)).map(|n| n.text.clone()).unwrap_or_default();
             let d0 = uc.reg_read(R::D0).unwrap_or(0);
             let o = f64::from_bits(d0);
-            Action::Ret(new_node(uc, "Color", &format!("{base}@{o:.2}"), vec![]))
+            Action::Ret(new_node(uc, "Color", &appliquer_opacite_couleur(&base, o), vec![]))
         },
         n if n.contains("6ButtonVA2A4TextVRszrlE_6action") => |uc| {
             let out = uc.reg_read(R::X8).unwrap();
@@ -902,6 +1076,53 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         _ => return None,
     })
+}
+
+fn appliquer_opacite_couleur(base: &str, facteur: f64) -> String {
+    let (nom, alpha0) = base
+        .split_once('@')
+        .map_or((base, 1.0), |(n, s)| (n, s.parse::<f64>().unwrap_or(1.0)));
+    let alpha = (alpha0 * facteur).clamp(0.0, 1.0);
+    format!("{nom}@{alpha:.2}")
+}
+
+fn prochain_id_canvas(uc: &mut Uc) -> u64 {
+    let h = uc.get_data_mut();
+    let id = h.canvas_next.max(1);
+    h.canvas_next = id + 1;
+    id
+}
+
+fn lire_rect_d(uc: &Uc) -> (f64, f64, f64, f64) {
+    (
+        f64::from_bits(uc.reg_read(R::D0).unwrap_or(0)),
+        f64::from_bits(uc.reg_read(R::D1).unwrap_or(0)),
+        f64::from_bits(uc.reg_read(R::D2).unwrap_or(0)),
+        f64::from_bits(uc.reg_read(R::D3).unwrap_or(0)),
+    )
+}
+
+fn lire_arrets_couleurs(uc: &Uc, arr: u64) -> Vec<(f64, String)> {
+    let n = if arr > 0x1000 { rd_u64(uc, arr + 16).min(32) } else { 0 };
+    let mut cols = Vec::new();
+    for i in 0..n {
+        let cid = rd_u64(uc, arr + 32 + 8 * i);
+        if let Some(c) = uc.get_data().nodes.get(&cid).filter(|x| x.kind == "Color" && !x.text.is_empty()) {
+            cols.push(c.text.clone());
+        }
+    }
+    let len = cols.len();
+    cols.into_iter()
+        .enumerate()
+        .map(|(i, c)| (if len > 1 { i as f64 / (len - 1) as f64 } else { 0.0 }, c))
+        .collect()
+}
+
+pub fn lire_arrets_degrade(uc: &Uc, grad: u64) -> Vec<(f64, String)> {
+    if let Some(a) = uc.get_data().gradients.get(&grad) {
+        return a.clone();
+    }
+    lire_arrets_couleurs(uc, grad)
 }
 
 #[cfg(test)]
@@ -1036,7 +1257,14 @@ fn enregistrer_animation(uc: &mut Uc, spec: AnimationSpec) -> u64 {
 
 #[cfg(test)]
 mod tests_style {
-    use super::{hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
+    use super::{appliquer_opacite_couleur, hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
+
+    #[test]
+    fn l_opacite_se_compose_sans_dupliquer_l_arobase() {
+        assert_eq!(appliquer_opacite_couleur("rgb:0.50,0.20,0.80@1.00", 0.5), "rgb:0.50,0.20,0.80@0.50");
+        assert_eq!(appliquer_opacite_couleur("blue@0.50", 0.5), "blue@0.25");
+        assert_eq!(appliquer_opacite_couleur("red", 0.8), "red@0.80");
+    }
 
     #[test]
     fn un_style_de_bouton_est_reconnu_par_son_type() {
