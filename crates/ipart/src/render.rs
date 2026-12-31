@@ -1011,6 +1011,33 @@ impl<'a> Layout<'a> {
                 cv.glass(x, y, w, h, r_eff, None);
                 self.draw(cv, c, x, y, w, h, st);
             }
+            N::Mod(name, c) if name.starts_with("offset=") => {
+                let spec = name.strip_prefix("offset=").unwrap_or("");
+                let (dx, dy) = spec.split_once(',').map(|(a, b)| (a.parse::<f64>().unwrap_or(0.0), b.parse::<f64>().unwrap_or(0.0))).unwrap_or((0.0, 0.0));
+                self.draw(cv, c, x + dx, y + dy, w, h, st);
+            }
+            N::Mod(name, c) if name.starts_with("opacity=") => {
+                let a = name.strip_prefix("opacity=").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0);
+                if a <= 0.001 {
+                    return;
+                } else if a >= 0.999 {
+                    self.draw(cv, c, x, y, w, h, st);
+                } else {
+                    let mut calque = Canvas { w: cv.w, h: cv.h, px: cv.px.clone(), scale: cv.scale, clip: cv.clip };
+                    self.draw(&mut calque, c, x, y, w, h, st);
+                    for (dst, src) in cv.px.chunks_exact_mut(4).zip(calque.px.chunks_exact(4)) {
+                        for k in 0..3 {
+                            dst[k] = (dst[k] as f32 * (1.0 - a) + src[k] as f32 * a) as u8;
+                        }
+                    }
+                }
+            }
+            N::Mod(name, c) if name.starts_with("scale=") => {
+                let spec = name.strip_prefix("scale=").unwrap_or("");
+                let (sx, sy) = spec.split_once(',').map(|(a, b)| (a.parse::<f64>().unwrap_or(1.0), b.parse::<f64>().unwrap_or(1.0))).unwrap_or((1.0, 1.0));
+                let (sw, sh) = (w * sx, h * sy);
+                self.draw(cv, c, x + (w - sw) / 2.0, y + (h - sh) / 2.0, sw, sh, st);
+            }
             N::Mod(name, c) if name.starts_with("clip=") || name.contains("_ClipEffect") => {
                 let r_clip = name.strip_prefix("clip=").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 let s = cv.scale as f64;
@@ -1614,5 +1641,27 @@ mod tests {
         let c1 = render(&simple, &HashMap::new(), &HashMap::new(), 240, 200, 1.0).expect("fonts");
         let c2 = render(&imbrique, &HashMap::new(), &HashMap::new(), 240, 200, 1.0).expect("fonts");
         assert_eq!(c1.px, c2.px);
+    }
+
+    #[test]
+    fn les_effets_offset_et_opacity_produisent_des_images_intermediaires_visibles() {
+        let cadre = |dx: f64, alpha: f64| vec![
+            (0, UiItem::Mod("clip=0".into())),
+            (1, UiItem::Size(Some(100.0), Some(40.0))),
+            (2, UiItem::Mod(format!("opacity={alpha:.3}"))),
+            (3, UiItem::Mod(format!("offset={dx:.2},0.00"))),
+            (4, UiItem::Size(Some(20.0), Some(40.0))),
+            (5, UiItem::Leaf(Node { kind: "Shape".into(), text: "rgb:255,0,0,1.000".into(), mods: vec!["radius:0".into()], ..Default::default() })),
+        ];
+        let spec = crate::ui::AnimationSpec::nouvelle(crate::ui::Courbe::Lineaire, 1.0);
+        let etat_x = crate::ui::EtatAnime { debut: [-40.0, 0.0], cible: [40.0, 0.0], t_debut: 0.0, spec: Some(spec) };
+        let etat_a = crate::ui::EtatAnime { debut: [0.2, 0.0], cible: [1.0, 0.0], t_debut: 0.0, spec: Some(spec) };
+        let img0 = render(&cadre(etat_x.valeur_a(0.0)[0], etat_a.valeur_a(0.0)[0]), &HashMap::new(), &HashMap::new(), 100, 40, 1.0).expect("fonts");
+        let img_mid = render(&cadre(etat_x.valeur_a(0.5)[0], etat_a.valeur_a(0.5)[0]), &HashMap::new(), &HashMap::new(), 100, 40, 1.0).expect("fonts");
+        let img1 = render(&cadre(etat_x.valeur_a(1.0)[0], etat_a.valeur_a(1.0)[0]), &HashMap::new(), &HashMap::new(), 100, 40, 1.0).expect("fonts");
+        assert_ne!(img0.px, img_mid.px);
+        assert_ne!(img_mid.px, img1.px);
+        let p_mid = pixel(&img_mid, 50, 20);
+        assert!(p_mid[0] > 200 && p_mid[1] > 40 && p_mid[1] < 200, "{p_mid:?}");
     }
 }

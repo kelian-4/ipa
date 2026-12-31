@@ -386,7 +386,7 @@ fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) 
         let el = last_tick.elapsed().as_millis() as u64;
         if el >= 16 {
             last_tick = std::time::Instant::now();
-            if !uc.get_data().timers.is_empty() {
+            if !uc.get_data().timers.is_empty() || uc.get_data().a_animations_actives() {
                 emu::deliver(&mut uc, ui::Event::Tick(el));
                 dirty = true;
             }

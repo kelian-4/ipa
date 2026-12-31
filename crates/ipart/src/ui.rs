@@ -188,6 +188,10 @@ fn add_mod_typed(uc: &mut Uc, name: &str, self_meta: Option<R>) {
 }
 
 fn tag_self_with(uc: &mut Uc, name: &str, meta_reg: R) {
+    tag_self_aux(uc, "ModTag", name, meta_reg, vec![]);
+}
+
+fn tag_self_aux(uc: &mut Uc, kind: &str, name: &str, meta_reg: R, aux: Vec<u64>) {
     let out = uc.reg_read(R::X8).unwrap();
     let selfp = uc.reg_read(R::X20).unwrap();
     let m = uc.reg_read(meta_reg).unwrap_or(0);
@@ -196,7 +200,7 @@ fn tag_self_with(uc: &mut Uc, name: &str, meta_reg: R) {
     uc.mem_read(selfp, &mut b).ok();
     uc.mem_write(out, &b).ok();
     let off = (sz as u64 + 7) & !7;
-    let p = new_node(uc, "ModTag", name, vec![]);
+    let p = new_node(uc, kind, name, aux);
     wr_u64(uc, out + off, p);
 }
 
@@ -774,6 +778,17 @@ pub fn lookup(name: &str) -> Option<Handler> {
             let d = f64::from_bits(uc.reg_read(R::D4).unwrap_or(0));
             Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::Cubique(c1x, c1y, c2x, c2y), d)))
         },
+        "_$s7SwiftUI9AnimationV6spring8response15dampingFraction13blendDurationACSd_S2dtFZ" => |uc| {
+            let d = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseOut, d)))
+        },
+        "_$s7SwiftUI9AnimationV5delayyACSdF" => |uc| {
+            let base_id = uc.reg_read(R::X20).unwrap_or(0);
+            let delai = f64::from_bits(uc.reg_read(R::D0).unwrap_or(0));
+            let mut spec = uc.get_data().animations.get(&base_id).copied().unwrap_or_else(|| AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35));
+            if delai.is_finite() && delai > 0.0 { spec.delai += delai; }
+            Action::Ret(enregistrer_animation(uc, spec))
+        },
         "_$s7SwiftUI9AnimationV7defaultACvgZ" => |uc| Action::Ret(enregistrer_animation(uc, AnimationSpec::nouvelle(Courbe::EaseInOut, 0.35))),
         "_$s7SwiftUI13withAnimationyxAA0D0VSg_xyKXEtKlF" => |uc| {
             let (anim_id, corps, ctx) = (x(uc, 0), x(uc, 1), x(uc, 2));
@@ -787,15 +802,8 @@ pub fn lookup(name: &str) -> Option<Handler> {
                     x8: out,
                     x20: ctx,
                     then: Some(|uc| {
-                        if let Some(Some(a)) = uc.get_data_mut().pile_animations.pop() {
-                            if !a.repete && a.duree.is_finite() && a.duree > 0.0 {
-                                let avance = a.duree * a.evaluer(a.duree);
-                                let ns = (avance * 1_000_000_000.0) as u64;
-                                let h = uc.get_data_mut();
-                                h.horloge_anim += avance;
-                                h.now_ns = h.now_ns.saturating_add(ns);
-                            }
-                        }
+                        let spec = uc.get_data_mut().pile_animations.pop().flatten();
+                        if spec.is_some() { uc.get_data_mut().derniere_animation = spec; }
                         uc.reg_write(R::X21, 0).ok();
                         Action::Void
                     }),
@@ -984,7 +992,15 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$s7SwiftUI22ContentMarginPlacementV06scrollC0ACvgZ" => |_| Action::Ret(0),
         "_$s7SwiftUI22HierarchicalShapeStyleV10quaternaryACvgZ" => |_| Action::Ret(3),
-        n if n.contains("ViewPAAE9animation_4body") => |uc| { pass_self_with(uc, R::X3); Action::Void },
+        n if n.contains("ViewPAAE9animation_4body") => |uc| {
+            let aux = vec![x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 3), x(uc, 4)];
+            tag_self_aux(uc, "AnimBody", "animation", R::X3, aux);
+            Action::Void
+        },
+        n if n.contains("ViewPAAE9animation_5value") => |uc| {
+            tag_self_aux(uc, "AnimValue", "animation", R::X2, vec![x(uc, 0)]);
+            Action::Void
+        },
         n if n.contains("ViewPAAE29navigationBarTitleDisplayMode") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE14scrollDisabled") => |uc| { pass_self(uc); Action::Void },
         n if n.contains("ViewPAAE14contentMargins") => |uc| { pass_self_with(uc, R::X4); Action::Void },
@@ -1252,6 +1268,7 @@ pub enum Courbe {
 pub struct AnimationSpec {
     pub courbe: Courbe,
     pub duree: f64,
+    pub delai: f64,
     pub repete: bool,
     pub aller_retour: bool,
 }
@@ -1259,20 +1276,24 @@ pub struct AnimationSpec {
 impl AnimationSpec {
     pub fn nouvelle(courbe: Courbe, duree: f64) -> Self {
         let d = if duree.is_finite() && duree >= 0.0 { duree } else { 0.35 };
-        Self { courbe, duree: d, repete: false, aller_retour: false }
+        Self { courbe, duree: d, delai: 0.0, repete: false, aller_retour: false }
     }
 
     pub fn evaluer(&self, temps_ecoule: f64) -> f64 {
         if self.duree <= 0.0 || !temps_ecoule.is_finite() {
             return 1.0;
         }
+        if temps_ecoule < self.delai {
+            return 0.0;
+        }
+        let t = temps_ecoule - self.delai;
         let u = if self.repete {
-            let rapport = (temps_ecoule.max(0.0)) / self.duree;
+            let rapport = (t.max(0.0)) / self.duree;
             let cycle = rapport.floor() as u64;
             let f = rapport.fract();
             if self.aller_retour && cycle % 2 == 1 { 1.0 - f } else { f }
         } else {
-            (temps_ecoule / self.duree).clamp(0.0, 1.0)
+            (t / self.duree).clamp(0.0, 1.0)
         };
         match self.courbe {
             Courbe::Lineaire => u,
@@ -1281,6 +1302,31 @@ impl AnimationSpec {
             Courbe::EaseOut => bezier_cubique(0.0, 0.0, 0.58, 1.0, u),
             Courbe::Cubique(x1, y1, x2, y2) => bezier_cubique(x1, y1, x2, y2, u),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EtatAnime {
+    pub debut: [f64; 2],
+    pub cible: [f64; 2],
+    pub t_debut: f64,
+    pub spec: Option<AnimationSpec>,
+}
+
+impl EtatAnime {
+    pub fn valeur_a(&self, horloge: f64) -> [f64; 2] {
+        let Some(spec) = self.spec else { return self.cible; };
+        let p = spec.evaluer(horloge - self.t_debut);
+        [
+            self.debut[0] + (self.cible[0] - self.debut[0]) * p,
+            self.debut[1] + (self.cible[1] - self.debut[1]) * p,
+        ]
+    }
+
+    pub fn est_active(&self, horloge: f64) -> bool {
+        let Some(spec) = self.spec else { return false; };
+        if spec.repete { return spec.duree > 0.0; }
+        horloge < self.t_debut + spec.delai + spec.duree
     }
 }
 
@@ -1315,7 +1361,7 @@ pub fn empreinte_octets(octets: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests_style {
-    use super::{appliquer_opacite_couleur, empreinte_octets, hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe};
+    use super::{appliquer_opacite_couleur, empreinte_octets, hsb_vers_rvb, nom_de_style, nom_de_style_picker, AnimationSpec, Courbe, EtatAnime};
 
     #[test]
     fn l_opacite_se_compose_sans_dupliquer_l_arobase() {
@@ -1362,6 +1408,21 @@ mod tests_style {
         boucle.repete = true;
         boucle.aller_retour = true;
         assert!((boucle.evaluer(1.25) - 0.75).abs() < 1e-6);
+        let mut avec_delai = AnimationSpec::nouvelle(Courbe::Lineaire, 1.0);
+        avec_delai.delai = 0.5;
+        assert_eq!(avec_delai.evaluer(0.25), 0.0);
+        assert!((avec_delai.evaluer(1.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn etat_anime_produit_des_valeurs_intermediaires_entre_debut_et_cible() {
+        let spec = AnimationSpec::nouvelle(Courbe::Lineaire, 1.0);
+        let etat = EtatAnime { debut: [-100.0, 0.0], cible: [100.0, 0.0], t_debut: 2.0, spec: Some(spec) };
+        assert!(etat.est_active(2.5));
+        assert!(!etat.est_active(3.0));
+        assert!((etat.valeur_a(2.0)[0] - (-100.0)).abs() < 1e-6);
+        assert!((etat.valeur_a(2.5)[0] - 0.0).abs() < 1e-6);
+        assert!((etat.valeur_a(3.0)[0] - 100.0).abs() < 1e-6);
     }
 
     #[test]

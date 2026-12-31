@@ -1168,7 +1168,7 @@ fn info_of_import(name: &str) -> (u64, u64) {
     else if name.contains("SwiftUI9RectangleVMn") || name.contains("SwiftUI6CircleVMn") || name.contains("SwiftUI7DividerVMn")
         || name.contains("TintShapeStyleVMn") || name.contains("SeparatorShapeStyleVMn")
         || name.contains("PlainButtonStyleVMn") || name.contains("BorderedButtonStyleVMn")
-        || name.contains("SegmentedPickerStyleVMn") { (0, 1) }
+        || name.contains("SegmentedPickerStyleVMn") || name.contains("PlaceholderContentViewVMn") { (0, 1) }
     else if name.contains("SwiftUI7CapsuleVMn") || name.contains("SwiftUI8MaterialVMn") { (1, 1) }
     else if name.contains("SwiftUI14LinearGradientVMn") { (40, 8) }
     else if name.contains("SwiftUI5GlassVMn") || name.contains("SwiftUI4PathV") || name.contains("GraphicsContextV7ShadingV") || name.contains("GraphicsContextV6FilterV") { (8, 8) }
@@ -1355,6 +1355,8 @@ fn real_leaf_size(name: &str) -> Option<u64> {
         ("_SafeAreaRegionsIgnoringLayoutVMn", 5),
         ("_OverlayStyleModifierVMn", 17),
         ("_OpacityEffectVMn", 8),
+        ("_OffsetEffectVMn", 16),
+        ("_ScaleEffectVMn", 32),
         ("_AllowsHitTestingModifierVMn", 1),
         ("_AppearanceActionModifierVMn", 32),
         ("_TaskModifierVMn", 32),
@@ -1495,6 +1497,8 @@ fn generic_meta(uc: &mut Uc, d: u64, args: Vec<u64>) -> u64 {
         (16u64, 8u64)
     } else if name.contains("_ShapeViewVMn") && sa.len() == 2 {
         (align_up(sa[0].0, sa[1].1) + sa[1].0 + 2, sa[0].1.max(sa[1].1))
+    } else if name.contains("22PlaceholderContentViewVMn") {
+        (0u64, 1u64)
     } else if let Some(sz) = real_leaf_size(&name) {
         (sz, 8u64)
     } else if name.contains("SubscriptionViewVMn") && sa.len() == 2 {
@@ -2022,6 +2026,11 @@ fn restart_root(uc: &mut Uc) -> Action {
     h.env_objs.clear();
     h.pickers.clear();
     h.foreach_tags.clear();
+    h.anim_occ.clear();
+    h.appear_occ.clear();
+    h.anim_scopes.clear();
+    h.anim_placeholders.clear();
+    h.anim_body_eval = None;
     h.view_stack.push((a.content_meta, a.root_buf, 0));
     eval_next(uc)
 }
@@ -2133,7 +2142,21 @@ pub fn make_swift_string(uc: &mut Uc, s: &str) -> (u64, u64) {
     (b.len() as u64 | (ascii << 56), 0x8000_0000_0000_0000 | (p - 0x20))
 }
 
+fn fire_appears(uc: &mut Uc) -> Action {
+    let next = {
+        let h = uc.get_data_mut();
+        if h.pending_appears.is_empty() { None } else { Some(h.pending_appears.remove(0)) }
+    };
+    match next {
+        Some((f, c)) => Action::Call { target: f, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(fire_appears) },
+        None => restart_root(uc),
+    }
+}
+
 pub fn finish_walk(uc: &mut Uc) -> Action {
+    if !uc.get_data().pending_appears.is_empty() {
+        return fire_appears(uc);
+    }
     if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] fin de parcours pos={} n={} items={}", h.event_pos, h.events.len(), h.ui_items.len()); }
     let h = uc.get_data_mut();
     if h.event_pos >= h.events.len() { return Action::Void; }
@@ -2176,8 +2199,14 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             after_tap(uc)
         }
         crate::ui::Event::Tick(ms) => {
-            uc.get_data_mut().now_ns += ms * 1_000_000;
-            fire_timers(uc)
+            let h = uc.get_data_mut();
+            h.now_ns += ms * 1_000_000;
+            h.horloge_anim += ms as f64 / 1000.0;
+            let anim = h.a_animations_actives();
+            let a_minuteries = h.timers.iter().any(|t| t.0 <= h.now_ns);
+            if a_minuteries { fire_timers(uc) }
+            else if anim { restart_root(uc) }
+            else { Action::Void }
         }
         crate::ui::Event::Type(k, text) => {
             let fs = leaf_nodes(uc, "TextField");
@@ -2248,9 +2277,65 @@ fn foreach_next(uc: &mut Uc) -> Action {
     eval_next(uc)
 }
 
+const ANIM_SCOPE_POP_META: u64 = 0x1_ffff_0001;
+const ANIM_VALUE_POP_META: u64 = 0x1_ffff_0002;
+
+fn apres_anim_body(uc: &mut Uc) -> Action {
+    let Some((v_meta, v_out, self_meta, self_buf, anim_id, depth)) = uc.get_data_mut().anim_body_eval.take() else { return eval_next(uc) };
+    let spec = uc.get_data().animations.get(&anim_id).copied();
+    let h = uc.get_data_mut();
+    h.anim_scopes.push(spec);
+    h.anim_placeholders.push((self_meta, self_buf));
+    h.view_stack.push((ANIM_SCOPE_POP_META, 0, depth));
+    h.view_stack.push((v_meta, v_out, depth));
+    eval_next(uc)
+}
+
+fn interpoler_effet(uc: &mut Uc, kind: &'static str, cible: [f64; 2]) -> [f64; 2] {
+    let h = uc.get_data_mut();
+    let occ = *h.anim_occ.entry(kind).or_insert(0);
+    h.anim_occ.insert(kind, occ + 1);
+    let cle = (kind, occ);
+    let now = h.horloge_anim;
+    let spec_active = h.anim_scopes.iter().rev().flatten().next().copied().or(h.derniere_animation);
+    let etat = h.anim_etats.entry(cle).or_insert(crate::ui::EtatAnime {
+        debut: cible,
+        cible,
+        t_debut: now,
+        spec: None,
+    });
+    if (cible[0] - etat.cible[0]).abs() > 1e-4 || (cible[1] - etat.cible[1]).abs() > 1e-4 {
+        let courant = etat.valeur_a(now);
+        if let Some(spec) = spec_active {
+            etat.debut = courant;
+            etat.cible = cible;
+            etat.t_debut = now;
+            etat.spec = Some(spec);
+        } else {
+            etat.debut = cible;
+            etat.cible = cible;
+            etat.t_debut = now;
+            etat.spec = None;
+        }
+    }
+    etat.valeur_a(now)
+}
+
 fn eval_next(uc: &mut Uc) -> Action {
     loop {
-        let Some((meta, ptr, mut depth)) = uc.get_data_mut().view_stack.pop() else { return finish_walk(uc) };
+        let Some((meta, ptr, mut depth)) = uc.get_data_mut().view_stack.pop() else {
+            uc.get_data_mut().derniere_animation = None;
+            return finish_walk(uc);
+        };
+        if meta == ANIM_SCOPE_POP_META {
+            uc.get_data_mut().anim_scopes.pop();
+            uc.get_data_mut().anim_placeholders.pop();
+            continue;
+        }
+        if meta == ANIM_VALUE_POP_META {
+            uc.get_data_mut().anim_scopes.pop();
+            continue;
+        }
         if depth > 400 { continue; }
         if let Some(tag) = uc.get_data_mut().foreach_tags.remove(&ptr) {
             uc.get_data_mut().ui_items.push((depth, crate::ui::UiItem::Mod(format!("tag:{tag}"))));
@@ -2411,6 +2496,12 @@ fn eval_next(uc: &mut Uc) -> Action {
                 uc.get_data_mut().view_stack.push((chosen, ptr, depth + 1));
                 continue;
             }
+            if dn.contains("22PlaceholderContentViewVMn") {
+                if let Some(&(sm, sb)) = uc.get_data().anim_placeholders.last() {
+                    uc.get_data_mut().view_stack.push((sm, sb, depth));
+                }
+                continue;
+            }
             if dn.contains("QOMQ") && !args.is_empty() {
                 if let Ok(v) = std::env::var("IPART_SCAN") {
                     if let Ok(val) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
@@ -2435,6 +2526,30 @@ fn eval_next(uc: &mut Uc) -> Action {
                 if std::env::var("IPART_EV").is_ok() { let isn = uc.get_data_mut().nodes.get(&w0).map(|n| format!("{} {}", n.kind, n.text)); let mut d = [0u8; 24]; uc.mem_read(ptr, &mut d).ok(); eprintln!("[qomq] {short} ptr={ptr:#x} w0={w0:#x} node={isn:?} {d:02x?}"); }
                 let tail = align_up(size_of_meta(uc, args[0]), 8);
                 let wt = rd_u64(uc, ptr + tail);
+                if let Some(nd) = uc.get_data().nodes.get(&wt).cloned() {
+                    if nd.kind == "AnimBody" && nd.aux.len() >= 5 && in_app(uc, nd.aux[1]) {
+                        let (anim_id, body_fn, body_ctx, self_meta, v_meta) = (nd.aux[0], nd.aux[1], nd.aux[2], nd.aux[3], nd.aux[4]);
+                        let s_meta = if self_meta > 0x2_0000_0000 { self_meta } else { args[0] };
+                        let r_meta = if v_meta > 0x2_0000_0000 { v_meta } else if args.len() > 1 { args[1] } else { 0 };
+                        if r_meta > 0x2_0000_0000 {
+                            let ssz = size_of_meta(uc, s_meta).clamp(8, 65536) as usize;
+                            let mut sb = vec![0u8; ssz];
+                            uc.mem_read(ptr, &mut sb).ok();
+                            let self_buf = alloc(uc, ssz as u64 + 16, 16);
+                            uc.mem_write(self_buf, &sb).ok();
+                            let vsz = size_of_meta(uc, r_meta).clamp(16, 65536);
+                            let v_out = alloc(uc, vsz + 64, 16);
+                            uc.get_data_mut().anim_body_eval = Some((r_meta, v_out, s_meta, self_buf, anim_id, depth));
+                            return Action::Call { target: body_fn, args: [self_buf, 0, 0, 0, 0, 0], x8: v_out, x20: body_ctx, then: Some(apres_anim_body) };
+                        }
+                    } else if nd.kind == "AnimValue" && !nd.aux.is_empty() {
+                        let spec = uc.get_data().animations.get(&nd.aux[0]).copied();
+                        uc.get_data_mut().anim_scopes.push(spec);
+                        uc.get_data_mut().view_stack.push((ANIM_VALUE_POP_META, 0, depth));
+                        uc.get_data_mut().view_stack.push((args[0], ptr, depth + 1));
+                        continue;
+                    }
+                }
                 let tagged = uc.get_data().nodes.get(&wt).filter(|n| n.kind == "ModTag").map(|n| (n.text.clone(), ptr));
                 let inner = tagged.or_else(|| uc.get_data().nodes.get(&w0).filter(|n| n.kind == "Mod").map(|n| (n.text.clone(), n.aux[0])));
                 let (mname, inner_ptr) = inner.unwrap_or((short.to_string(), ptr));
@@ -2519,9 +2634,13 @@ fn eval_next(uc: &mut Uc) -> Action {
                     let mo = rd_u32(uc, meta + 0x24) as u64;
                     let (f, c) = (rd_u64(uc, ptr + mo), rd_u64(uc, ptr + mo + 8));
                     if std::env::var("IPART_EV").is_ok() { eprintln!("[appear] f={f:#x} c={c:#x}"); }
-                    if in_app(uc, f) && uc.get_data_mut().appeared.insert((f, 0)) {
-                        uc.get_data_mut().view_stack.clear();
-                        return Action::Call { target: f, args: [0, 0, 0, 0, 0, 0], x8: 0, x20: c, then: Some(|uc| restart_root(uc)) };
+                    if in_app(uc, f) {
+                        let h = uc.get_data_mut();
+                        let occ = *h.appear_occ.entry(f).or_insert(0);
+                        h.appear_occ.insert(f, occ + 1);
+                        if h.appeared.insert((f, occ)) {
+                            h.pending_appears.push((f, c));
+                        }
                     }
                 }
                 if mn.contains("_TaskModifierVMn") || mn.contains("_TaskModifier2VMn") || mn.contains("_TaskValueModifierVMn") || mn.contains("_TaskValueModifier2VMn") {
@@ -2618,6 +2737,25 @@ fn eval_next(uc: &mut Uc) -> Action {
                         } else {
                             crate::ui::UiItem::Mod(mn.clone())
                         }
+                    } else if base_mn.contains("_OffsetEffectVMn") {
+                        let dx = f64::from_bits(rd_u64(uc, ptr + mo));
+                        let dy = f64::from_bits(rd_u64(uc, ptr + mo + 8));
+                        let dx = if dx.is_finite() && dx.abs() < 10000.0 { dx } else { 0.0 };
+                        let dy = if dy.is_finite() && dy.abs() < 10000.0 { dy } else { 0.0 };
+                        let [idx, idy] = interpoler_effet(uc, "offset", [dx, dy]);
+                        crate::ui::UiItem::Mod(format!("offset={idx:.2},{idy:.2}"))
+                    } else if base_mn.contains("_OpacityEffectVMn") {
+                        let a = f64::from_bits(rd_u64(uc, ptr + mo));
+                        let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 1.0 };
+                        let [ia, _] = interpoler_effet(uc, "opacity", [a, 0.0]);
+                        crate::ui::UiItem::Mod(format!("opacity={:.3}", ia.clamp(0.0, 1.0)))
+                    } else if base_mn.contains("_ScaleEffectVMn") {
+                        let sx = f64::from_bits(rd_u64(uc, ptr + mo));
+                        let sy = f64::from_bits(rd_u64(uc, ptr + mo + 8));
+                        let sx = if sx.is_finite() && (0.01..10.0).contains(&sx) { sx } else { 1.0 };
+                        let sy = if sy.is_finite() && (0.01..10.0).contains(&sy) { sy } else { 1.0 };
+                        let [isx, isy] = interpoler_effet(uc, "scale", [sx, sy]);
+                        crate::ui::UiItem::Mod(format!("scale={isx:.3},{isy:.3}"))
                     } else if base_mn.contains("_ClipEffectVMn") && margs.len() == 1 {
                         let r = rayon_de_forme(uc, margs[0], ptr + mo);
                         crate::ui::UiItem::Mod(format!("clip={r:.2}"))
@@ -2863,7 +3001,7 @@ fn geo_done(uc: &mut Uc) -> Action {
 
 fn swiftui_generic_arity(name: &str) -> Option<u32> {
     if name.contains("7SwiftUI15NavigationStackVMa") || name.contains("7SwiftUI15ModifiedContentVMa") { Some(2) }
-    else if name.contains("7SwiftUI18_TaskValueModifierVMa") || name.contains("7SwiftUI19_TaskValueModifier2VMa") { Some(1) }
+    else if name.contains("7SwiftUI18_TaskValueModifierVMa") || name.contains("7SwiftUI19_TaskValueModifier2VMa") || name.contains("7SwiftUI22PlaceholderContentViewVMa") { Some(1) }
     else { None }
 }
 
