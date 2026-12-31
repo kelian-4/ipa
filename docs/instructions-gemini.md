@@ -37,3 +37,9 @@ Depuis le retrait de `setAnimationsEnabled:NO`, l'éditeur reste en `appearing` 
 - Le tableau de `docs/etat-apps.md` se régénère avec `tools/mesure`, il ne s'édite pas à la main.
 - Zéro avertissement, pas de commentaires dans le code, un test par comportement.
 - Pousse sur `gemini` seulement, et complète `docs/journal-gemini.md`.
+
+## Mise à jour du 31 décembre
+
+- Accepté et fusionné dans `dev` : les six symboles, le `Canvas`, l'horloge et les `CADisplayLink` des fils secondaires, le `Picker` segmenté.
+- Restent : la saisie dans Notes (priorité 1, pas encore traitée), `.task`, les images intermédiaires des animations.
+- `safari` est fusionnée dans `dev` : repars de `origin/dev`. La réserve sur `native.rs` et `mig.rs` est levée, garde des changements ciblés.
