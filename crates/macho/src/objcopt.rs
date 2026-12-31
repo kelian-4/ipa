@@ -3,6 +3,7 @@ use crate::dyldcache::{Cache, CacheError};
 pub struct SelectorTable {
     addr: u64,
     cap: u32,
+    occupied: u32,
     shift: u32,
     mask: u32,
     salt: u64,
@@ -58,6 +59,7 @@ impl SelectorTable {
     pub fn open(cache: &Cache, addr: u64) -> Result<Self, CacheError> {
         let h = cache.read_range(addr, 32 + 1024)?;
         let cap = u32_at(&h, 4);
+        let occupied = u32_at(&h, 8);
         let shift = u32_at(&h, 12);
         let mask = u32_at(&h, 16);
         let salt = u64::from_le_bytes(h[24..32].try_into().unwrap());
@@ -66,7 +68,7 @@ impl SelectorTable {
             *s = u32_at(&h, 32 + 4 * i);
         }
         let tab = cache.read_range(addr + 32 + 1024, mask as usize + 1)?;
-        Ok(SelectorTable { addr, cap, shift, mask, salt, scramble, tab })
+        Ok(SelectorTable { addr, cap, occupied, shift, mask, salt, scramble, tab })
     }
 
     pub fn lookup(&self, cache: &Cache, name: &[u8]) -> Option<u64> {
@@ -76,6 +78,10 @@ impl SelectorTable {
     pub fn payload_start(&self) -> u64 {
         let end = self.addr + 32 + 1024 + self.mask as u64 + 1 + self.cap as u64 * 5;
         (end + 7) & !7
+    }
+
+    pub fn occupied(&self) -> u32 {
+        self.occupied
     }
 
     pub fn capacity(&self) -> u32 {

@@ -2,6 +2,8 @@ use crate::native::{Nu, HEAP_BASE, PAGE};
 use unicorn_engine::unicorn_const::Prot;
 use unicorn_engine::RegisterARM64 as R;
 
+pub const PID_DE_L_APP: u64 = 100;
+
 pub const MMAP_BASE: u64 = 0x9_0000_0000;
 const ENOSYS: u64 = 78;
 const PORT_TASK: u64 = 0x103;
@@ -258,7 +260,7 @@ pub fn svc(uc: &mut Nu<'_>) {
         return;
     }
     match n {
-        20 => done(uc, 100),
+        20 => done(uc, PID_DE_L_APP),
         24 | 25 | 43 | 47 => done(uc, 501),
         75 => {
             let (adresse, longueur, conseil) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));

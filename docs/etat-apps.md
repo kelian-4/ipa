@@ -161,3 +161,10 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Les cinq onglets se parcourent sans import manquant ; New, Home et Search restent sur leurs squelettes.
 - `onAppear` exécute son action une fois.
 - Restes : `.task` n'est pas exécuté (les chargements qu'il lance n'ont pas lieu) ; le `Picker` segmenté met toujours en évidence son premier segment et ne répond pas au toucher ; `FocusState` vaut toujours « sans focus » ; `trimmingCharacters` ne connaît que `whitespacesAndNewlines` ; les composantes de `Calendar` sont en UTC ; les animations font avancer l'horloge mais aucune image intermédiaire n'est dessinée.
+
+## Safari, état au 31 décembre 2026 (iPhone 11, `native-app`)
+
+- Safari s'affiche : page de démarrage, barre d'onglets en haut et barre d'adresse (capture produite par le mode natif).
+- Non vérifié : toucher, saisie d'une adresse, chargement d'une page web (aucun processus WebContent ni réseau).
+- Ajouts génériques du moteur : conteneur de données du processus, chargement d'images à l'exécution (`dlopen`), `TASK_DYLD_INFO`, nombre de classes du cache fourni à objc, attentes à durée limitée qui dorment jusqu'à leur échéance virtuelle.
+- Service absent : un envoi XPC asynchrone avec réponse reçoit l'erreur « connexion invalide » dans son bloc de réponse.

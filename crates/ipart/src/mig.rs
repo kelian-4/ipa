@@ -67,10 +67,16 @@ fn creer_une_entree(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
     reponse_entree_memoire(req, port, taille)
 }
 
+const TASK_DYLD_INFO: u32 = 17;
+
 pub fn handle(uc: &mut Nu<'_>, req: &[u8]) -> Vec<u8> {
     let id = rd32(req, 20);
     if id == CREER_UNE_ENTREE_MEMOIRE {
         return creer_une_entree(uc, req);
+    }
+    if id == 3405 && rd32(req, 32) == TASK_DYLD_INFO {
+        let adresse = crate::native::infos_dyld(uc);
+        return reply(req, 0, &reponse_dyld_info(adresse));
     }
     if id == 3418 {
         let hote = uc.get_data_mut();
@@ -155,6 +161,14 @@ pub fn msg2(uc: &mut Nu<'_>, data: u64) -> u64 {
     0
 }
 
+fn reponse_dyld_info(adresse: u64) -> Vec<u8> {
+    let mut o = 5u32.to_le_bytes().to_vec();
+    o.extend_from_slice(&adresse.to_le_bytes());
+    o.extend_from_slice(&crate::native::TAILLE_INFOS_DYLD.to_le_bytes());
+    o.extend_from_slice(&1u32.to_le_bytes());
+    o
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +199,14 @@ mod tests {
         assert_eq!(rd32(&rep, 32), 0);
         assert_eq!(rd32(&rep, 36), 8);
         assert_eq!(rd32(&rep, 36 + 4 + 5 * 4), 100);
+    }
+
+    #[test]
+    fn la_reponse_dyld_info_donne_adresse_taille_et_format_64() {
+        let o = reponse_dyld_info(0x1234);
+        assert_eq!(rd32(&o, 0), 5);
+        assert_eq!(rd32(&o, 4), 0x1234);
+        assert_eq!(rd32(&o, 20), 1);
     }
 
     #[test]

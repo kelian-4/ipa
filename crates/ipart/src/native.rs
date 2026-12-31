@@ -42,6 +42,11 @@ pub struct NativeHost {
     pub hooks: HashMap<u64, usize>,
     pub cur_hook: usize,
     pub dyld_images: Vec<u64>,
+    pub infos_dyld: Option<u64>,
+    pub chargements: Vec<Chargement>,
+    pub reponses_xpc: Vec<ReponseXpc>,
+    pub objc_mapped: u64,
+    pub args_init: [u64; 5],
     pub exe: Option<Exe>,
     pub app_mode: bool,
     pub initialized: Vec<u64>,
@@ -209,7 +214,7 @@ pub fn header(cache: &Cache, addr: u64) -> Result<Vec<u8>, Box<dyn std::error::E
 
 pub fn new(cache: Cache) -> Result<Nu<'static>, Box<dyn std::error::Error>> {
     let variant_slots = load_variant_slots(&cache);
-    let host = NativeHost { entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), semaphores: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), horloge: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], prochain_fil: 1, courant: 0, reprise_stub: 0, travailleur: 0, demarrage_fil: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
+    let host = NativeHost { reponses_xpc: vec![], chargements: vec![], objc_mapped: 0, args_init: [0; 5], infos_dyld: None, entrees_memoire: Default::default(), cache, heap_next: HEAP_BASE, faults: vec![], log: std::env::var("IPART_NATIVE_LOG").is_ok(), ring: Default::default(), mmap_next: crate::kernel::MMAP_BASE, next_port: 0x1303, ports: Default::default(), semaphores: Default::default(), au_repos: false, zones_libres: vec![], boucles: Default::default(), poignee_processus: 0, identite_processus: 0, ecran: Default::default(), horloge: Default::default(), appareil: Default::default(), ticks: 0x1000_0000, mig_unknown: vec![], unknown: vec![], hooks: HashMap::new(), cur_hook: 0, dyld_images: vec![], exe: None, app_mode: false, initialized: vec![], objc_init: 0, objc_infos: HashMap::new(), cb_queue: vec![], cb_ret: 0, prog_header: 0, selectors: None, class_tables: [None, None], mapped_chunks: Default::default(), vfs: crate::vfs::Vfs::new(None), exe_guest: String::new(), demandes: vec![], fils: vec![], prochain_fil: 1, courant: 0, reprise_stub: 0, travailleur: 0, demarrage_fil: 0, plages_images: vec![], imp_next: 0, exception_en_attente: 0, imp_retour: 0, imp_pile: vec![], variant_slots, svc_count: 0, backing: vec![], cb_stub: 0, handlers: vec![], segs: vec![], tls: HashMap::new(), tls_blocks: HashMap::new() };
     let mut uc = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, host)?;
     uc.ctl_set_cpu_model(unicorn_engine::Arm64CpuModel::MAX as i32)?;
     map_backed(&mut uc, STACK_TOP - STACK_SIZE, STACK_SIZE, Prot::READ | Prot::WRITE)?;
@@ -509,6 +514,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
     }
     installer_planificateur(&mut uc);
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "__container_init", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libsystem_sandbox.dylib", "_sandbox_container_path_for_pid", conteneur_du_processus);
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_create_or_lookup_app_group_path_by_app_group_identifier", |uc| chemin_conteneur(uc, "/private/var/mobile/Containers/Shared/AppGroup"));
     interpose(&mut uc, "/usr/lib/system/libsystem_containermanager.dylib", "_container_system_group_path_for_identifier", |uc| chemin_conteneur(uc, "/private/var/containers/Shared/SystemGroup"));
     interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_user_sessions_enabled", |uc| ret_const(uc, 0));
@@ -577,7 +583,7 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
         interpose(&mut uc, "/usr/lib/system/libxpc.dylib", nom, |uc| ret_const(uc, 1102));
     }
     interpose(&mut uc, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", "_BKSDisplayServicesStart", |uc| ret_const(uc, 0));
-    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply", |uc| ret_const(uc, 0));
+    interpose(&mut uc, "/usr/lib/system/libxpc.dylib", "_xpc_connection_send_message_with_reply", xpc_reponse_invalide);
     for name in ["_notify_cancel", "_notify_suspend", "_notify_resume", "_notify_set_options"] {
         interpose(&mut uc, "/usr/lib/system/libsystem_notify.dylib", name, |uc| ret_const(uc, 0));
     }
@@ -703,9 +709,22 @@ pub fn run(cache_main: &Path, image: &str, app: Option<&Path>) -> Result<(), Box
                 println!("[dump] {a:#x}: {}", mots.join(" "));
             }
         }
-        if !ok { print_stack(uc); }
+        if !ok {
+            print_stack(uc);
+            if std::env::var_os("IPART_NATIVE_ATTENTES").is_some() {
+                let fils: Vec<(usize, Option<u64>)> = uc.get_data().fils.iter().enumerate().filter(|(_, f)| !f.fini).map(|(i, f)| (i, f.bloque)).collect();
+                println!("[fils] courant={}", uc.get_data().courant);
+                for (i, attente) in fils {
+                    println!("[attente] fil {i} sur {attente:x?}");
+                    if i != uc.get_data().courant {
+                        decrire_attente(uc, i);
+                    }
+                }
+            }
+        }
         Ok(ok)
     };
+    uc.get_data_mut().args_init = [1, argv, envp, apple, PROGVARS];
     if app.is_none() {
         for off in offs {
             call(&mut uc, img.addr + off, "")?;
@@ -1119,7 +1138,98 @@ fn dlopen_nu(uc: &mut Nu<'_>) -> Option<u64> {
     if uc.get_data().log {
         eprintln!("[dlopen] {chemin} -> {}", match (adresse, charge) { (Some(_), true) => "déjà chargée", (Some(_), false) => "dans le cache, non initialisée", _ => "absente" });
     }
-    ret_const(uc, adresse.unwrap_or(0))
+    match adresse {
+        Some(a) if !charge => charger_a_l_execution(uc, &chemin, a),
+        _ => ret_const(uc, adresse.unwrap_or(0)),
+    }
+}
+
+pub struct Chargement {
+    fil: usize,
+    etapes: std::collections::VecDeque<(u64, [u64; 5])>,
+    retour: u64,
+    poignee: u64,
+}
+
+fn images_a_charger(fermeture: &[u64], deja: &[u64]) -> Vec<u64> {
+    fermeture.iter().copied().filter(|a| !deja.contains(a)).collect()
+}
+
+const PAGE_DE_SUITE: u64 = 0x500;
+
+fn charger_a_l_execution(uc: &mut Nu<'_>, chemin: &str, poignee: u64) -> Option<u64> {
+    let images = images_a_charger(&closure(uc, chemin), &uc.get_data().dyld_images);
+    uc.get_data_mut().dyld_images.extend(images.iter().copied());
+    uc.get_data_mut().infos_dyld = None;
+    let mut etapes = std::collections::VecDeque::new();
+    let objc: Vec<u64> = images.iter().copied().filter(|a| has_objc_info(uc, *a)).collect();
+    let (mapped, init) = (uc.get_data().objc_mapped, uc.get_data().objc_init);
+    if mapped != 0 && !objc.is_empty() {
+        let infos = heap_alloc(uc, 32 * objc.len() as u64);
+        for (i, a) in objc.iter().enumerate() {
+            let chemin = chemin_d_image(uc, *a);
+            let chemin = chaine_dans_le_tas(uc, &chemin);
+            let mut entree = [0u8; 32];
+            entree[..8].copy_from_slice(&a.to_le_bytes());
+            entree[8..16].copy_from_slice(&chemin.to_le_bytes());
+            entree[24..28].copy_from_slice(&1u32.to_le_bytes());
+            uc.mem_write(infos + 32 * i as u64, &entree).ok();
+            uc.get_data_mut().objc_infos.insert(*a, infos + 32 * i as u64);
+        }
+        let bloc = objc_mutable_block(uc);
+        etapes.push_back((mapped, [objc.len() as u64, infos, bloc, 0, 0]));
+    }
+    let arguments = uc.get_data().args_init;
+    for a in &images {
+        if let (true, Some(info)) = (init != 0, uc.get_data().objc_infos.get(a).copied()) {
+            etapes.push_back((init, [info, 0, 0, 0, 0]));
+        }
+        for f in image_inits(uc, *a) {
+            etapes.push_back((f, arguments));
+        }
+        uc.get_data_mut().initialized.push(*a);
+    }
+    if uc.get_data().log {
+        eprintln!("[dlopen] {chemin} : {} images chargées, {} étapes", images.len(), etapes.len());
+    }
+    let retour = uc.reg_read(R::LR).unwrap_or(0);
+    let fil = uc.get_data().courant;
+    uc.get_data_mut().chargements.push(Chargement { fil, etapes, retour, poignee });
+    etape_de_chargement(uc)
+}
+
+fn souche(uc: &mut Nu<'_>, decalage: u64, nom: &str, suite: fn(&mut Nu<'_>) -> Option<u64>) -> u64 {
+    let adresse = STUB_PAGE + decalage;
+    if map_backed(uc, STUB_PAGE, PAGE, Prot::ALL).is_err() { uc.mem_protect(STUB_PAGE, PAGE, Prot::ALL).ok(); }
+    let rang = match uc.get_data().handlers.iter().position(|h| h.0 == nom) {
+        Some(i) => i,
+        None => {
+            uc.get_data_mut().handlers.push((nom.into(), suite));
+            uc.get_data().handlers.len() - 1
+        }
+    };
+    uc.mem_write(adresse, &(0xd400_0001u32 | ((0x7000 + rang as u32) << 5)).to_le_bytes()).ok();
+    adresse
+}
+
+fn etape_de_chargement(uc: &mut Nu<'_>) -> Option<u64> {
+    let fil = uc.get_data().courant;
+    let rang = uc.get_data().chargements.iter().rposition(|c| c.fil == fil)?;
+    match uc.get_data_mut().chargements[rang].etapes.pop_front() {
+        Some((fonction, arguments)) => {
+            for (r, v) in [R::X0, R::X1, R::X2, R::X3, R::X4].into_iter().zip(arguments) {
+                uc.reg_write(r, v).ok();
+            }
+            let suite = souche(uc, PAGE_DE_SUITE, "suite-chargement", etape_de_chargement);
+            uc.reg_write(R::LR, suite).ok();
+            Some(fonction)
+        }
+        None => {
+            let fini = uc.get_data_mut().chargements.remove(rang);
+            uc.reg_write(R::X0, fini.poignee).ok();
+            Some(fini.retour)
+        }
+    }
 }
 
 fn dlsym_nu(uc: &mut Nu<'_>) -> Option<u64> {
@@ -1234,9 +1344,94 @@ fn xpc_connexion_invalide(uc: &mut Nu<'_>) -> Option<u64> {
     ret_const(uc, erreur)
 }
 
+pub struct ReponseXpc {
+    fil: usize,
+    retour: u64,
+    file: u64,
+    bloc: Option<u64>,
+}
+
+const SUITE_DE_REPONSE: u64 = 0x510;
+const APPEL_DE_REPONSE: u64 = 0x520;
+
+fn code_d_appel_de_reponse(erreur: u64) -> [u8; 20] {
+    let mut code = [0u8; 20];
+    for (i, mot) in [0x5800_0061u32, 0xF940_0810, 0xD61F_0200].into_iter().enumerate() {
+        code[i * 4..i * 4 + 4].copy_from_slice(&mot.to_le_bytes());
+    }
+    code[12..20].copy_from_slice(&erreur.to_le_bytes());
+    code
+}
+
+fn xpc_reponse_invalide(uc: &mut Nu<'_>) -> Option<u64> {
+    let file = uc.reg_read(R::X2).unwrap_or(0);
+    let gestionnaire = uc.reg_read(R::X3).unwrap_or(0);
+    if gestionnaire == 0 {
+        return None;
+    }
+    let copie = uc.get_data().cache.find_export("/usr/lib/system/libsystem_blocks.dylib", "__Block_copy")?;
+    let retour = uc.reg_read(R::LR).unwrap_or(0);
+    let fil = uc.get_data().courant;
+    uc.get_data_mut().reponses_xpc.push(ReponseXpc { fil, retour, file, bloc: None });
+    let suite = souche(uc, SUITE_DE_REPONSE, "suite-reponse-xpc", suite_de_reponse);
+    uc.reg_write(R::X0, gestionnaire).ok();
+    uc.reg_write(R::LR, suite).ok();
+    Some(copie)
+}
+
+fn suite_de_reponse(uc: &mut Nu<'_>) -> Option<u64> {
+    let resultat = uc.reg_read(R::X0).unwrap_or(0);
+    let fil = uc.get_data().courant;
+    let rang = uc.get_data().reponses_xpc.iter().rposition(|r| r.fil == fil)?;
+    let attente = &mut uc.get_data_mut().reponses_xpc[rang];
+    match attente.bloc {
+        None => attente.bloc = Some(resultat),
+        Some(_) => attente.file = resultat,
+    }
+    let dispatch = "/usr/lib/system/libdispatch.dylib";
+    if attente.file == 0 {
+        let globale = uc.get_data().cache.find_export(dispatch, "_dispatch_get_global_queue")?;
+        uc.reg_write(R::X0, 0).ok();
+        uc.reg_write(R::X1, 0).ok();
+        let suite = souche(uc, SUITE_DE_REPONSE, "suite-reponse-xpc", suite_de_reponse);
+        uc.reg_write(R::LR, suite).ok();
+        return Some(globale);
+    }
+    let prete = uc.get_data_mut().reponses_xpc.remove(rang);
+    let erreur = uc.get_data().cache.find_export("/usr/lib/system/libxpc.dylib", "__xpc_error_connection_invalid")?;
+    let envoyer = uc.get_data().cache.find_export(dispatch, "_dispatch_async_f")?;
+    let appel = STUB_PAGE + APPEL_DE_REPONSE;
+    uc.mem_write(appel, &code_d_appel_de_reponse(erreur)).ok();
+    for (r, v) in [(R::X0, prete.file), (R::X1, prete.bloc?), (R::X2, appel), (R::LR, prete.retour)] {
+        uc.reg_write(r, v).ok();
+    }
+    Some(envoyer)
+}
+
 fn chemin_groupe(racine: &str, identifiant: &str) -> String {
     let empreinte = identifiant.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     format!("{racine}/{:08X}-0000-4000-8000-{:012X}", (empreinte >> 32) as u32, empreinte & 0xffff_ffff_ffff)
+}
+
+const CONTENEUR_DE_L_APP: &str = "/var/mobile/Containers/Data/Application/00000000-0000-4000-8000-000000000001";
+
+fn reponse_conteneur(pid: u64, taille: u64) -> Option<Vec<u8>> {
+    if pid != crate::kernel::PID_DE_L_APP || taille <= CONTENEUR_DE_L_APP.len() as u64 {
+        return None;
+    }
+    Some([CONTENEUR_DE_L_APP.as_bytes(), &[0]].concat())
+}
+
+fn conteneur_du_processus(uc: &mut Nu<'_>) -> Option<u64> {
+    let pid = uc.reg_read(R::X0).unwrap_or(0);
+    let tampon = uc.reg_read(R::X1).unwrap_or(0);
+    let taille = uc.reg_read(R::X2).unwrap_or(0);
+    let echec = u64::from(u32::MAX);
+    let resultat = match reponse_conteneur(pid, taille) {
+        Some(octets) if uc.mem_write(tampon, &octets).is_ok() => 0,
+        _ => echec,
+    };
+    ret_const(uc, resultat)
 }
 
 fn chemin_conteneur(uc: &mut Nu<'_>, racine: &str) -> Option<u64> {
@@ -1323,14 +1518,24 @@ fn objc_image_header(uc: &Nu<'_>, idx: u64) -> Option<u64> {
     Some(e.wrapping_add(off as u64))
 }
 
-fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
-    let (name_ptr, block) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
-    let name = read_cstr(uc, name_ptr);
+fn table_objc<'a>(uc: &'a mut Nu<'_>, which: usize) -> Option<&'a macho::objcopt::SelectorTable> {
     if uc.get_data().class_tables[which].is_none() {
         let a = objc_opt_field(uc, if which == 0 { 32 } else { 40 });
         let t = macho::objcopt::SelectorTable::open(&uc.get_data().cache, a).ok()?;
         uc.get_data_mut().class_tables[which] = Some(t);
     }
+    uc.get_data().class_tables[which].as_ref()
+}
+
+fn nombre_de_classes(uc: &mut Nu<'_>) -> Option<u64> {
+    let n = table_objc(uc, 0).map_or(0, |t| u64::from(t.occupied()));
+    ret_const(uc, n)
+}
+
+fn for_each_objc(uc: &mut Nu<'_>, which: usize) -> Option<u64> {
+    let (name_ptr, block) = (uc.reg_read(R::X0).unwrap_or(0), uc.reg_read(R::X1).unwrap_or(0));
+    let name = read_cstr(uc, name_ptr);
+    table_objc(uc, which)?;
     let d = uc.get_data();
     let t = d.class_tables[which].as_ref()?;
     let (idx, _) = t.lookup_index(&d.cache, &name)?;
@@ -1421,6 +1626,7 @@ fn objc_callbacks(uc: &mut Nu<'_>) -> Option<u64> {
         if !app || uc.get_data().initialized.contains(a) { queue.push((init, [infos + 32 * i as u64, 0, 0, 0])); }
     }
     uc.get_data_mut().objc_init = init;
+    uc.get_data_mut().objc_mapped = mapped;
     queue.reverse();
     if uc.get_data().log { eprintln!("[objc] {} images notifiées à libobjc", imgs.len()); }
     let stub = STUB_PAGE;
@@ -1503,6 +1709,72 @@ fn dladdr(uc: &mut Nu<'_>) -> Option<u64> {
     ret_const(uc, 1)
 }
 
+pub const TAILLE_INFOS_DYLD: u64 = 192;
+const VERSION_INFOS_DYLD: u32 = 17;
+const TAILLE_INFO_IMAGE: u64 = 24;
+
+pub struct InfosDyld {
+    pub nombre: u32,
+    pub tableau: u64,
+    pub executable: u64,
+    pub soi_meme: u64,
+    pub base_du_cache: u64,
+    pub uuid_du_cache: [u8; 16],
+}
+
+impl InfosDyld {
+    pub fn octets(&self) -> [u8; TAILLE_INFOS_DYLD as usize] {
+        let mut o = [0u8; TAILLE_INFOS_DYLD as usize];
+        o[0..4].copy_from_slice(&VERSION_INFOS_DYLD.to_le_bytes());
+        o[4..8].copy_from_slice(&self.nombre.to_le_bytes());
+        o[8..16].copy_from_slice(&self.tableau.to_le_bytes());
+        o[25] = 1;
+        o[32..40].copy_from_slice(&self.executable.to_le_bytes());
+        o[104..112].copy_from_slice(&self.soi_meme.to_le_bytes());
+        o[112..120].copy_from_slice(&u64::from(self.nombre).to_le_bytes());
+        o[160..176].copy_from_slice(&self.uuid_du_cache);
+        o[176..184].copy_from_slice(&self.base_du_cache.to_le_bytes());
+        o
+    }
+}
+
+fn chemin_d_image(uc: &Nu<'_>, adresse: u64) -> String {
+    uc.get_data().cache.images.iter().find(|x| x.addr == adresse).map(|x| x.path.clone()).unwrap_or_else(|| uc.get_data().exe_guest.clone())
+}
+
+fn chaine_dans_le_tas(uc: &mut Nu<'_>, texte: &str) -> u64 {
+    let p = heap_alloc(uc, texte.len() as u64 + 1);
+    uc.mem_write(p, texte.as_bytes()).ok();
+    uc.mem_write(p + texte.len() as u64, &[0]).ok();
+    p
+}
+
+pub fn infos_dyld(uc: &mut Nu<'_>) -> u64 {
+    if let Some(a) = uc.get_data().infos_dyld {
+        return a;
+    }
+    let executable = uc.get_data().exe.as_ref().map(|e| e.mh);
+    let mut images: Vec<u64> = executable.into_iter().collect();
+    images.extend(uc.get_data().dyld_images.iter().copied().filter(|a| Some(*a) != executable));
+    let tableau = heap_alloc(uc, images.len() as u64 * TAILLE_INFO_IMAGE);
+    for (i, image) in images.iter().enumerate() {
+        let chemin = chemin_d_image(uc, *image);
+        let chemin = chaine_dans_le_tas(uc, &chemin);
+        let mut entree = [0u8; TAILLE_INFO_IMAGE as usize];
+        entree[0..8].copy_from_slice(&image.to_le_bytes());
+        entree[8..16].copy_from_slice(&chemin.to_le_bytes());
+        uc.mem_write(tableau + i as u64 * TAILLE_INFO_IMAGE, &entree).ok();
+    }
+    let base_du_cache = uc.get_data().cache.base();
+    let mut uuid_du_cache = [0u8; 16];
+    uc.mem_read(base_du_cache + 88, &mut uuid_du_cache).ok();
+    let adresse = heap_alloc(uc, TAILLE_INFOS_DYLD);
+    let infos = InfosDyld { nombre: images.len() as u32, tableau, executable: executable.unwrap_or(0), soi_meme: adresse, base_du_cache, uuid_du_cache };
+    uc.mem_write(adresse, &infos.octets()).ok();
+    uc.get_data_mut().infos_dyld = Some(adresse);
+    adresse
+}
+
 pub fn dyld_image_count(uc: &mut Nu<'_>) -> Option<u64> {
     let n = uc.get_data().dyld_images.len() as u64;
     ret_const(uc, n)
@@ -1569,6 +1841,7 @@ pub struct Fil {
     fini: bool,
     boucle: Option<u64>,
     zone: Option<(u64, u64)>,
+    echeance: Option<u64>,
 }
 
 const REGISTRES: [R; 31] = [R::X0, R::X1, R::X2, R::X3, R::X4, R::X5, R::X6, R::X7, R::X8, R::X9, R::X10, R::X11, R::X12, R::X13, R::X14, R::X15, R::X16, R::X17, R::X18, R::X19, R::X20, R::X21, R::X22, R::X23, R::X24, R::X25, R::X26, R::X27, R::X28, R::X29, R::LR];
@@ -1588,7 +1861,7 @@ const PILE_FIL: u64 = 0x20_0000;
 const FILS_MAX: u64 = 400;
 
 fn fil_vide(tsd: u64, fini: bool) -> Fil {
-    Fil { regs: [0; 31], flottants: [0; 8], sp: 0, pc: 0, nzcv: 0, tsd, bloque: None, fini, boucle: None, zone: None }
+    Fil { regs: [0; 31], flottants: [0; 8], sp: 0, pc: 0, nzcv: 0, tsd, bloque: None, fini, boucle: None, zone: None, echeance: None }
 }
 
 fn fils_actifs(fils: &[Fil]) -> u64 {
@@ -1652,6 +1925,7 @@ fn sauver_courant(uc: &mut Nu<'_>) -> Fil {
         fini: false,
         boucle: None,
         zone: None,
+        echeance: None,
     }
 }
 
@@ -1710,7 +1984,7 @@ fn creer_fil(uc: &mut Nu<'_>, priorite: u64) -> Option<Fil> {
     let mut regs = [0u64; 31];
     regs[0] = priorite;
     regs[30] = stub;
-    Some(Fil { regs, flottants: [0; 8], sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)) })
+    Some(Fil { regs, flottants: [0; 8], sp: (pile + PILE_FIL - 0x40) & !0xf, pc: travailleur, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: Some((pile, tsd)), echeance: None })
 }
 
 fn preparer_travailleur(uc: &mut Nu<'_>) -> bool {
@@ -1754,7 +2028,7 @@ pub fn creer_fil_bsd(uc: &mut Nu<'_>, fonction: u64, argument: u64, pile_ou_tail
         let mut regs = [0u64; 31];
         regs[..6].copy_from_slice(&[pthread_arg, port, fonction, argument, 0, drapeaux_demarrage_fil(drapeaux)]);
         regs[30] = stub;
-        let f = Fil { regs, flottants: [0; 8], sp: (pile_ou_taille - 0x40) & !0xf, pc: demarrage, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: None };
+        let f = Fil { regs, flottants: [0; 8], sp: (pile_ou_taille - 0x40) & !0xf, pc: demarrage, nzcv: 0, tsd, bloque: None, fini: false, boucle: None, zone: None, echeance: None };
         placer_fil(&mut uc.get_data_mut().fils, f);
         return Some(pthread_arg);
     }
@@ -1775,6 +2049,37 @@ pub fn identifiant_fil_courant(uc: &Nu<'_>) -> u64 {
 }
 
 fn choisir_suivant(uc: &mut Nu<'_>) -> Option<usize> {
+    choisir_pret(uc).or_else(|| reveiller_dormeur(uc))
+}
+
+fn principal_au_repos(fils: &[Fil]) -> bool {
+    fils.first().is_some_and(|f| f.bloque.is_some_and(|a| a & ATTENTE_MACH != 0))
+}
+
+fn dormeur_le_plus_proche(fils: &[Fil], courant: usize) -> Option<usize> {
+    if principal_au_repos(fils) {
+        return None;
+    }
+    fils.iter()
+        .enumerate()
+        .filter(|(i, f)| *i != courant && !f.fini && f.bloque.is_some_and(|a| a & ATTENTE_COND != 0))
+        .filter_map(|(i, f)| f.echeance.map(|e| (e, i)))
+        .min()
+        .map(|(_, i)| i)
+}
+
+fn reveiller_dormeur(uc: &mut Nu<'_>) -> Option<usize> {
+    let h = uc.get_data_mut();
+    let i = dormeur_le_plus_proche(&h.fils, h.courant)?;
+    let echeance = h.fils[i].echeance.take()?;
+    h.fils[i].bloque = None;
+    h.fils[i].regs[0] = DELAI_DEPASSE;
+    h.ticks = h.ticks.max(echeance);
+    sonner_les_minuteries(uc);
+    Some(i)
+}
+
+fn choisir_pret(uc: &mut Nu<'_>) -> Option<usize> {
     let h = uc.get_data();
     if let Some(i) = fil_suivant_pret(&h.fils, h.courant) {
         return Some(i);
@@ -1932,19 +2237,34 @@ fn issue_d_une_attente_de_condition(un_autre_fil: bool, a_un_delai: bool) -> u64
 
 pub fn psynch_cvwait(uc: &mut Nu<'_>) {
     let cond = uc.reg_read(R::X0).unwrap_or(0);
-    let a_un_delai = uc.reg_read(R::X6).unwrap_or(0) != 0 || uc.reg_read(R::X7).unwrap_or(0) != 0;
+    let (secondes, nanosecondes) = (uc.reg_read(R::X6).unwrap_or(0), uc.reg_read(R::X7).unwrap_or(0));
+    let a_un_delai = secondes != 0 || nanosecondes != 0;
+    let echeance = a_un_delai.then(|| echeance_d_une_attente(uc.get_data().ticks, secondes, nanosecondes));
     initialiser_fils(uc);
+    let courant = uc.get_data().courant;
     let suivant = choisir_suivant(uc);
-    let issue = issue_d_une_attente_de_condition(suivant.is_some(), a_un_delai);
+    let dort_au_repos = suivant.is_none() && a_un_delai && courant != 0 && principal_au_repos(&uc.get_data().fils);
+    let issue = issue_d_une_attente_de_condition(suivant.is_some() || dort_au_repos, a_un_delai);
     crate::kernel::fail(uc, issue);
-    if let Some(vers) = suivant {
-        let attente = if a_un_delai { None } else { Some(ATTENTE_COND | cond) };
-        basculer(uc, vers, attente, false);
+    if let Some(vers) = suivant.or(dort_au_repos.then_some(0)) {
+        basculer(uc, vers, Some(ATTENTE_COND | cond), false);
+        uc.get_data_mut().fils[courant].echeance = echeance;
+        if dort_au_repos {
+            println!("[repos] le fil principal attend un événement, les autres dorment");
+            uc.get_data_mut().au_repos = true;
+            uc.emu_stop().ok();
+        }
     } else if !a_un_delai {
         eprintln!("[fil] interblocage : attente de condition sans autre fil exécutable");
         uc.emu_stop().ok();
     }
 }
+
+fn echeance_d_une_attente(maintenant: u64, secondes: u64, nanosecondes: u64) -> u64 {
+    maintenant.saturating_add(secondes.saturating_mul(TICKS_PAR_SECONDE)).saturating_add(nanosecondes.saturating_mul(TICKS_PAR_SECONDE) / 1_000_000_000)
+}
+
+const TICKS_PAR_SECONDE: u64 = 24_000_000;
 
 fn reveiller_sur_condition(fils: &mut [Fil], cond: u64, tous: bool) -> usize {
     let cible = Some(ATTENTE_COND | cond);
@@ -2383,11 +2703,12 @@ pub fn sections_unwind(uc: &mut Nu<'_>) -> Option<u64> {
 
 pub fn install_dyld(uc: &mut Nu<'_>) {
     let lib = "/usr/lib/system/libdyld.dylib";
-    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 24] = [
+    let specific: [(&str, fn(&mut Nu<'_>) -> Option<u64>); 25] = [
         ("__dyld_find_unwind_sections", sections_unwind),
         ("_dyld_image_path_containing_address", dyld_chemin_image),
         ("_dyld_image_header_containing_address", dyld_en_tete_image),
         ("_dladdr", dladdr_nu),
+        ("__dyld_objc_class_count", nombre_de_classes),
         ("__dyld_for_each_objc_class", |uc| for_each_objc(uc, 0)),
         ("__dyld_for_each_objc_protocol", |uc| for_each_objc(uc, 1)),
         ("__dyld_get_objc_selector", objc_selector),
@@ -2740,5 +3061,91 @@ mod tests_sdk {
             e[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         assert_eq!(version_de_construction(&e), Some((2, 0x001b_0000)));
+    }
+}
+
+#[cfg(test)]
+mod tests_conteneur {
+    use super::{reponse_conteneur, CONTENEUR_DE_L_APP};
+    use crate::kernel::PID_DE_L_APP;
+
+    #[test]
+    fn seul_le_processus_de_l_app_a_un_conteneur() {
+        let reponse = reponse_conteneur(PID_DE_L_APP, 1024).expect("conteneur");
+        assert_eq!(reponse.len(), CONTENEUR_DE_L_APP.len() + 1);
+        assert_eq!(reponse.last(), Some(&0));
+        assert!(reponse_conteneur(PID_DE_L_APP + 1, 1024).is_none());
+        assert!(reponse_conteneur(PID_DE_L_APP, 8).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_infos_dyld {
+    use super::InfosDyld;
+
+    #[test]
+    fn la_structure_suit_la_disposition_de_dyld_images() {
+        let o = InfosDyld { nombre: 3, tableau: 0x1000, executable: 0x2000, soi_meme: 0x3000, base_du_cache: 0x1_8000_0000, uuid_du_cache: [7; 16] }.octets();
+        assert_eq!(u32::from_le_bytes(o[4..8].try_into().unwrap()), 3);
+        assert_eq!(u64::from_le_bytes(o[8..16].try_into().unwrap()), 0x1000);
+        assert_eq!(u64::from_le_bytes(o[104..112].try_into().unwrap()), 0x3000);
+        assert_eq!(u64::from_le_bytes(o[176..184].try_into().unwrap()), 0x1_8000_0000);
+        assert_eq!(o[160..176], [7; 16]);
+    }
+}
+
+#[cfg(test)]
+mod tests_chargement {
+    use super::images_a_charger;
+
+    #[test]
+    fn seules_les_images_absentes_sont_chargees_dans_l_ordre_des_dependances() {
+        assert_eq!(images_a_charger(&[3, 1, 2, 4], &[1, 4]), vec![3, 2]);
+        assert!(images_a_charger(&[1], &[1]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests_reponse_xpc {
+    use super::code_d_appel_de_reponse;
+
+    #[test]
+    fn l_appel_charge_l_erreur_placee_apres_les_instructions() {
+        let code = code_d_appel_de_reponse(0x1122_3344_5566_7788);
+        let premier = u32::from_le_bytes(code[0..4].try_into().unwrap());
+        let decalage = ((premier >> 5) & 0x7_ffff) as usize * 4;
+        assert_eq!(premier & 0x1f, 1);
+        assert_eq!(u64::from_le_bytes(code[decalage..decalage + 8].try_into().unwrap()), 0x1122_3344_5566_7788);
+    }
+}
+
+#[cfg(test)]
+mod tests_attentes_temporisees {
+    use super::*;
+
+    fn dormeur(cond: u64, echeance: u64) -> Fil {
+        let mut f = fil_vide(0, false);
+        f.bloque = Some(ATTENTE_COND | cond);
+        f.echeance = Some(echeance);
+        f
+    }
+
+    #[test]
+    fn le_dormeur_a_l_echeance_la_plus_proche_est_reveille() {
+        let fils = [fil_vide(0, false), dormeur(1, 500), dormeur(2, 200)];
+        assert_eq!(dormeur_le_plus_proche(&fils, 0), Some(2));
+    }
+
+    #[test]
+    fn personne_n_est_reveille_quand_le_principal_attend_un_evenement() {
+        let mut principal = fil_vide(0, false);
+        principal.bloque = Some(ATTENTE_MACH | 7);
+        let fils = [principal, dormeur(1, 500)];
+        assert_eq!(dormeur_le_plus_proche(&fils, 1), None);
+    }
+
+    #[test]
+    fn l_echeance_ajoute_le_delai_au_temps_virtuel() {
+        assert_eq!(echeance_d_une_attente(10, 2, 500_000_000), 10 + 60_000_000);
     }
 }
