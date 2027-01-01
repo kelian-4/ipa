@@ -137,6 +137,11 @@ impl Fils {
         let au_repos = self.repos;
         let n = self.fils.len();
         let premier = usize::from(au_repos);
+        for f in &mut self.fils[premier..] {
+            if matches!(f.etat, EtatDeFil::Attend { echeance: Some(t), .. } if t <= *maintenant) {
+                f.etat = EtatDeFil::Pret;
+            }
+        }
         let pret = (1..=n).map(|d| (self.courant + d) % n).find(|&i| i >= premier && self.fils[i].etat == EtatDeFil::Pret);
         if pret.is_some() { return pret; }
         let limite = if au_repos { self.horizon } else { u64::MAX };
@@ -364,7 +369,7 @@ fn attendre_condition(uc: &mut Uc, condition: u64, verrou: u64, echeance: Option
 
 fn creer(uc: &mut Uc) -> Action {
     let (sortie, depart, argument) = (x(uc, 0), x(uc, 2), x(uc, 3));
-    if std::env::var_os("IPART_FILS").is_none() {
+    if std::env::var_os("IPART_SANS_FILS").is_some() {
         if sortie != 0 { wr_u64(uc, sortie, identifiant(1)); }
         return Action::Ret(0);
     }
@@ -559,6 +564,19 @@ mod tests {
         f.attendre(Motif::Delai, Some(5));
         assert_eq!(f.choisir(&mut t), Some(1));
         assert_eq!(t, 5);
+    }
+
+    #[test]
+    fn un_delai_echu_n_est_pas_affame_par_un_fil_toujours_pret() {
+        let mut f = deux_fils();
+        f.nouveau(Contexte::default());
+        f.courant = 1;
+        f.attendre(Motif::Delai, Some(5));
+        f.courant = 2;
+        let mut t = 5;
+        assert_eq!(f.choisir(&mut t), Some(0));
+        f.courant = 0;
+        assert_eq!(f.choisir(&mut t), Some(1));
     }
 
     #[test]

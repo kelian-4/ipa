@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use crate::hle::{Action, Handler, Uc};
 use unicorn_engine::RegisterARM64 as R;
 
@@ -435,24 +436,56 @@ pub fn recevoir<M: Memoire>(m: &M, lsda: u64, debut: u64, pc: u64, compatible: &
     None
 }
 
-fn herite(uc: &Uc, leve: u64, attendu: u64) -> bool {
-    let nom = |t: u64| Invite(uc).u64(t + 8).map(|p| crate::hle::rd_cstr(uc, p & !(1 << 63))).unwrap_or_default();
-    let mut t = leve;
-    for _ in 0..32 {
-        if t == attendu || (!nom(t).is_empty() && nom(t) == nom(attendu)) {
-            return true;
-        }
-        let Some(table) = Invite(uc).u64(t) else { return false };
-        let simple = uc.get_data().data_names.get(&table.wrapping_sub(16)).is_some_and(|n| n.contains("__si_class_type_info"));
-        if !simple {
-            return false;
-        }
-        match Invite(uc).u64(t + 16) {
-            Some(base) if base != 0 => t = base,
-            _ => return false,
+#[derive(Clone, Copy)]
+enum Genre {
+    Simple,
+    Unique,
+    Multiple,
+}
+
+fn base_publique<M: Memoire>(m: &M, genre: &dyn Fn(u64) -> Genre, nom: &dyn Fn(u64) -> String, leve: u64, attendu: u64, objet: u64, profondeur: u32) -> Option<u64> {
+    if leve == attendu || (!nom(leve).is_empty() && nom(leve) == nom(attendu)) {
+        return Some(objet);
+    }
+    if profondeur == 0 {
+        return None;
+    }
+    let mot = |a: u64| {
+        let mut b = [0u8; 8];
+        m.lire(a, &mut b).then(|| u64::from_le_bytes(b))
+    };
+    match genre(leve) {
+        Genre::Simple => None,
+        Genre::Unique => base_publique(m, genre, nom, mot(leve + 16)?, attendu, objet, profondeur - 1),
+        Genre::Multiple => {
+            let nombre = (mot(leve + 16)? >> 32).min(64);
+            (0..nombre).find_map(|i| {
+                let base = mot(leve + 24 + i * 16)?;
+                let attributs = mot(leve + 32 + i * 16)? as i64;
+                if attributs & 2 == 0 {
+                    return None;
+                }
+                let mut decalage = attributs >> 8;
+                if attributs & 1 != 0 {
+                    decalage = mot(mot(objet)?.wrapping_add_signed(decalage))? as i64;
+                }
+                base_publique(m, genre, nom, base, attendu, objet.wrapping_add_signed(decalage), profondeur - 1)
+            })
         }
     }
-    false
+}
+
+fn herite(uc: &Uc, leve: u64, attendu: u64, objet: u64) -> Option<u64> {
+    let nom = |t: u64| Invite(uc).u64(t + 8).map(|p| crate::hle::rd_cstr(uc, p & !(1 << 63))).unwrap_or_default();
+    let genre = |t: u64| {
+        let table = Invite(uc).u64(t).unwrap_or(0).wrapping_sub(16);
+        match uc.get_data().data_names.get(&table) {
+            Some(n) if n.contains("__si_class_type_info") => Genre::Unique,
+            Some(n) if n.contains("__vmi_class_type_info") => Genre::Multiple,
+            _ => Genre::Simple,
+        }
+    };
+    base_publique(&Invite(uc), &genre, &nom, leve, attendu, objet, 32)
 }
 
 const REGISTRES_D: [R; 8] = [R::D8, R::D9, R::D10, R::D11, R::D12, R::D13, R::D14, R::D15];
@@ -477,7 +510,8 @@ fn cadre_courant(uc: &Uc) -> Cadre {
     Cadre { pc: x[30], sp: uc.reg_read(R::SP).unwrap_or(0), x, d }
 }
 
-fn chercher(uc: &Uc, depart: Cadre, typeinfo: u64, seulement_attrape: bool) -> Option<(Cadre, Reception)> {
+fn chercher(uc: &Uc, depart: Cadre, levee: (u64, u64), seulement_attrape: bool, ajuste: &Cell<u64>) -> Option<(Cadre, Reception)> {
+    let (typeinfo, objet) = levee;
     let m = Invite(uc);
     let mut c = depart;
     for _ in 0..512 {
@@ -487,7 +521,8 @@ fn chercher(uc: &Uc, depart: Cadre, typeinfo: u64, seulement_attrape: bool) -> O
         let image = uc.get_data().images.iter().filter(|i| i.base <= c.pc).max_by_key(|i| i.base)?;
         let f = trouver(&m, image, c.pc - 1)?;
         if let Some(lsda) = f.lsda {
-            match recevoir(&m, lsda, f.debut, c.pc, &|t| herite(uc, typeinfo, t)) {
+            let attrape = |t: u64| herite(uc, typeinfo, t, objet).inspect(|a| ajuste.set(*a)).is_some();
+            match recevoir(&m, lsda, f.debut, c.pc, &attrape) {
                 Some(r @ Reception::Attrape { .. }) => return Some((c, r)),
                 Some(r) if !seulement_attrape => return Some((c, r)),
                 _ => {}
@@ -501,16 +536,19 @@ fn chercher(uc: &Uc, depart: Cadre, typeinfo: u64, seulement_attrape: bool) -> O
 fn derouler(uc: &mut Uc, objet: u64) -> Action {
     let typeinfo = uc.get_data().exceptions.get(&objet).copied().unwrap_or(0);
     let depart = cadre_courant(uc);
-    if chercher(uc, depart, typeinfo, true).is_none() {
+    let ajuste = Cell::new(objet);
+    if chercher(uc, depart, (typeinfo, objet), true, &ajuste).is_none() {
         return abandonner(uc, typeinfo, "aucun gestionnaire pour l'exception");
     }
-    let Some((c, reception)) = chercher(uc, depart, typeinfo, false) else {
+    ajuste.set(objet);
+    let Some((c, reception)) = chercher(uc, depart, (typeinfo, objet), false, &ajuste) else {
         return abandonner(uc, typeinfo, "déroulement interrompu");
     };
     let (reprise, selecteur) = match reception {
         Reception::Attrape { reprise, selecteur } => (reprise, selecteur as u64),
         Reception::Nettoie { reprise } => (reprise, 0),
     };
+    uc.get_data_mut().ajustees.insert(objet, ajuste.get());
     for n in 19..30 {
         uc.reg_write(registre(n), c.x[n]).ok();
     }
@@ -549,7 +587,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "___cxa_begin_catch" => |uc| {
             let objet = crate::hle::x(uc, 0);
-            Action::Ret(objet)
+            Action::Ret(uc.get_data().ajustees.get(&objet).copied().unwrap_or(objet))
         },
         "___cxa_end_catch" | "___cxa_free_exception" => |_| Action::Void,
         _ => return None,
@@ -559,6 +597,21 @@ pub fn lookup(name: &str) -> Option<Handler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_base_d_un_heritage_multiple_est_attrapee_avec_son_decalage() {
+        let mut m = Faux(vec![0; 256]);
+        mot(&mut m, 16, 2 << 32, 8);
+        mot(&mut m, 24, 64, 8);
+        mot(&mut m, 32, 2, 8);
+        mot(&mut m, 40, 96, 8);
+        mot(&mut m, 48, (16 << 8) | 2, 8);
+        let genre = |t: u64| if t == 0 { Genre::Multiple } else { Genre::Simple };
+        let nom = |_: u64| String::new();
+        assert_eq!(base_publique(&m, &genre, &nom, 0, 64, 1000, 8), Some(1000));
+        assert_eq!(base_publique(&m, &genre, &nom, 0, 96, 1000, 8), Some(1016));
+        assert_eq!(base_publique(&m, &genre, &nom, 0, 128, 1000, 8), None);
+    }
 
     struct Faux(Vec<u8>);
 
