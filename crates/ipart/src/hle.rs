@@ -390,6 +390,7 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret(if v == 0 { 1 } else { 0 })
         },
         "__resume" => |uc| finish_walk(uc),
+        "__rappel_reseau" => crate::urlsession::livrer,
         "_CACurrentMediaTime" => |uc| {
             let t = uc.get_data_mut().now_ns as f64 / 1e9;
             uc.reg_write(R::D0, t.to_bits()).ok();

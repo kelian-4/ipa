@@ -373,15 +373,43 @@ fn creer(uc: &mut Uc) -> Action {
         if sortie != 0 { wr_u64(uc, sortie, identifiant(1)); }
         return Action::Ret(0);
     }
-    let pile = alloc(uc, PILE, 16) + PILE - 0x100;
-    let c = Contexte { pile, suite: depart, x0: argument, ..Contexte::default() };
-    let i = uc.get_data_mut().fils.nouveau(c);
-    uc.get_data_mut().fils.fils[i].contexte.entiers = [0; 11];
+    let i = ajouter(uc, depart, argument);
     if sortie != 0 { wr_u64(uc, sortie, identifiant(i)); }
     Action::Ret(0)
 }
 
+fn ajouter(uc: &mut Uc, depart: u64, argument: u64) -> usize {
+    let pile = alloc(uc, PILE, 16) + PILE - 0x100;
+    let c = Contexte { pile, suite: crate::emu::STUB_BASE + 16, depart: Some(depart), x0: argument, ..Contexte::default() };
+    uc.get_data_mut().fils.nouveau(c)
+}
+
+pub fn lancer(uc: &mut Uc, depart: u64) -> bool {
+    if std::env::var_os("IPART_SANS_FILS").is_some() || depart == 0 { return false; }
+    ajouter(uc, depart, 0);
+    true
+}
+
 fn identifiant(i: usize) -> u64 { 0x7000_0001 + i as u64 }
+
+fn qualite_de_service(fil: usize) -> u64 { if fil == 0 { 0x21 } else { 0x15 } }
+
+fn date_utc(instant: i64) -> [i32; 9] {
+    let (jours, reste) = (instant.div_euclid(86_400), instant.rem_euclid(86_400));
+    let z = jours + 719_468;
+    let ere = z.div_euclid(146_097);
+    let jour_d_ere = z - ere * 146_097;
+    let an_d_ere = (jour_d_ere - jour_d_ere / 1460 + jour_d_ere / 36_524 - jour_d_ere / 146_096) / 365;
+    let jour_d_an_mars = jour_d_ere - (365 * an_d_ere + an_d_ere / 4 - an_d_ere / 100);
+    let mois_mars = (5 * jour_d_an_mars + 2) / 153;
+    let jour = jour_d_an_mars - (153 * mois_mars + 2) / 5 + 1;
+    let mois = if mois_mars < 10 { mois_mars + 3 } else { mois_mars - 9 };
+    let an = an_d_ere + ere * 400 + i64::from(mois <= 2);
+    let bissextile = an % 4 == 0 && (an % 100 != 0 || an % 400 == 0);
+    let jour_d_an = if mois > 2 { jour_d_an_mars + 59 + i64::from(bissextile) } else { jour_d_an_mars - 306 };
+    let semaine = (jours + 4).rem_euclid(7);
+    [(reste % 60) as i32, (reste / 60 % 60) as i32, (reste / 3600) as i32, jour as i32, mois as i32 - 1, (an - 1900) as i32, semaine as i32, jour_d_an as i32, 0]
+}
 
 fn echeance_absolue(uc: &Uc, instant: u64) -> u64 {
     if instant == 0 { return uc.get_data().now_ns; }
@@ -453,6 +481,34 @@ pub fn lookup(nom: &str) -> Option<Handler> {
                 wr_u64(uc, tv + 8, t % 1_000_000_000 / 1_000);
             }
             Action::Ret(0)
+        },
+        "_qos_class_self" => |uc| Action::Ret(qualite_de_service(uc.get_data().fils.courant)),
+        "_pthread_get_qos_class_np" => |uc| {
+            let (classe, priorite, courant) = (x(uc, 1), x(uc, 2), uc.get_data().fils.courant);
+            if classe != 0 { uc.mem_write(classe, &(qualite_de_service(courant) as u32).to_le_bytes()).ok(); }
+            if priorite != 0 { uc.mem_write(priorite, &0u32.to_le_bytes()).ok(); }
+            Action::Ret(0)
+        },
+        "_clock_gettime" => |uc| {
+            let sortie = x(uc, 1);
+            uc.get_data_mut().now_ns += 1_000;
+            let t = uc.get_data().now_ns;
+            if sortie != 0 {
+                wr_u64(uc, sortie, t / 1_000_000_000);
+                wr_u64(uc, sortie + 8, t % 1_000_000_000);
+            }
+            Action::Ret(0)
+        },
+        "_gmtime_r" => |uc| {
+            let (instant, sortie) = (x(uc, 0), x(uc, 1));
+            if instant == 0 || sortie == 0 { return Action::Ret(0); }
+            let champs = date_utc(rd_u64(uc, instant) as i64);
+            let mut octets = [0u8; 56];
+            for (i, v) in champs.into_iter().enumerate() {
+                octets[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            uc.mem_write(sortie, &octets).ok();
+            Action::Ret(sortie)
         },
         "__ZNSt3__16chrono12system_clock3nowEv" => |uc| Action::Ret(uc.get_data().now_ns / 1_000),
         "__ZNSt3__119__shared_mutex_base4lockEv" | "__ZNSt3__119__shared_mutex_base6unlockEv"
@@ -577,6 +633,13 @@ mod tests {
         assert_eq!(f.choisir(&mut t), Some(0));
         f.courant = 0;
         assert_eq!(f.choisir(&mut t), Some(1));
+    }
+
+    #[test]
+    fn la_date_utc_suit_le_calendrier_gregorien() {
+        assert_eq!(date_utc(0), [0, 0, 0, 1, 0, 70, 4, 0, 0]);
+        assert_eq!(date_utc(1_709_208_000), [0, 0, 12, 29, 1, 124, 4, 59, 0]);
+        assert_eq!(date_utc(1_798_761_599), [59, 59, 23, 31, 11, 126, 4, 364, 0]);
     }
 
     #[test]

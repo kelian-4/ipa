@@ -216,6 +216,20 @@ pub fn class_name(uc: &mut Uc, c: u64) -> String {
     match uc.get_data_mut().objc.classes.get(&c) { Some(i) => i.name.clone(), None => host_class_name(uc, c).unwrap_or_default() }
 }
 
+pub fn nom_descend_de(nom: &str, ancetre: &str) -> bool {
+    nom == ancetre || nom.strip_prefix("NSMutable").is_some_and(|reste| ancetre.strip_prefix("NS") == Some(reste)) || ancetre == "NSObject"
+}
+
+fn est_une_sorte_de(uc: &mut Uc, mut classe: u64, cherchee: u64) -> bool {
+    let ancetre = class_name(uc, cherchee);
+    for _ in 0..64 {
+        let nom = class_name(uc, classe);
+        if classe == cherchee || (!ancetre.is_empty() && nom_descend_de(&nom, &ancetre)) { return true; }
+        match uc.get_data().objc.classes.get(&classe) { Some(c) if c.superclass != 0 => classe = c.superclass, _ => return false }
+    }
+    false
+}
+
 fn nsobject_msg(uc: &mut Uc, recv: u64, class_side: bool, sel: &str) -> Option<Action> {
     Some(match (class_side, sel) {
         (true, "alloc") | (true, "allocWithZone:") => Action::Ret(alloc_instance(uc, recv)),
@@ -238,7 +252,17 @@ fn nsobject_msg(uc: &mut Uc, recv: u64, class_side: bool, sel: &str) -> Option<A
         }
         (false, "init") | (false, "self") | (false, "retain") | (false, "autorelease") => Action::Ret(recv),
         (false, "release") | (false, "dealloc") => Action::Void,
+        (false, "instancesRespondToSelector:") => {
+            let (classe, meta) = side_of(uc, recv);
+            if !meta { return None; }
+            let s = rd_cstr(uc, x(uc, 2));
+            Action::Ret(find_method(uc, classe, &s, true).is_some() as u64)
+        }
         (false, "class") => Action::Ret(rd_u64(uc, recv) & PTR_MASK),
+        (false, "isKindOfClass:") => {
+            let (classe, cherchee) = (rd_u64(uc, recv) & PTR_MASK, x(uc, 2));
+            Action::Ret(est_une_sorte_de(uc, classe, cherchee) as u64)
+        }
         (false, "isEqual:") => Action::Ret((recv == x(uc, 2)) as u64),
         (false, "hash") => Action::Ret(recv),
         (false, "respondsToSelector:") => {
@@ -259,6 +283,7 @@ pub fn msg_send(uc: &mut Uc) -> Action {
     let class = if class_side { recv } else { rd_u64(uc, recv) & PTR_MASK };
     if let Some(imp) = find_method(uc, class, &sel, class_side) { return Action::Tail(imp); }
     let cn = class_name(uc, class);
+    if let Some(a) = crate::urlsession::msg(uc, recv, &cn, class_side, &sel) { return a; }
     if let Some(a) = crate::foundation::msg(uc, recv, &cn, class_side, &sel) { return a; }
     let anc = host_ancestor(uc, class);
     if std::env::var("IPART_UIK").is_ok() { eprintln!("[msg] recv={recv:#x} isa={:#x} class={class:#x} side={class_side} sel={sel} cn={cn:?} anc={anc:?} lr={:#x}", rd_u64(uc, recv), uc.reg_read(R::LR).unwrap_or(0)); }
@@ -354,8 +379,17 @@ pub fn ui_application_main(uc: &mut Uc) -> Action {
     }
 }
 
+fn classe_de(uc: &mut Uc, o: u64) -> u64 {
+    if o == 0 { return 0; }
+    let isa = rd_u64(uc, o) & PTR_MASK;
+    if isa != 0 || !uc.get_data().objc.classes.contains_key(&o) { return isa; }
+    let meta = crate::hle::alloc(uc, 40, 16);
+    wr_u64(uc, o, meta);
+    meta
+}
+
 fn side_of(uc: &mut Uc, cls: u64) -> (u64, bool) {
-    if uc.get_data_mut().objc.classes.contains_key(&cls) {
+    if cls == 0 || uc.get_data_mut().objc.classes.contains_key(&cls) {
         return (cls, false);
     }
     let keys: Vec<u64> = uc.get_data_mut().objc.classes.keys().copied().collect();
@@ -498,7 +532,7 @@ fn write_pointer_array(uc: &mut Uc, list: &[u64], out_count: u64) -> Action {
 
 pub fn object_get_class(uc: &mut Uc) -> Action {
     let o = x(uc, 0);
-    Action::Ret(if o == 0 { 0 } else { rd_u64(uc, o) & PTR_MASK })
+    Action::Ret(classe_de(uc, o))
 }
 
 pub fn sel_register_name(uc: &mut Uc) -> Action {
@@ -719,5 +753,33 @@ mod tests_noms {
         uc.reg_write(unicorn_engine::RegisterARM64::X0, 0x10000).unwrap();
         let Action::Ret(nom) = protocol_get_name(&mut uc) else { panic!() };
         assert_eq!(rd_cstr(&uc, nom), "Rappel");
+    }
+}
+
+#[cfg(test)]
+mod tests_de_parente {
+    use super::{classe_de, nom_descend_de, side_of};
+
+    #[test]
+    fn chaque_classe_hote_a_sa_propre_metaclasse() {
+        use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+        const BASE: u64 = 0x2_0000_0000;
+        let mut uc = unicorn_engine::Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, crate::emu::Host::default()).unwrap();
+        uc.mem_map(BASE, 0x10_0000, Prot::ALL).unwrap();
+        uc.get_data_mut().heap_next = BASE + 0x1000;
+        let (a, b) = (super::host_class(&mut uc, "NSString"), super::host_class(&mut uc, "NSEnumerator"));
+        let (ma, mb) = (classe_de(&mut uc, a), classe_de(&mut uc, b));
+        assert!(ma != 0 && mb != 0 && ma != mb);
+        assert_eq!(classe_de(&mut uc, a), ma);
+        assert_eq!(side_of(&mut uc, mb), (b, true));
+        assert_eq!(side_of(&mut uc, 0), (0, false));
+    }
+
+    #[test]
+    fn une_classe_mutable_descend_de_sa_classe_immuable() {
+        assert!(nom_descend_de("NSMutableCharacterSet", "NSCharacterSet"));
+        assert!(nom_descend_de("NSString", "NSObject"));
+        assert!(!nom_descend_de("NSCharacterSet", "NSMutableCharacterSet"));
+        assert!(!nom_descend_de("NSMutableArray", "NSString"));
     }
 }

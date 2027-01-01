@@ -176,7 +176,6 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 
 - `AsyncThrowingStream` est implémenté (`flux.rs`) : construction, `yield`, `finish`, lecture, avec un lecteur qui attend la valeur suivante. `onTermination` n'est jamais appelé. `AsyncStream` reste à faire.
 - Le chargement de l'accueil va maintenant jusqu'à la création de la session `NSURLSession`. Aucune requête ne part encore.
-- Blocage : le code réseau d'Amber tourne sur des fils Kotlin. `pthread_create` renvoie un succès sans exécuter le fil. Il faut des fils coopératifs dans le mode `run`.
 - Ensuite : `NSURLSession` (absente, les messages renvoient nil), à brancher sur `http.rs`, puis les rappels du délégué.
 
 ## Fils d'exécution du mode `run` (31 décembre, soir)
@@ -185,7 +184,6 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 - Activés par défaut. `IPART_SANS_FILS=1` les désactive.
 - Le blocage entre fils Kotlin venait des exceptions C++ à héritage multiple, jamais attrapées : le verrou d'initialisation restait pris.
 - Avec eux, l'accueil d'Amber finit sur son propre écran « Your feed couldn't load » (délai dépassé) au lieu des blocs gris.
-- Ils ne sont pas activés parce que deux fils Kotlin restent en attente active (`SingleObjectPage`, pc `0x101030f18`) : chaque exécution consomme alors les 20 s de budget. La cause n'est pas trouvée.
 - Aucune requête réseau ne part encore : `NSURLSession` renvoie nil.
 
 ## Fenêtre

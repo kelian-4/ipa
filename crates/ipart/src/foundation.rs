@@ -13,6 +13,7 @@ pub enum HObj {
     FileManager,
     Bundle,
     Service,
+    Reseau(Box<crate::urlsession::Objet>),
 }
 
 pub fn new_obj(uc: &mut Uc, cname: &str, o: HObj) -> u64 {

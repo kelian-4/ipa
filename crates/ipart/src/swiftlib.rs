@@ -130,6 +130,21 @@ fn native_dict(uc: &mut Uc, entries: &[(String, u64)]) -> u64 {
     o
 }
 
+fn contient(texte: &str, aiguille: &str) -> bool {
+    !aiguille.is_empty() && texte.contains(aiguille)
+}
+
+fn lire_chaine_generique(uc: &mut Uc, adresse: u64, meta: u64) -> String {
+    if uc.get_data().data_names.get(&meta).is_some_and(|n| n == "_$sSsN") {
+        let (debut, fin) = (rd_u64(uc, adresse) >> 16, rd_u64(uc, adresse + 8) >> 16);
+        let (a, b) = (rd_u64(uc, adresse + 16), rd_u64(uc, adresse + 24));
+        let base = swift_string(uc, a, b);
+        return base.get(debut as usize..fin as usize).unwrap_or_default().to_string();
+    }
+    let (a, b) = (rd_u64(uc, adresse), rd_u64(uc, adresse + 8));
+    swift_string(uc, a, b)
+}
+
 pub fn lookup(name: &str) -> Option<Handler> {
     Some(match name {
         "_swift_setDeallocating" => |_| Action::Void,
@@ -486,8 +501,10 @@ pub fn lookup(name: &str) -> Option<Handler> {
             Action::Ret2(a, b)
         },
         "_$sSy10FoundationE8containsySbqd__SyRd__lF" => |uc| {
-            let (needle, hay) = (swift_string(uc, x(uc, 0), x(uc, 1)), swift_string(uc, x(uc, 2), x(uc, 3)));
-            Action::Ret(hay.contains(&needle) as u64)
+            let (aiguille, meta_aiguille, meta_texte, texte) = (x(uc, 0), x(uc, 1), x(uc, 2), x(uc, 20));
+            let aiguille = lire_chaine_generique(uc, aiguille, meta_aiguille);
+            let texte = lire_chaine_generique(uc, texte, meta_texte);
+            Action::Ret(contient(&texte, &aiguille) as u64)
         },
         "_UIAccessibilityIsMonoAudioEnabled" | "_UIAccessibilityIsReduceMotionEnabled" | "_UIAccessibilityIsVoiceOverRunning" | "_UIAccessibilityIsBoldTextEnabled" | "_UIAccessibilityIsReduceTransparencyEnabled" => |_| Action::Ret(0),
         "_dispatch_semaphore_create" => |uc| {
@@ -1066,5 +1083,18 @@ mod tests {
         assert_eq!(crate::hle::octets_hexa(&vide), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         let abc = sha256(b"abc");
         assert_eq!(crate::hle::octets_hexa(&abc), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+}
+
+#[cfg(test)]
+mod tests_de_recherche {
+    use super::contient;
+
+    #[test]
+    fn une_aiguille_vide_n_est_jamais_contenue() {
+        assert!(!contient("", ""));
+        assert!(!contient("texte", ""));
+        assert!(contient("request timeout", "timeout"));
+        assert!(!contient("", "timeout"));
     }
 }
