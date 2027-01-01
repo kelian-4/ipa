@@ -190,3 +190,19 @@ Notes, état au 26 décembre 2026 (ces points remplacent les limites plus ancien
 
 - Wayland natif, repli automatique sur X11. Vérifié sous Weston avec Gamepad (affichage seulement, pas les clics).
 
+
+## Réseau en mode `run` et `gui`
+
+`NSURLSession` est reliée au client HTTPS d'ipart : les requêtes d'Amber partent réellement et les réponses arrivent à son délégué ou à son bloc de fin.
+
+- `IPART_RESEAU=1` affiche chaque requête et son résultat.
+- `IPART_SANS_RESEAU=1` n'envoie rien et répond par une erreur « réseau désactivé ».
+- `IPART_RESEAU_VERS=http://127.0.0.1:8765` envoie tous les hôtes vers un serveur local.
+
+Limites :
+
+- `JSONDecoder.decode` et `JSONEncoder.encode` ne sont pas implémentés. Ils échouent avec une erreur et écrivent `[absent]`. Amber ne peut donc pas encore afficher son contenu, même quand les réponses arrivent.
+- Les requêtes sont synchrones : l'interface attend la réponse.
+- L'annulation, les redirections signalées au délégué et les API `async` de `URLSession` manquent.
+- Sans réseau, l'accueil d'Amber reste sur son écran de chargement au lieu d'afficher une erreur. La cause n'est pas encore connue.
+- Les essais ont été faits contre un serveur local, pas contre YouTube.
