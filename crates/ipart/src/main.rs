@@ -1,3 +1,4 @@
+mod erreurs;
 mod http;
 mod urlsession;
 mod cxx;

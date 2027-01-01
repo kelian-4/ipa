@@ -13,7 +13,7 @@ pub enum Objet {
     Requete(Requete),
     Tache { session: u64, requete: Requete, reponse: u64, bloc: u64, numero: u64, etat: u64 },
     Reponse { statut: u16, entetes: Vec<(String, String)>, url: String },
-    Erreur { code: i64, description: String },
+    Erreur { domaine: &'static str, code: i64, description: String },
     Ensemble(String),
     Enumerateur(VecDeque<u64>),
 }
@@ -90,6 +90,16 @@ fn objet(uc: &Uc, o: u64) -> Option<Objet> {
     match uc.get_data().objc.hobjs.get(&o) { Some(HObj::Reseau(v)) => Some((**v).clone()), _ => None }
 }
 
+pub fn description_d_erreur(uc: &Uc, o: u64) -> Option<String> {
+    match objet(uc, o) { Some(Objet::Erreur { description, .. }) => Some(description), _ => None }
+}
+
+pub fn erreur_de_codage(uc: &mut Uc, operation: &str) -> u64 {
+    let description = format!("ipart ne prend pas encore en charge {operation}.");
+    eprintln!("[absent] {operation}");
+    creer(uc, "NSError", Objet::Erreur { domaine: "NSCocoaErrorDomain", code: 4864, description })
+}
+
 fn modifier(uc: &mut Uc, o: u64, f: impl FnOnce(&mut Objet)) {
     if let Some(HObj::Reseau(v)) = uc.get_data_mut().objc.hobjs.get_mut(&o) { f(v) }
 }
@@ -128,7 +138,7 @@ fn achever(uc: &mut Uc, tache: u64, resultat: Result<Reponse, String>) {
             let reponse = creer(uc, "NSHTTPURLResponse", Objet::Reponse { statut: r.statut, entetes: r.entetes, url: requete.url });
             (reponse, new_obj(uc, "NSData", HObj::Data(r.corps)), 0)
         }
-        Err(description) => (0, 0, creer(uc, "NSError", Objet::Erreur { code: code_d_erreur(&description), description })),
+        Err(description) => (0, 0, creer(uc, "NSError", Objet::Erreur { domaine: "NSURLErrorDomain", code: code_d_erreur(&description), description })),
     };
     modifier(uc, tache, |o| if let Objet::Tache { reponse: r, .. } = o { *r = reponse });
     let delegue = match objet(uc, session) { Some(Objet::Session { delegue }) => delegue, _ => 0 };
@@ -297,7 +307,7 @@ pub fn msg(uc: &mut Uc, recv: u64, classe: &str, cote_classe: bool, sel: &str) -
         (Objet::Reponse { entetes, .. }, "allHeaderFields") => Action::Ret(dictionnaire(uc, &entetes)),
         (Objet::Reponse { url, .. }, "URL") => Action::Ret(new_obj(uc, "NSURL", HObj::Url(url))),
         (Objet::Erreur { code, .. }, "code") => Action::Ret(code as u64),
-        (Objet::Erreur { .. }, "domain") => Action::Ret(new_str(uc, "NSURLErrorDomain")),
+        (Objet::Erreur { domaine, .. }, "domain") => Action::Ret(new_str(uc, domaine)),
         (Objet::Erreur { description, .. }, "localizedDescription" | "description") => Action::Ret(new_str(uc, &description)),
         (Objet::Erreur { .. }, "userInfo") => Action::Ret(dictionnaire(uc, &[])),
         _ => return None,

@@ -555,8 +555,8 @@ pub fn lookup(nom: &str) -> Option<Handler> {
         "_munmap" => |_| Action::Ret(0),
         "_swift_getErrorValue" => |uc| {
             let (boite, sortie) = (x(uc, 0), x(uc, 2));
-            let meta = rd_u64(uc, boite);
-            wr_u64(uc, sortie, boite + 32);
+            let (meta, valeur) = crate::erreurs::contenu_de_boite(uc, boite);
+            wr_u64(uc, sortie, valeur);
             wr_u64(uc, sortie + 8, meta);
             wr_u64(uc, sortie + 16, 0);
             Action::Void

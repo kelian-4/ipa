@@ -336,13 +336,13 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_$s10Foundation11JSONDecoderCACycfc" => |uc| Action::Ret(x(uc, 0)),
         "_$s10Foundation11JSONDecoderC6decode_4fromxxm_AA4DataVtKSeRzlFTj" => |uc| {
-            let err = new_obj(uc, "NSError", HObj::Service);
+            let err = crate::urlsession::erreur_de_codage(uc, "JSONDecoder.decode");
             uc.reg_write(R::X21, err).ok();
             Action::Void
         },
         "_$s10Foundation11JSONEncoderCACycfc" => |uc| Action::Ret(if x(uc, 20) != 0 { x(uc, 20) } else { x(uc, 0) }),
         "_$s10Foundation11JSONEncoderC6encodeyAA4DataVxKSERzlFTj" => |uc| {
-            let err = new_obj(uc, "NSError", HObj::Service);
+            let err = crate::urlsession::erreur_de_codage(uc, "JSONEncoder.encode");
             uc.reg_write(R::X21, err).ok();
             Action::Ret2(0, 0)
         },

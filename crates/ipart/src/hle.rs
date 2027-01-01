@@ -1070,7 +1070,7 @@ pub fn is_environment_content(uc: &mut Uc, meta: u64) -> bool {
     uc.get_data_mut().data_names.get(&d).map_or(false, |n| n.contains("11EnvironmentV7ContentOMn"))
 }
 
-fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
+pub fn enum_tag(uc: &mut Uc, p: u64, meta: u64) -> u64 {
     let sz = size_of_meta(uc, meta);
     match enum_info(uc, meta) {
         Some((np, _)) if np > 1 && sz > 1 && sz < 4096 => {
@@ -1116,7 +1116,7 @@ pub fn size_of_meta(uc: &Uc, meta: u64) -> u64 {
     rd_u64(uc, vwt + 0x40)
 }
 
-fn rel32(uc: &Uc, a: u64) -> u64 {
+pub fn rel32(uc: &Uc, a: u64) -> u64 {
     let mut b = [0u8; 4];
     uc.mem_read(a, &mut b).ok();
     a.wrapping_add(i32::from_le_bytes(b) as i64 as u64)
@@ -1870,7 +1870,7 @@ fn app_main(uc: &mut Uc) -> Action {
     Action::Call { target: init, args: [meta, 0, 0, 0, 0, 0], x8: self_buf, x20: 0, then: Some(app_after_init) }
 }
 
-fn find_witness(uc: &mut Uc, wt: u64, suffix: &str) -> u64 {
+pub fn find_witness(uc: &mut Uc, wt: u64, suffix: &str) -> u64 {
     uc.get_data_mut().wtables.get(&wt).and_then(|v| v.iter().find(|(n, _)| n.contains(suffix)).map(|(_, a)| *a)).unwrap_or(0)
 }
 

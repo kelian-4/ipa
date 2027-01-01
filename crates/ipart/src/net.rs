@@ -57,6 +57,7 @@ fn register(uc: &mut Uc, obj: u64, ep: u64, params: u64) {
 }
 
 pub fn lookup(name: &str) -> Option<Handler> {
+    if let Some(h) = crate::erreurs::lookup(name) { return Some(h); }
     if let Some(h) = crate::swiftlib::lookup(name) { return Some(h); }
     Some(match name {
         "_$ss6StringV6appendyySSF" | "_$sSS6appendyySSF" => |uc| {
@@ -269,7 +270,6 @@ pub fn lookup(name: &str) -> Option<Handler> {
         },
         "_swift_getObjectType" => |uc| { let o = x(uc, 0); let m = if o > 0x1_0000_0000 { rd_u64(uc, o) } else { 0 }; Action::Ret(m) },
         "_$sScA15unownedExecutorScevgTj" => |_| Action::Ret2(0, 0),
-        "_$ss5ErrorP10FoundationE20localizedDescriptionSSvg" => |_| Action::Ret2(0, 0xe000_0000_0000_0000),
         "_$sScT6cancelyyF" => |_| Action::Void,
         "_os_log_type_enabled" => |_| Action::Ret(0),
         "_swift_getAtKeyPath" => |uc| {
