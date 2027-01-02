@@ -539,6 +539,7 @@ pub fn start(m: &MachO, fws: &[MachO], trace: bool, events: Vec<crate::ui::Event
                 }
             };
             apply(uc, act, lr);
+            if uc.get_data_mut().fils.compter_un_appel() { uc.emu_stop().ok(); }
             if std::env::var("IPART_X24").is_ok() { eprintln!("[x24] {name} x24={:#x} sp={:#x}", uc.reg_read(R::X24).unwrap_or(0), uc.reg_read(R::SP).unwrap_or(0)); }
             if let Ok(v) = std::env::var("IPART_CANARY") {
                 if let Ok(a) = u64::from_str_radix(v.trim_start_matches("0x"), 16) {
@@ -704,18 +705,23 @@ pub fn pump_net(uc: &mut Unicorn<'static, Host>) -> bool {
 }
 
 const FIN: u64 = 0x7fff_dead_0000;
-const TRANCHE_US: u64 = 20_000;
 const DUREE_MAXIMALE: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn executer(uc: &mut Unicorn<'static, Host>, depart: u64) -> Result<(), unicorn_engine::unicorn_const::uc_error> {
     let debut = std::time::Instant::now();
     let mut pc = depart;
     loop {
-        let res = uc.emu_start(pc, FIN, TRANCHE_US, 0);
-        if res.is_err() || debut.elapsed() > DUREE_MAXIMALE { return res; }
+        let res = uc.emu_start(pc, FIN, DUREE_MAXIMALE.as_micros() as u64, 0);
+        if res.is_err() { return res; }
         if let Some(suite) = crate::fils::reprendre_interrompu(uc) { pc = suite; continue; }
-        if uc.query(unicorn_engine::unicorn_const::Query::TIMEOUT).unwrap_or(0) == 0 { return res; }
-        pc = uc.reg_read(R::PC).unwrap_or(FIN);
+        let coupure = uc.get_data_mut().fils.prendre_la_coupure();
+        let delai = !coupure && uc.query(unicorn_engine::unicorn_const::Query::TIMEOUT).unwrap_or(0) != 0;
+        if !coupure && !delai { return res; }
+        if debut.elapsed() > DUREE_MAXIMALE {
+            uc.get_data_mut().log.push(format!("arrêt CPU: plus de {} s sans rendre la main, exécution abandonnée", DUREE_MAXIMALE.as_secs()));
+            return res;
+        }
+        pc = uc.reg_read(if coupure { R::X17 } else { R::PC }).unwrap_or(FIN);
         if let Some(suite) = crate::fils::preempter(uc) { pc = suite; }
     }
 }

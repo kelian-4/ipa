@@ -67,6 +67,8 @@ pub struct Fils {
     horizon: u64,
     repos: bool,
     a_reprendre: Option<usize>,
+    appels_de_tranche: u32,
+    coupure: bool,
     boucles: std::collections::HashMap<usize, Boucle>,
     sources: Vec<Source>,
     verrous: std::collections::HashMap<u64, (usize, u32)>,
@@ -74,11 +76,24 @@ pub struct Fils {
 
 impl Default for Fils {
     fn default() -> Self {
-        Fils { fils: vec![Fil { etat: EtatDeFil::Pret, contexte: Contexte::default() }], courant: 0, reprises: 0, horizon: 0, repos: false, a_reprendre: None, boucles: Default::default(), sources: Vec::new(), verrous: Default::default() }
+        Fils { fils: vec![Fil { etat: EtatDeFil::Pret, contexte: Contexte::default() }], courant: 0, reprises: 0, horizon: 0, repos: false, a_reprendre: None, appels_de_tranche: 0, coupure: false, boucles: Default::default(), sources: Vec::new(), verrous: Default::default() }
     }
 }
 
 impl Fils {
+    pub fn compter_un_appel(&mut self) -> bool {
+        if self.courant == 0 || self.a_reprendre.is_some() { return false; }
+        self.appels_de_tranche += 1;
+        if self.appels_de_tranche < APPELS_PAR_TRANCHE { return false; }
+        self.appels_de_tranche = 0;
+        self.coupure = true;
+        true
+    }
+
+    pub fn prendre_la_coupure(&mut self) -> bool {
+        std::mem::take(&mut self.coupure)
+    }
+
     pub fn courant(&self) -> usize { self.courant }
 
     fn nouveau(&mut self, contexte: Contexte) -> usize {
@@ -153,6 +168,8 @@ impl Fils {
         Some(i)
     }
 }
+
+const APPELS_PAR_TRANCHE: u32 = 1_000;
 
 fn boucle_de(uc: &mut Uc, fil: usize) -> u64 {
     if let Some(b) = uc.get_data().fils.boucles.get(&fil) { return b.adresse; }
@@ -681,5 +698,20 @@ mod tests {
         assert!(matches!(f.fils[1].etat, EtatDeFil::Attend { .. }));
         f.rendre(8);
         assert_eq!(f.fils[1].etat, EtatDeFil::Pret);
+    }
+}
+
+#[cfg(test)]
+mod tests_du_decoupage {
+    use super::*;
+
+    #[test]
+    fn only_secondary_threads_are_cut_into_slices_between_two_system_calls() {
+        let mut f = Fils::default();
+        assert!((0..3 * APPELS_PAR_TRANCHE).all(|_| !f.compter_un_appel()));
+        f.courant = 1;
+        assert_eq!((1..=APPELS_PAR_TRANCHE).find(|_| f.compter_un_appel()), Some(APPELS_PAR_TRANCHE));
+        assert!(f.prendre_la_coupure());
+        assert!(!f.prendre_la_coupure());
     }
 }
