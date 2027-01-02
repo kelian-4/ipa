@@ -2153,6 +2153,7 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
     if !uc.get_data().pending_appears.is_empty() {
         return fire_appears(uc);
     }
+    { let h = uc.get_data_mut(); retirer_disparues(&mut h.anim_etats, &h.anim_occ); }
     if std::env::var("IPART_EV").is_ok() { let h = uc.get_data_mut(); eprintln!("[ev] fin de parcours pos={} n={} items={}", h.event_pos, h.events.len(), h.ui_items.len()); }
     let h = uc.get_data_mut();
     if h.event_pos >= h.events.len() { return Action::Void; }
@@ -2198,7 +2199,11 @@ pub fn finish_walk(uc: &mut Uc) -> Action {
             let h = uc.get_data_mut();
             h.now_ns += ms * 1_000_000;
             h.horloge_anim += ms as f64 / 1000.0;
-            let anim = h.a_animations_actives();
+            let anim = h.a_animations_actives() && !h.memoire_presque_pleine();
+            if h.a_animations_actives() && !anim && !h.animations_figees {
+                h.animations_figees = true;
+                h.log.push("[memoire] presque pleine : les animations sont figées".into());
+            }
             let a_minuteries = h.timers.iter().any(|t| t.0 <= h.now_ns);
             if a_minuteries { fire_timers(uc) }
             else if anim { restart_root(uc) }
@@ -2285,6 +2290,10 @@ fn apres_anim_body(uc: &mut Uc) -> Action {
     h.view_stack.push((ANIM_SCOPE_POP_META, 0, depth));
     h.view_stack.push((v_meta, v_out, depth));
     eval_next(uc)
+}
+
+fn retirer_disparues<V>(etats: &mut std::collections::HashMap<(&'static str, usize), V>, vues: &std::collections::HashMap<&'static str, usize>) {
+    etats.retain(|(genre, rang), _| vues.get(genre).is_some_and(|n| rang < n));
 }
 
 fn interpoler_effet(uc: &mut Uc, kind: &'static str, cible: [f64; 2]) -> [f64; 2] {
@@ -3100,15 +3109,20 @@ pub fn prebuild_stdlib_metadata(uc: &mut Uc) {
             uc.mem_write(addr + 0x50, &((al - 1) as u32).to_le_bytes()).ok();
             continue;
         }
-        let (size, align) = match n {
+        let Some((size, align)) = taille_de_metadonnee_importee(n) else { continue };
+        fill_meta(uc, addr - META_OFFSET, size, align, 0);
+    }
+}
+
+fn taille_de_metadonnee_importee(n: &str) -> Option<(u64, u64)> {
+    Some(match n {
+            "$s12CoreGraphics7CGFloatVN" => (8, 8),
             "$s10Foundation3URLVN" | "$s10Foundation4DataVN" => (16, 8), "$s10Foundation4DateVN" => (8, 8), "$s10Foundation4UUIDVN" => (16, 1),
             "$s7SwiftUI14LinearGradientVN" => (40, 8), "$s7SwiftUI4TextVN" => (32, 8),
             "$s7SwiftUI5ColorVN" | "$s7SwiftUI5ImageVN" | "$s7SwiftUI4FontVN" | "$s7SwiftUI4PathVN" => (8, 8),
             "$sSbN" => (1, 1), "$sSiN" | "$sSuN" | "$sSdN" => (8, 8), "$sSfN" => (4, 4), "$sSSN" => (16, 8),
-            _ => continue,
-        };
-        fill_meta(uc, addr - META_OFFSET, size, align, 0);
-    }
+            _ => return None,
+    })
 }
 
 fn finish_canvas_eval(uc: &mut Uc) -> Action {
@@ -3293,4 +3307,22 @@ fn nom_modificateur_opaque(dn: &str) -> &str {
         }
     }
     reste.split("yQr").next().unwrap_or(reste)
+}
+
+#[cfg(test)]
+mod tests_d_animations {
+    use std::collections::HashMap;
+
+    #[test]
+    fn le_cgfloat_importe_occupe_huit_octets() {
+        assert_eq!(super::taille_de_metadonnee_importee("$s12CoreGraphics7CGFloatVN"), Some((8, 8)));
+    }
+
+    #[test]
+    fn une_animation_dont_la_vue_a_disparu_est_retiree() {
+        let mut etats: HashMap<(&'static str, usize), ()> = [(("opacity", 0), ()), (("opacity", 1), ()), (("offset", 0), ())].into_iter().collect();
+        let vues: HashMap<&'static str, usize> = [("opacity", 1)].into_iter().collect();
+        super::retirer_disparues(&mut etats, &vues);
+        assert_eq!(etats.into_keys().collect::<Vec<_>>(), vec![("opacity", 0)]);
+    }
 }

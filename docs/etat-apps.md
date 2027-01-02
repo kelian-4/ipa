@@ -206,3 +206,8 @@ Limites :
 - L'annulation, les redirections signalées au délégué et les API `async` de `URLSession` manquent.
 - Sans réseau, l'accueil d'Amber reste sur son écran de chargement au lieu d'afficher une erreur. La cause n'est pas encore connue.
 - Les essais ont été faits contre un serveur local, pas contre YouTube.
+
+## Fenêtre (`gui`)
+
+- Le moteur ne libère pas la mémoire de l'app émulée. Une animation permanente, comme les blocs de chargement d'Amber, reconstruit l'écran en continu et remplit le tas. Aux trois quarts de 1 Gio, les animations se figent et l'écran reste affiché.
+- Seules les animations encore présentes à l'écran provoquent une reconstruction.
