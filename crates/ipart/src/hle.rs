@@ -1923,7 +1923,8 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
     let n = rd_u32(uc, desc + 20) as u64;
     let vo = rd_u32(uc, desc + 24) as u64;
     if n == 0 || n > 64 || fd == 0 { return; }
-    let occ = { let h = uc.get_data_mut(); let c = h.state_occ.entry(name.to_string()).or_insert(0); *c += 1; *c };
+    let type_complet = type_name(uc, meta);
+    let occ = { let h = uc.get_data_mut(); let c = h.state_occ.entry(type_complet.clone()).or_insert(0); *c += 1; *c };
     for i in 0..n {
         let rec = fd + 16 + i * 12;
         let tn = rel32(uc, rec + 4);
@@ -1942,7 +1943,7 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
             let mut tag = [0u8; 1];
             uc.mem_read(ptr + foff + tag_off, &mut tag).ok();
             if tag[0] == LAZY_STATE_INLINE_TAG {
-                let key = (name.to_string(), occ, i);
+                let key = (type_complet.clone(), occ, i);
                 let rec = match uc.get_data_mut().state_boxes.get(&key).copied() {
                     Some(r) => r,
                     None => {
@@ -1968,7 +1969,7 @@ fn attach_states(uc: &mut Uc, desc: u64, meta: u64, ptr: u64, name: &str) {
         }
         let cur = rd_u64(uc, ptr + foff);
         if cur < 0x2_0000_0000 { continue; }
-        let key = (name.to_string(), occ, i);
+        let key = (type_complet.clone(), occ, i);
         let bx = match uc.get_data_mut().state_boxes.get(&key).copied() {
             Some(b) => b,
             None => { uc.get_data_mut().state_boxes.insert(key, cur); cur }

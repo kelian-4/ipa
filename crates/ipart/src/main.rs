@@ -297,6 +297,10 @@ fn key_allowed(kb: u64, c: char) -> bool {
     }
 }
 
+fn ligne_a_signaler(ligne: &str) -> bool {
+    ["arrêt CPU", "exception CPU", "[memoire]"].iter().any(|debut| ligne.starts_with(debut))
+}
+
 fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) {
     use host::{Driver, Input};
     let [l0, h0] = orientation::ecran(orientation::paysage_du_paquet(exe_path));
@@ -313,6 +317,7 @@ fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) 
     let mut last_tick = std::time::Instant::now();
     let shot = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).cloned();
     let mut frames = 0u32;
+    let mut lignes_lues = 0usize;
     loop {
         if dirty {
             let values = std::collections::HashMap::new();
@@ -386,6 +391,9 @@ fn gui(m: &macho::MachO, fws: &[macho::MachO], args: &[String], exe_path: &str) 
                 }
             }
         }
+        let journal = &uc.get_data().log;
+        for ligne in journal.iter().skip(lignes_lues).filter(|l| ligne_a_signaler(l)) { eprintln!("[ipart] {ligne}"); }
+        lignes_lues = journal.len();
         if emu::pump_net(&mut uc) { dirty = true; }
         uc.get_data_mut().net_out.clear();
         let el = last_tick.elapsed().as_millis() as u64;

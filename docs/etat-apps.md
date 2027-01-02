@@ -211,3 +211,11 @@ Limites :
 
 - Le moteur ne libère pas la mémoire de l'app émulée. Une animation permanente, comme les blocs de chargement d'Amber, reconstruit l'écran en continu et remplit le tas. Aux trois quarts de 1 Gio, les animations se figent et l'écran reste affiché.
 - Seules les animations encore présentes à l'écran provoquent une reconstruction.
+
+## Ce qui manque pour qu'Amber se comporte comme sur un iPhone
+
+- Défilement : les listes et les `ScrollView` ne défilent pas.
+- Feuilles et plein écran (`sheet`, `fullScreenCover`) : enregistrés mais jamais présentés, donc « Sign In » ne fait rien.
+- Navigation : toucher une ligne de Library n'ouvre pas son écran.
+- Transitions entre écrans et retour visuel à l'appui : absents.
+- Des plantages intermittents vident parfois l'écran (surtout Library et Search). La fenêtre les écrit avec le préfixe `[ipart] arrêt CPU`. Leur cause n'est pas trouvée.

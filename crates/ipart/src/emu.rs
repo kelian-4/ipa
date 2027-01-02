@@ -666,6 +666,10 @@ fn log_stop(uc: &mut Unicorn<'static, Host>, res: Result<(), unicorn_engine::uni
     let h = uc.get_data_mut();
     if let Err(e) = res {
         if h.exit.is_none() {
+            if pc >> 48 == 0xf2af {
+                let nom = h.names.get(((pc >> 5) & 0xffff) as usize).cloned().unwrap_or_default();
+                h.log.push(format!("arrêt CPU: {nom} est lu comme une donnée alors qu'il est lié comme une fonction"));
+            }
             h.log.push(format!("arrêt CPU: {e:?} à pc={pc:#x} lr={lr:#x} fp={fp:#x} sp={spv:#x} {} pile=[{}]", regs.join(" "), frames.join(" ")));
             if !h.last_blocks.is_empty() { let lb: Vec<String> = h.last_blocks.iter().map(|b| format!("{b:#x}")).collect(); h.log.push(format!("derniers blocs : {}", lb.join(" "))); }
         }
