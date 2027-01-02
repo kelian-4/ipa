@@ -216,6 +216,6 @@ Limites :
 
 - Défilement : les listes et les `ScrollView` ne défilent pas.
 - Feuilles et plein écran (`sheet`, `fullScreenCover`) : enregistrés mais jamais présentés, donc « Sign In » ne fait rien.
-- Navigation : toucher une ligne de Library n'ouvre pas son écran.
+- Navigation : ouvrir une ligne de Library n’a pas pu être vérifié, l’écran s’est vidé sur un plantage pendant l’essai.
 - Transitions entre écrans et retour visuel à l'appui : absents.
 - Des plantages intermittents vident parfois l'écran (surtout Library et Search). La fenêtre les écrit avec le préfixe `[ipart] arrêt CPU`. Leur cause n'est pas trouvée.
